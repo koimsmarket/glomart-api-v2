@@ -169,6 +169,7 @@ CREATE TABLE IF NOT EXISTS gm_smartfit_template (
 
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS source_lang VARCHAR(10) NOT NULL DEFAULT 'ko';
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS template_title_source VARCHAR(240) NOT NULL DEFAULT '';
+-- Korean template title common search field; create/edit sends translated template_title_ko.
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS template_title_ko VARCHAR(240) NOT NULL DEFAULT '';
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS category_no VARCHAR(40) NOT NULL DEFAULT 'ROOT';
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS image_count INTEGER NOT NULL DEFAULT 0;

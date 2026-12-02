@@ -538,6 +538,9 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
     const searchSource=s(b.search_source || b.search || '');
     const displayKeyword=b.display_keyword===undefined?searchSource:s(b.display_keyword);
     const searchKo=b.display_keyword===undefined?s(b.search_ko || ''):s(b.search_ko);
+    // V026: the Korean title is the canonical cross-language SEARCH value.
+    // Its translation is prepared by the existing mobile keyword/content flow.
+    const suppliedTitleKo=s(b.template_title_ko || b.title_ko || '');
     if(displayKeyword && b.display_keyword!==undefined && !searchKo) return fail(res,400,'search_ko required');
     const keywordCount=displayKeyword ? displayKeyword.split(',').map(x=>s(x)).filter(Boolean).slice(0,10).length : 0;
     /*
@@ -563,6 +566,12 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       existingContentJson=old.content_json;
       sourceLang=safeLang(old.source_lang); // The stored author language is immutable on edit.
       if(!(await isOwnerOrAdmin(client, member, old.creator_member_id))) throw new Error('permission denied');
+      // Only an unchanged original title may reuse an existing Korean title.
+      // Never silently retain an obsolete translation after an edit.
+      var savedTitleKoV026=sourceLang==='ko' ? title :
+        (suppliedTitleKo || (title===s(old.template_title_source) ? s(old.template_title_ko) : ''));
+      if(!savedTitleKoV026) throw new Error('template_title_ko required');
+      if(savedTitleKoV026.length>240) throw new Error('template_title_ko too long');
       console.log('[SMARTFIT_SAVE_V139] STEP2_COLLECTION_CHECK', { template_id:templateId });
       let collectedCount=0;
       /*
@@ -596,13 +605,16 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       const r=await client.query(`UPDATE gm_smartfit_template SET space_id=$1, source_lang=$2, template_title_source=$3, template_title_ko=$4, category_no=$5, image_count=$6,
         link01=$7, link02=$8, link03=$9, link04=$10, link05=$11, link06=$12, description=$13, search_source=$14, search_ko=$15, keyword_count=$16, content_json=$17::jsonb,
         visibility=$18, search_visible=$19, display_keyword=$21, is_deleted='F', updated_at=CURRENT_TIMESTAMP WHERE template_id=$20 RETURNING *`,
-        [spaceIdValue,sourceLang,title,s(b.title_ko || b.template_title_ko || ''),s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,searchKo,keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),templateId,displayKeyword]);
+        [spaceIdValue,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,searchKo,keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),templateId,displayKeyword]);
       saved=r.rows[0];
     }else{
+      var savedTitleKoV026=sourceLang==='ko' ? title : suppliedTitleKo;
+      if(!savedTitleKoV026) throw new Error('template_title_ko required');
+      if(savedTitleKoV026.length>240) throw new Error('template_title_ko too long');
       const r=await client.query(`INSERT INTO gm_smartfit_template (space_id, creator_member_id, source_lang, template_title_source, template_title_ko, category_no, image_count,
         link01, link02, link03, link04, link05, link06, description, search_source, search_ko, keyword_count, content_json, visibility, search_visible, display_keyword)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21) RETURNING *`,
-        [spaceIdValue,member,sourceLang,title,s(b.title_ko || b.template_title_ko || ''),s(b.category_no || b.category_code || 'ENTIRE'),0,links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,searchKo,keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),displayKeyword]);
+        [spaceIdValue,member,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),0,links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,searchKo,keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),displayKeyword]);
       saved=r.rows[0];
     }
     let savedItemCount=0;
