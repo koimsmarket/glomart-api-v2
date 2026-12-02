@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS gm_smartfit_template (
   description TEXT NOT NULL DEFAULT '',
   search_source TEXT NOT NULL DEFAULT '',
   search_ko TEXT NOT NULL DEFAULT '',
+  display_keyword TEXT NOT NULL DEFAULT '',
   keyword_count INTEGER NOT NULL DEFAULT 0,
   visibility VARCHAR(20) NOT NULL DEFAULT 'private',
   search_visible CHAR(1) NOT NULL DEFAULT 'T',
@@ -180,6 +181,7 @@ ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS link06 TEXT NOT NULL D
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS search_source TEXT NOT NULL DEFAULT '';
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS search_ko TEXT NOT NULL DEFAULT '';
+ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS display_keyword TEXT NOT NULL DEFAULT '';
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS keyword_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS visibility VARCHAR(20) NOT NULL DEFAULT 'private';
 ALTER TABLE gm_smartfit_template ADD COLUMN IF NOT EXISTS search_visible CHAR(1) NOT NULL DEFAULT 'T';

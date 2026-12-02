@@ -528,7 +528,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
     const b=req.body||{}; const member=s(b.member_id || b.memberId || b.creator_member_id || b.creatorMemberId);
     if(!member) return fail(res,401,'login required');
     const templateId=i(b.template_id || b.templateId,0);
-    const sourceLang=safeLang(b.source_lang || b.gm_lang || 'ko');
+    let sourceLang=safeLang(b.source_lang || b.gm_lang || 'ko');
     const title=s(b.template_title_source || b.template_title || b.templateTitle || b.title || '');
     if(!title) return fail(res,400,'template title required');
     const desc=validateDescription(b.template_description || b.description || b.template_desc || '');
@@ -536,7 +536,10 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
     const visibility=visibilityOf(b.visibility || b.is_public || 'private','private');
     const spaceIdValue=nullableId(b.space_id || b.spaceId);
     const searchSource=s(b.search_source || b.search || '');
-    const keywordCount=searchSource ? searchSource.split(',').map(x=>s(x)).filter(Boolean).slice(0,10).length : 0;
+    const displayKeyword=b.display_keyword===undefined?searchSource:s(b.display_keyword);
+    const searchKo=b.display_keyword===undefined?s(b.search_ko || ''):s(b.search_ko);
+    if(displayKeyword && b.display_keyword!==undefined && !searchKo) return fail(res,400,'search_ko required');
+    const keywordCount=displayKeyword ? displayKeyword.split(',').map(x=>s(x)).filter(Boolean).slice(0,10).length : 0;
     /*
      * 운영 DB별 마이그레이션 차이를 흡수한다.
      * product_id 컬럼이 없는 DB에서도 기존 기본 컬럼으로 상품 저장이 가능해야 한다.
@@ -558,6 +561,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       const old=(await client.query('SELECT * FROM gm_smartfit_template WHERE template_id=$1 FOR UPDATE',[templateId])).rows[0];
       if(!old) throw new Error('template not found');
       existingContentJson=old.content_json;
+      sourceLang=safeLang(old.source_lang); // The stored author language is immutable on edit.
       if(!(await isOwnerOrAdmin(client, member, old.creator_member_id))) throw new Error('permission denied');
       console.log('[SMARTFIT_SAVE_V139] STEP2_COLLECTION_CHECK', { template_id:templateId });
       let collectedCount=0;
@@ -591,14 +595,14 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       console.log('[SMARTFIT_SAVE_V136] STEP3_TEMPLATE_UPDATE', { template_id:templateId, collected_count:collectedCount });
       const r=await client.query(`UPDATE gm_smartfit_template SET space_id=$1, source_lang=$2, template_title_source=$3, template_title_ko=$4, category_no=$5, image_count=$6,
         link01=$7, link02=$8, link03=$9, link04=$10, link05=$11, link06=$12, description=$13, search_source=$14, search_ko=$15, keyword_count=$16, content_json=$17::jsonb,
-        visibility=$18, search_visible=$19, is_deleted='F', updated_at=CURRENT_TIMESTAMP WHERE template_id=$20 RETURNING *`,
-        [spaceIdValue,sourceLang,title,s(b.title_ko || b.template_title_ko || ''),s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,s(b.search_ko || ''),keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),templateId]);
+        visibility=$18, search_visible=$19, display_keyword=$21, is_deleted='F', updated_at=CURRENT_TIMESTAMP WHERE template_id=$20 RETURNING *`,
+        [spaceIdValue,sourceLang,title,s(b.title_ko || b.template_title_ko || ''),s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,searchKo,keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),templateId,displayKeyword]);
       saved=r.rows[0];
     }else{
       const r=await client.query(`INSERT INTO gm_smartfit_template (space_id, creator_member_id, source_lang, template_title_source, template_title_ko, category_no, image_count,
-        link01, link02, link03, link04, link05, link06, description, search_source, search_ko, keyword_count, content_json, visibility, search_visible)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20) RETURNING *`,
-        [spaceIdValue,member,sourceLang,title,s(b.title_ko || b.template_title_ko || ''),s(b.category_no || b.category_code || 'ENTIRE'),0,links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,s(b.search_ko || ''),keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility)]);
+        link01, link02, link03, link04, link05, link06, description, search_source, search_ko, keyword_count, content_json, visibility, search_visible, display_keyword)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21) RETURNING *`,
+        [spaceIdValue,member,sourceLang,title,s(b.title_ko || b.template_title_ko || ''),s(b.category_no || b.category_code || 'ENTIRE'),0,links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,searchKo,keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),displayKeyword]);
       saved=r.rows[0];
     }
     let savedItemCount=0;
