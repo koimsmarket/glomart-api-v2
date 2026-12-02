@@ -541,7 +541,6 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
     // V026: the Korean title is the canonical cross-language SEARCH value.
     // Its translation is prepared by the existing mobile keyword/content flow.
     const suppliedTitleKo=s(b.template_title_ko || b.title_ko || '');
-    if(displayKeyword && b.display_keyword!==undefined && !searchKo) return fail(res,400,'search_ko required');
     const keywordCount=displayKeyword ? displayKeyword.split(',').map(x=>s(x)).filter(Boolean).slice(0,10).length : 0;
     /*
      * 운영 DB별 마이그레이션 차이를 흡수한다.
