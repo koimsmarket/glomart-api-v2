@@ -30,6 +30,41 @@ function i(v,d=0){ const x=Math.round(n(v,d)); return Number.isFinite(x)?x:d; }
 function ok(res,data={}){ res.json({ ok:true, version:VERSION, ...data }); }
 function fail(res,status,error,extra={}){ res.status(status).json({ ok:false, version:VERSION, error, ...extra }); }
 
+// V051: keyword input is validated at the mobile Save action. Server silently
+// discards bad/duplicate incoming terms; never sends keyword validation failures.
+function smartfitKeywordPairsV051(rawSource,rawDisplay,rawKo,oldRow){
+  const split=v=>String(v==null?'':v).split(',').map(s).filter(Boolean);
+  const source=split(rawSource),display=split(rawDisplay),ko=split(rawKo);
+  const normalized=x=>s(x).normalize('NFC').toLocaleLowerCase('ko');
+  const count=x=>Array.from(x).length;
+  const fallback=()=>({
+    search_source:oldRow?s(oldRow.search_source):'',
+    display_keyword:oldRow?s(oldRow.display_keyword):'',
+    search_ko:oldRow?s(oldRow.search_ko):'',
+    keyword_count:oldRow?i(oldRow.keyword_count,0):0
+  });
+  if(source.length!==display.length||source.length!==ko.length){
+    console.warn('[SMARTFIT_V051] KW_PAIR_MISMATCH_SKIP',{source:source.length,display:display.length,ko:ko.length});
+    return fallback();
+  }
+  const accepted=[],seen=new Set();
+  for(let j=0;j<ko.length;j++){
+    const entry={source:source[j],display:display[j],ko:ko[j]};
+    const canonical=normalized(entry.ko);
+    if(!canonical||seen.has(canonical)||accepted.length>=10){
+      console.warn('[SMARTFIT_V051] KW_IGNORED',{reason:seen.has(canonical)?'duplicate':'empty_or_count',position:j});continue;
+    }
+    const next=accepted.concat([entry]);
+    if(['source','display','ko'].some(field=>count(next.map(x=>x[field]).join(', '))>125)){
+      console.warn('[SMARTFIT_V051] KW_IGNORED',{reason:'chars',position:j});continue;
+    }
+    seen.add(canonical);accepted.push(entry);
+  }
+  return {search_source:accepted.map(x=>x.source).join(', '),
+    display_keyword:accepted.map(x=>x.display).join(', '),
+    search_ko:accepted.map(x=>x.ko).join(', '),keyword_count:accepted.length};
+}
+
 function pad2(x){ return String(x).padStart(2,'0'); }
 function nowText(){ const d=new Date(Date.now()+9*60*60*1000); return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth()+1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`; }
 function yn(v,def='F'){
@@ -464,7 +499,7 @@ router.get('/api/gm/smartfit/template/list', async (req,res)=>{
 
     const commonWhere=[`t.is_active='T'`, `COALESCE(t.is_deleted,'F')<>'T'`];
     const commonParams=[];
-    if(q){ commonParams.push('%'+q+'%'); commonWhere.push(`(t.template_title_source ILIKE $${commonParams.length} OR t.template_title_ko ILIKE $${commonParams.length} OR t.search_source ILIKE $${commonParams.length} OR t.search_ko ILIKE $${commonParams.length})`); }
+    if(q){ commonParams.push('%'+q+'%'); const p=commonParams.length; commonWhere.push(`(t.template_title_source ILIKE $${p} OR t.template_title_ko ILIKE $${p} OR t.search_source ILIKE $${p} OR EXISTS (SELECT 1 FROM gm_smartfit_keyword_index k WHERE k.template_id=t.template_id AND k.keyword_ko ILIKE $${p}))`); }
     if(category){ commonParams.push(category); commonWhere.push(`t.category_no=$${commonParams.length}`); }
 
     const selectSql=`SELECT t.*, sp.space_title_source, sp.space_title_ko, sp.author_nickname AS space_author_nickname,
@@ -541,7 +576,8 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
     // V026: the Korean title is the canonical cross-language SEARCH value.
     // Its translation is prepared by the existing mobile keyword/content flow.
     const suppliedTitleKo=s(b.template_title_ko || b.title_ko || '');
-    const keywordCount=displayKeyword ? displayKeyword.split(',').map(x=>s(x)).filter(Boolean).slice(0,10).length : 0;
+    // Korean keyword validation is non-fatal here; old keywords survive an invalid edit.
+    let keywordValuesV051=null;
     /*
      * 운영 DB별 마이그레이션 차이를 흡수한다.
      * product_id 컬럼이 없는 DB에서도 기존 기본 컬럼으로 상품 저장이 가능해야 한다.
@@ -563,6 +599,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       const old=(await client.query('SELECT * FROM gm_smartfit_template WHERE template_id=$1 FOR UPDATE',[templateId])).rows[0];
       if(!old) throw new Error('template not found');
       existingContentJson=old.content_json;
+      keywordValuesV051=smartfitKeywordPairsV051(searchSource,displayKeyword,searchKo,old);
       sourceLang=safeLang(old.source_lang); // The stored author language is immutable on edit.
       if(!(await isOwnerOrAdmin(client, member, old.creator_member_id))) throw new Error('permission denied');
       // Only an unchanged original title may reuse an existing Korean title.
@@ -603,15 +640,16 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       const r=await client.query(`UPDATE gm_smartfit_template SET space_id=$1, source_lang=$2, template_title_source=$3, template_title_ko=$4, category_no=$5, image_count=$6,
         link01=$7, link02=$8, link03=$9, link04=$10, link05=$11, link06=$12, description=$13, search_source=$14, search_ko=$15, keyword_count=$16, content_json=$17::jsonb,
         visibility=$18, search_visible=$19, display_keyword=$21, is_deleted='F', updated_at=CURRENT_TIMESTAMP WHERE template_id=$20 RETURNING *`,
-        [spaceIdValue,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,searchKo,keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),templateId,displayKeyword]);
+        [spaceIdValue,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,keywordValuesV051.search_source,keywordValuesV051.search_ko,keywordValuesV051.keyword_count,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),templateId,keywordValuesV051.display_keyword]);
       saved=r.rows[0];
     }else{
+      keywordValuesV051=smartfitKeywordPairsV051(searchSource,displayKeyword,searchKo,null);
       var savedTitleKoV026=sourceLang==='ko' ? title : suppliedTitleKo;
       if(savedTitleKoV026.length>240) throw new Error('template_title_ko too long');
       const r=await client.query(`INSERT INTO gm_smartfit_template (space_id, creator_member_id, source_lang, template_title_source, template_title_ko, category_no, image_count,
         link01, link02, link03, link04, link05, link06, description, search_source, search_ko, keyword_count, content_json, visibility, search_visible, display_keyword)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21) RETURNING *`,
-        [spaceIdValue,member,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),0,links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,searchSource,searchKo,keywordCount,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),displayKeyword]);
+        [spaceIdValue,member,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),0,links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,keywordValuesV051.search_source,keywordValuesV051.search_ko,keywordValuesV051.keyword_count,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),keywordValuesV051.display_keyword]);
       saved=r.rows[0];
     }
     let savedItemCount=0;

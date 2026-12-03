@@ -295,3 +295,52 @@ ALTER TABLE gm_smartfit_collection ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP
 ALTER TABLE gm_smartfit_collection ADD COLUMN IF NOT EXISTS deleted_by VARCHAR(80);
 
 ALTER TABLE gm_member ADD COLUMN IF NOT EXISTS member_nickname VARCHAR(120);
+
+
+-- V017: SmartFit 한국어 검색어 전용 인덱스 (기존 템플릿 컬럼 변경 없음).
+-- search_ko 문자열을 쉼표로 분리하며, 카테고리/직접입력의 번역은 수행하지 않음.
+-- 기존 데이터의 최초 인덱스 구성은 별도 GM_SF_KW_INDEX_BACKFILL.sql을 수동 실행.
+CREATE TABLE IF NOT EXISTS gm_smartfit_keyword_index (
+  template_id BIGINT NOT NULL REFERENCES gm_smartfit_template(template_id) ON DELETE CASCADE,
+  keyword_ko TEXT NOT NULL,
+  PRIMARY KEY (template_id, keyword_ko)
+);
+
+-- 동일 키워드의 템플릿 검색 및 접두사 검색용 PostgreSQL B-tree 인덱스.
+CREATE INDEX IF NOT EXISTS idx_gm_smartfit_keyword_index_ko_v017
+  ON gm_smartfit_keyword_index (keyword_ko, template_id);
+CREATE INDEX IF NOT EXISTS idx_gm_smartfit_keyword_index_prefix_v017
+  ON gm_smartfit_keyword_index (keyword_ko text_pattern_ops);
+
+-- 템플릿의 한국어 검색어 변경, 활성/삭제 상태 변경에 따른 원자적 자동 재동기화.
+-- 원본 두 배열의 항목별 매칭/번역에는 관여하지 않고 이미 저장된 search_ko만 인덱싱.
+CREATE OR REPLACE FUNCTION gm_smartfit_keyword_index_sync_v017()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    DELETE FROM gm_smartfit_keyword_index WHERE template_id = OLD.template_id;
+    RETURN OLD;
+  END IF;
+
+  DELETE FROM gm_smartfit_keyword_index WHERE template_id = NEW.template_id;
+
+  IF COALESCE(NEW.is_deleted, 'F') = 'F'
+     AND COALESCE(NEW.is_active, 'T') = 'T' THEN
+    INSERT INTO gm_smartfit_keyword_index(template_id, keyword_ko)
+    SELECT NEW.template_id, term
+    FROM (
+      SELECT DISTINCT btrim(x.keyword) AS term
+      FROM regexp_split_to_table(COALESCE(NEW.search_ko, ''), ',') AS x(keyword)
+    ) AS keywords
+    WHERE term <> ''
+    ON CONFLICT (template_id, keyword_ko) DO NOTHING;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_gm_smartfit_keyword_index_sync_v017 ON gm_smartfit_template;
+CREATE TRIGGER trg_gm_smartfit_keyword_index_sync_v017
+AFTER INSERT OR UPDATE OF search_ko, is_deleted, is_active OR DELETE
+ON gm_smartfit_template
+FOR EACH ROW EXECUTE FUNCTION gm_smartfit_keyword_index_sync_v017();
