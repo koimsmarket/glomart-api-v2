@@ -32,9 +32,13 @@ function fail(res,status,error,extra={}){ res.status(status).json({ ok:false, ve
 
 // V051: keyword input is validated at the mobile Save action. Server silently
 // discards bad/duplicate incoming terms; never sends keyword validation failures.
-function smartfitKeywordPairsV051(rawSource,rawDisplay,rawKo,oldRow){
+function smartfitKeywordPairsV051(rawSource,rawDisplay,rawKo,oldRow,keywordRows){
   const split=v=>String(v==null?'':v).split(',').map(s).filter(Boolean);
-  const source=split(rawSource),display=split(rawDisplay),ko=split(rawKo);
+  const structured=Array.isArray(keywordRows);
+  const incoming=structured?keywordRows.map(x=>({source:s(x&&x.source),display:s(x&&x.display||x&&x.source),ko:s(x&&x.ko)})) : null;
+  const source=structured?incoming.map(x=>x.source):split(rawSource);
+  const display=structured?incoming.map(x=>x.display):split(rawDisplay);
+  const ko=structured?incoming.map(x=>x.ko):split(rawKo);
   const normalized=x=>s(x).normalize('NFC').toLocaleLowerCase('ko');
   const count=x=>Array.from(x).length;
   const fallback=()=>({
@@ -51,7 +55,7 @@ function smartfitKeywordPairsV051(rawSource,rawDisplay,rawKo,oldRow){
   for(let j=0;j<ko.length;j++){
     const entry={source:source[j],display:display[j],ko:ko[j]};
     const canonical=normalized(entry.ko);
-    if(!canonical||seen.has(canonical)||accepted.length>=10){
+    if(!entry.source||!entry.display||!canonical||seen.has(canonical)||accepted.length>=10){
       console.warn('[SMARTFIT_V051] KW_IGNORED',{reason:seen.has(canonical)?'duplicate':'empty_or_count',position:j});continue;
     }
     const next=accepted.concat([entry]);
@@ -599,7 +603,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       const old=(await client.query('SELECT * FROM gm_smartfit_template WHERE template_id=$1 FOR UPDATE',[templateId])).rows[0];
       if(!old) throw new Error('template not found');
       existingContentJson=old.content_json;
-      keywordValuesV051=smartfitKeywordPairsV051(searchSource,displayKeyword,searchKo,old);
+      keywordValuesV051=smartfitKeywordPairsV051(searchSource,displayKeyword,searchKo,old,b.keyword_rows);
       sourceLang=safeLang(old.source_lang); // The stored author language is immutable on edit.
       if(!(await isOwnerOrAdmin(client, member, old.creator_member_id))) throw new Error('permission denied');
       // Only an unchanged original title may reuse an existing Korean title.
@@ -643,7 +647,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
         [spaceIdValue,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,keywordValuesV051.search_source,keywordValuesV051.search_ko,keywordValuesV051.keyword_count,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),templateId,keywordValuesV051.display_keyword]);
       saved=r.rows[0];
     }else{
-      keywordValuesV051=smartfitKeywordPairsV051(searchSource,displayKeyword,searchKo,null);
+      keywordValuesV051=smartfitKeywordPairsV051(searchSource,displayKeyword,searchKo,null,b.keyword_rows);
       var savedTitleKoV026=sourceLang==='ko' ? title : suppliedTitleKo;
       if(savedTitleKoV026.length>240) throw new Error('template_title_ko too long');
       const r=await client.query(`INSERT INTO gm_smartfit_template (space_id, creator_member_id, source_lang, template_title_source, template_title_ko, category_no, image_count,
