@@ -569,7 +569,6 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       // Never silently retain an obsolete translation after an edit.
       var savedTitleKoV026=sourceLang==='ko' ? title :
         (suppliedTitleKo || (title===s(old.template_title_source) ? s(old.template_title_ko) : ''));
-      if(!savedTitleKoV026) throw new Error('template_title_ko required');
       if(savedTitleKoV026.length>240) throw new Error('template_title_ko too long');
       console.log('[SMARTFIT_SAVE_V139] STEP2_COLLECTION_CHECK', { template_id:templateId });
       let collectedCount=0;
@@ -608,7 +607,6 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
       saved=r.rows[0];
     }else{
       var savedTitleKoV026=sourceLang==='ko' ? title : suppliedTitleKo;
-      if(!savedTitleKoV026) throw new Error('template_title_ko required');
       if(savedTitleKoV026.length>240) throw new Error('template_title_ko too long');
       const r=await client.query(`INSERT INTO gm_smartfit_template (space_id, creator_member_id, source_lang, template_title_source, template_title_ko, category_no, image_count,
         link01, link02, link03, link04, link05, link06, description, search_source, search_ko, keyword_count, content_json, visibility, search_visible, display_keyword)
