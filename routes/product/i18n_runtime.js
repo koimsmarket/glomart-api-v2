@@ -122,6 +122,7 @@ router.post('/api/gm/product/i18n/upload-batch',async(req,res)=>{
  const seen=new Set();
  for(const x of items){
   if(!Array.isArray(x.translations)||x.translations.length<1||x.translations.length>25)return fail(res,400,'INVALID_TRANSLATIONS');
+  if(x.known_mask!==undefined&&(!Number.isInteger(x.known_mask)||x.known_mask<0||x.known_mask>=(1<<LANGS.length)))return fail(res,400,'INVALID_KNOWN_MASK');
   const key=[x.type,x.mall_code,x.code].join('\u0000');
   if(seen.has(key))return fail(res,400,'DUPLICATE_ENTITY');
   seen.add(key);
@@ -136,7 +137,7 @@ router.post('/api/gm/product/i18n/upload-batch',async(req,res)=>{
    const result=await save(pool,x);
    results.push({index:i,ok:true,type:x.type,mall_code:x.mall_code,code:x.code,
     source_text:x.source_text,translation_status:result.translation_status,
-    remaining_languages:result.remaining_languages||[],changed:result.changed,skipped:result.skipped});
+    remaining_languages:result.remaining_languages||[],changed:result.changed,skipped:result.skipped,...(result.translations?{translations:result.translations}:{})});
   }catch(e){
    const known=['INVALID_ITEM','INVALID_TRANSLATIONS','SOURCE_TEXT_REQUIRED','INVALID_TRANSLATION_ENTRY',
     'SOURCE_LANGUAGE_CANNOT_BE_TRANSLATED','OPTION_NO_HANGUL','SOURCE_NOT_UNIQUE','PID_VID_NOT_PROVABLE',
