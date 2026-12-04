@@ -1,5 +1,5 @@
 'use strict';
-/* GM_FEATURED_V003: homepage recommendation/new product bulk lookup.
+/* GM_FEATURED_V004: homepage recommendation/new product bulk lookup.
  * Cafe24 can INSERT an absent PID; it can NEVER UPDATE an existing PID/IID/VID/status/price.
  */
 const express=require('express'),router=express.Router();
@@ -42,24 +42,17 @@ router.post('/api/gm/product/featured-sync',async(req,res)=>{
   r=await get();const best=new Map();r.rows.forEach(x=>{if(!best.has(x.product_id))best.set(x.product_id,x);});
   // Return all *existing* translations with the product/status/price lookup.
   // Column names are a fixed whitelist, never derived from request input.
-  const tr=await pool.query(`SELECT product_id,source_lang,translation_source,translation_status,${TRANSLATION_LANGS.join(',')} FROM gm_product_translation
+  const tr=await pool.query(`SELECT product_id,${TRANSLATION_LANGS.join(',')} FROM gm_product_translation
     WHERE mall_code='CPKR' AND product_id=ANY($1::text[])`,[pids]);
   const ts=new Map(tr.rows.map(x=>[x.product_id,x]));
   const out=items.map(x=>{
    const p=best.get(x.pid);if(!p)return {requested_source_uid:x.source_uid,error:'NOT_FOUND'};
-   const t=ts.get(x.pid),original=C(p.product_name);
-   const declared=t?C(t.source_lang).toLowerCase():'';
-   const sourceLang=t&&(declared==='ko'||declared==='en')&&C(t[declared])===original?declared:t&&C(t.ko)===original?'ko':t&&C(t.en)===original&&!/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(original)?'en':'';
-   const source=t&&sourceLang?C(t[sourceLang]):'';
-   // An older translation record must never be attached to a changed product name.
-   const sourceValid=!!t&&!!source&&source===C(p.product_name);
-   const translations={};
-   if(sourceValid){
-    const meta=t.translation_source&&typeof t.translation_source==='object'?t.translation_source:{};
-    TRANSLATION_LANGS.forEach(l=>{const value=C(t[l]),verifiedOriginal=C(meta['__original_'+l]);
-     if(value&&(l===sourceLang||((!verifiedOriginal&&String(t.translation_status)!=='U')||verifiedOriginal===source)))translations[l]=value;
-    });
-   }
+   const t=ts.get(x.pid),translations={};
+   // V017: download is a projection of stored language columns, not a
+   // translation eligibility check. Preserve the stored text unchanged.
+   if(t)TRANSLATION_LANGS.forEach(l=>{
+    if(t[l]!=null&&t[l]!=='')translations[l]=t[l];
+   });
    return {requested_source_uid:x.source_uid,product_uid:p.product_uid,product_id:p.product_id,
     source_mall:p.source_mall||'',source_uid:p.source_uid||'',product_name:p.product_name,
     sale_status:C(p.sale_status).toLowerCase()||'unknown',price:Number(p.normal_price)>0?Number(p.normal_price):Number(p.mall_sale_price)||0,
@@ -67,7 +60,7 @@ router.post('/api/gm/product/featured-sync',async(req,res)=>{
     translations,translation_server_checked:true,
     translated_text:translations[lang]||'',lang,updated_at:p.updated_at};
   });
-  res.json({ok:true,version:'GM_FEATURED_V003',inserted,complete:out.every(x=>!x.error),items:out});
+  res.json({ok:true,version:'GM_FEATURED_V004',inserted,complete:out.every(x=>!x.error),items:out});
  }catch(e){console.error('[GM_FEATURED_SYNC_V002]',{code:e.code||'',column:e.column||'',table:e.table||'',constraint:e.constraint||'',detail:e.detail||'',message:e.message||''});res.status(500).json({ok:false,error:'FEATURED_SYNC_FAILED'});}
 });
 module.exports=router;
