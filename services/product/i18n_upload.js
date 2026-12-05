@@ -1,6 +1,6 @@
 'use strict';
-/* V070 direct translation UPSERT: no queue, no hash, no automatic STATUS changes. */
-const {LANGS,norm,origin,resolveOption}=require('./i18n_source_sync');
+/* V027: authoritative source validation and full reset on source changes; no translation queue. */
+const {LANGS,norm,origin,resolveOption,sourceChanged:hasSourceChanged,resetRow}=require('./i18n_source_sync');
 const TARGETS={PRODUCT:{table:'gm_product_translation',key:'product_id'},OPTION:{table:'gm_option_translation',key:'pi_vi'}};
 const reMall=/^[A-Z0-9_]{2,16}$/;
 function invalid(code){const e=new Error(code);e.code=code;return e;}
@@ -23,20 +23,25 @@ async function save(pool,input){
  const db=await pool.connect();
  try{
   await db.query('BEGIN');
-  await db.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[t.table+':'+mall,code]);
-  // V014: translation-table UPSERT is independent of the supplier product
-  // UPSERT. Do not read gm_product/gm_product_option to compare source names.
-  // The supplied source_text is the translation job's original text.
+  // V027: lock source BEFORE translation. A supplier update cannot commit
+  // between source validation and translation storage; delayed old results fail.
   let actual=code;
+  if(x.type==='PRODUCT'&&['CPKR','ALKR'].includes(mall)){
+   const sourceRow=await db.query('SELECT product_name FROM public.gm_product WHERE mall_code=$1 AND product_id=$2 LIMIT 2 FOR SHARE',[mall,code]);
+   if(sourceRow.rows.length!==1)throw invalid('SOURCE_NOT_FOUND_OR_AMBIGUOUS');
+   if(norm(sourceRow.rows[0].product_name)!==requestOriginal)throw invalid('SOURCE_TEXT_MISMATCH');
+  }
   if(x.type==='OPTION'){
+   const sourceRow=await db.query('SELECT option_display_name FROM public.gm_product_option WHERE mall_code=$1 AND pi_ii_vi=$2 LIMIT 2 FOR SHARE',[mall,code]);
+   if(sourceRow.rows.length!==1)throw invalid('SOURCE_NOT_FOUND_OR_AMBIGUOUS');
+   const displayName=norm(sourceRow.rows[0].option_display_name);
+   if(!/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(displayName))throw invalid('OPTION_NO_HANGUL');
+   if(displayName!==requestOriginal)throw invalid('SOURCE_TEXT_MISMATCH');
    const mapping=await resolveOption(db,mall,code);
    if(!mapping.ok)throw invalid(mapping.reason);
    actual=mapping.pi_vi;
-   const sourceRow=await db.query('SELECT option_display_name FROM public.gm_product_option WHERE mall_code=$1 AND pi_ii_vi=$2 LIMIT 1',[mall,code]);
-   const displayName=norm(sourceRow.rows[0]&&sourceRow.rows[0].option_display_name);
-   if(!/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(displayName))throw invalid('OPTION_NO_HANGUL');
-   if(displayName!==requestOriginal)throw invalid('SOURCE_TEXT_MISMATCH');
   }
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[t.table+':'+mall,actual]);
   const currentOriginal=requestOriginal,sourceLang=origin(requestOriginal);
   if(!sourceLang||entries.some(e=>e.lang===sourceLang))throw invalid('SOURCE_LANGUAGE_CANNOT_BE_TRANSLATED');
   // Translation service alone initializes translation rows. The first INSERT
@@ -52,14 +57,14 @@ async function save(pool,input){
   const existing=await db.query(`SELECT * FROM public.${t.table} WHERE mall_code=$1 AND ${t.key}=$2 FOR UPDATE`,[mall,actual]);
   if(existing.rows.length!==1)throw invalid('TRANSLATION_ROW_NOT_FOUND_AFTER_INSERT');
   const row=existing.rows[0];
-  const previousOriginal=norm(row[sourceLang]);
-  const sourceChanged=previousOriginal!==currentOriginal;
+  const sourceChanged=hasSourceChanged(row,currentOriginal,sourceLang);
   if(sourceChanged){
-   await db.query(`UPDATE public.${t.table} SET "${sourceLang}"=$3,translation_status='U'${delta?',source_lang=$4':''}
-    WHERE mall_code=$1 AND ${t.key}=$2`,[mall,actual,currentOriginal].concat(delta?[sourceLang]:[]));
-   row[sourceLang]=currentOriginal;row.translation_status='U';
+   // Covers legacy mismatches and non-collector source changes. resetRow also
+   // clears the in-memory row, so the ACK cannot leak old foreign translations.
+   await resetRow(db,x.type,mall,actual,row,currentOriginal,sourceLang);
   }else if(delta&&row.source_lang!==sourceLang){
    await db.query(`UPDATE public.${t.table} SET source_lang=$3 WHERE mall_code=$1 AND ${t.key}=$2`,[mall,actual,sourceLang]);
+   row.source_lang=sourceLang;
   }
   const sources=row.translation_source&&typeof row.translation_source==='object'?row.translation_source:{};
   const engines=row.translation_engines&&typeof row.translation_engines==='object'?row.translation_engines:{};

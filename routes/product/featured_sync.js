@@ -42,16 +42,20 @@ router.post('/api/gm/product/featured-sync',async(req,res)=>{
   r=await get();const best=new Map();r.rows.forEach(x=>{if(!best.has(x.product_id))best.set(x.product_id,x);});
   // Return all *existing* translations with the product/status/price lookup.
   // Column names are a fixed whitelist, never derived from request input.
-  const tr=await pool.query(`SELECT product_id,translation_engines,translation_source,${TRANSLATION_LANGS.join(',')} FROM gm_product_translation
+  const tr=await pool.query(`SELECT product_id,translation_engines,translation_source,translation_status,source_lang,${TRANSLATION_LANGS.join(',')} FROM gm_product_translation
     WHERE mall_code='CPKR' AND product_id=ANY($1::text[])`,[pids]);
   const ts=new Map(tr.rows.map(x=>[x.product_id,x]));
   const out=items.map(x=>{
    const p=best.get(x.pid);if(!p)return {requested_source_uid:x.source_uid,error:'NOT_FOUND'};
    const t=ts.get(x.pid),translations={},translation_engines={};
-   // V017: download is a projection of stored language columns, not a
-   // translation eligibility check. Preserve the stored text unchanged.
-   if(t)TRANSLATION_LANGS.forEach(l=>{
-    if(t[l]!=null&&t[l]!==''){translations[l]=t[l];const e=t.translation_engines&&t.translation_engines[l];translation_engines[l]=(['G','A'].includes(e)&&C(t.translation_source&&t.translation_source['__original_'+l])===C(p.product_name))?e:null;}
+   // V027: never bind a previous source's translation to a new product name.
+   // This also protects rows already marked U before the atomic reset rollout.
+   const original=C(p.product_name),sourceLang=/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(original)?'ko':/^[\x20-\x7e]+$/.test(original)?'en':null;
+   if(t&&sourceLang&&C(t[sourceLang])===original&&(!t.source_lang||t.source_lang===sourceLang))TRANSLATION_LANGS.forEach(l=>{
+    if(t[l]==null||t[l]==='')return;
+    const tagged=C(t.translation_source&&t.translation_source['__original_'+l]);
+    if(l!==sourceLang&&((tagged&&tagged!==original)||(t.translation_status==='U'&&tagged!==original)))return;
+    translations[l]=t[l];const e=t.translation_engines&&t.translation_engines[l];translation_engines[l]=(['G','A'].includes(e)&&tagged===original)?e:null;
    });
    return {requested_source_uid:x.source_uid,product_uid:p.product_uid,product_id:p.product_id,
     source_mall:p.source_mall||'',source_uid:p.source_uid||'',product_name:p.product_name,

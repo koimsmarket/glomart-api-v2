@@ -2,6 +2,7 @@
 // GM_PRODUCT_SPLIT_V003_OPTION
 const {cleanText,parseMoney,parseMaybeJsonAny,collectPayloadContainers,normalizeUrl,pickPrice,pickNormalPrice,pickDeliveryType,pickDeliveryFee,pickDeliveryText,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,compactError,toInt}=require('./shared');
 const {recordCoupangIids}=require('./iid_history');
+const {resetOptionName,withSourceTransaction}=require('./i18n_source_sync');
 
 // The search-result href belongs to its exact PID+IID+VID option.
 // Keep the original href bytes, including its actual search context.
@@ -120,8 +121,11 @@ async function refreshCoupangSearchDisplays(pool,productId,previous){
     const result=await pool.query(`UPDATE gm_product_option
       SET option_display_name=$3,updated_at=now()
       WHERE mall_code='CPKR' AND product_id=$1 AND pi_ii_vi=$2
-        AND option_display_name IS NOT DISTINCT FROM $4`,
+        AND option_display_name IS NOT DISTINCT FROM $4
+      RETURNING mall_code,pi_ii_vi,option_display_name`,
       [productId,row.pi_ii_vi,proposed,row.option_display_name]);
+    // CPKR search-label refresh is already inside the option transaction.
+    if(result.rows[0])await resetOptionName(pool,result.rows[0],row);
     updated+=result.rowCount||0;
   }
   return {updated,dimension:inferred.dimension,productName:inferred.productName};
@@ -499,7 +503,12 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
         continue;
       }
       seen.add(sig);
-      const r = await pool.query(`
+      // V027: invalidate only the effective display label, not a full search
+      // title that did not change the actual translation source. ALKR keeps its
+      // previous per-option commit semantics; CPKR already has a transaction.
+      const writeOption=async db=>{
+        const before=['CPKR','ALKR'].includes(mall)?await db.query('SELECT option_display_name FROM public.gm_product_option WHERE mall_code=$1 AND pi_ii_vi=$2 FOR UPDATE',[opt.mall_code,opt.pi_ii_vi]):{rows:[]};
+        const r=await db.query(`
         INSERT INTO gm_product_option (
           mall_code, product_id, item_id, vendor_item_id, pi_ii_vi,
           option_name, option_display_name, option_image_url, product_url, option_sort_no,
@@ -550,7 +559,7 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
           max_order_qty=COALESCE(EXCLUDED.max_order_qty, gm_product_option.max_order_qty),
           last_seen_at=now(),
           updated_at=now()
-        RETURNING (xmax = 0) AS inserted
+        RETURNING (xmax = 0) AS inserted,mall_code,pi_ii_vi,option_display_name
       `, [
         opt.mall_code, opt.product_id, opt.item_id, opt.vendor_item_id, opt.pi_ii_vi,
         opt.option_name, opt.option_image_url, opt.option_sort_no,
@@ -563,6 +572,10 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
         verifiedZero || (mall==='ALKR' && !detailPayload),
         incomingOptionUrl
       ]);
+        await resetOptionName(db,r.rows[0],before.rows[0]);
+        return r;
+      };
+      const r=mall==='ALKR'?await withSourceTransaction(pool,writeOption):await writeOption(pool);
       if(r.rows[0] && r.rows[0].inserted) result.inserted += 1;
       else result.updated += 1;
       if(result.samples.length < 5) result.samples.push({ action:(r.rows[0] && r.rows[0].inserted) ? 'inserted' : 'updated', pi_ii_vi:opt.pi_ii_vi, name:opt.option_name });
@@ -621,7 +634,7 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
 // Atomic option synchronization: never commit a replacement representative
 // if deletion/promotion fails. Only CPKR uses this new transaction boundary.
 async function upsertProductOptions(pool,id,optionJson,p,parent){
-  if(cleanText(id&&id.mallCode).toUpperCase()!=='CPKR' || typeof pool.connect!=='function')
+  if(cleanText(id&&id.mallCode).toUpperCase()!=='CPKR')
     return upsertProductOptionsImpl(pool,id,optionJson,p,parent);
   const client=await pool.connect();
   try{

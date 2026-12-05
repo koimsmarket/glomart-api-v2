@@ -8,6 +8,7 @@ const keyword=require('./keyword');
 const {normalizeMallCategoryJson,pickMallCategoryLeaf}=require('./search_category');
 const {normalizeOptionJson,makeProductOptionLinkJson,upsertProductOptions,reconcileCoupangProductUrl}=require('./option');
 const {recordCoupangIids}=require('./iid_history');
+const {resetProductName,withSourceTransaction}=require('./i18n_source_sync');
 const {normalizeThumbJson,normalizeDetailJson,detailSignalStats,applyDetailPatch}=require('./detail');
 const {cleanText,toInt,resolveUnitPriceSource,normalizeProductPayload,pickPrice,pickNormalPrice,pickFinalSupplyPrice,pickDiscountPrice,pickDeliveryFee,pickDeliveryText,pickDeliveryType,pickReviewCount,pickMallSalesCount,pickRatingScore,cleanDupMallProductName,pickProductUrl,buildProductUrlFromId,pickThumbUrl,pickSupplierName,pickSupplierId,isStandardCoupangSupplier,pickAny,sourceMallFrom,sourceUidFrom,safeJsonString,compactError,pickTaxType,ensureProductLightJsonColumns,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,pickReturnShippingFee,normalizeUrl}=shared;
 
@@ -299,7 +300,7 @@ async function upsertProduct(pool, raw, parent={}){
       hit_count=COALESCE(gm_product.hit_count,0)+1,
       last_seen_at=now(),
       updated_at=now()
-    RETURNING product_uid, pi_ii_vi, mall_code, cp_selected_code, cp_fix_code, cp_match, hit_count, option_count, (xmax = 0) AS inserted
+    RETURNING product_uid, pi_ii_vi, mall_code, cp_selected_code, cp_fix_code, cp_match, hit_count, option_count, (xmax = 0) AS inserted, product_id, product_name
   `;
 
   // Keep the existing JSONB NOT NULL schema and its empty link marker.
@@ -356,7 +357,16 @@ async function upsertProduct(pool, raw, parent={}){
   }
   let r;
   try{
-    r = await pool.query(sql, vals);
+    // V027: a supplier source change and translation reset commit together.
+    // Unrelated suppliers retain the existing UPSERT path.
+    if(['CPKR','ALKR'].includes(id.mallCode)){
+      r=await withSourceTransaction(pool,async db=>{
+        const before=await db.query('SELECT product_name FROM public.gm_product WHERE product_uid=$1 FOR UPDATE',[id.uid]);
+        const result=await db.query(sql,vals);
+        await resetProductName(db,result.rows[0],before.rows[0]);
+        return result;
+      });
+    }else r=await pool.query(sql, vals);
   }catch(e){
     console.error('[GM_PRODUCT_UPSERT_SQL_ERROR]', Object.assign({ uid:id.uid, mall_code:id.mallCode, pi:id.pi, product_name:productName, vals_len:vals.length, columns:productColumns.length }, compactError(e)));
     throw e;
