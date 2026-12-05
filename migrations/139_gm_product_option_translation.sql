@@ -18,6 +18,8 @@ CREATE TABLE public.gm_product_translation (
   translation_status CHAR(1) NOT NULL DEFAULT 'N' CHECK (translation_status IN ('Y','N','U')),
   -- Per-language provenance, e.g. {"en":"ON","ja":"OFF"}; never one value for the entire product.
   translation_source JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(translation_source) = 'object'),
+  -- V026: actual engine per language; NULL means legacy/unverified.
+  translation_engines JSONB CHECK (jsonb_typeof(translation_engines) = 'object'),
   -- Per-language QA, e.g. {"ja":"RETRY"}; unset means not reviewed (not automatically OK).
   translation_review_status JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(translation_review_status) = 'object'),
   ko TEXT,
@@ -57,6 +59,8 @@ CREATE TABLE public.gm_option_translation (
   translation_status CHAR(1) NOT NULL DEFAULT 'N' CHECK (translation_status IN ('Y','N','U')),
   -- Per-language provenance, e.g. {"en":"ON","ja":"OFF"}; never one value for the entire product.
   translation_source JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(translation_source) = 'object'),
+  -- V026: actual engine per language; NULL means legacy/unverified.
+  translation_engines JSONB CHECK (jsonb_typeof(translation_engines) = 'object'),
   -- Per-language QA, e.g. {"ja":"RETRY"}; unset means not reviewed (not automatically OK).
   translation_review_status JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(translation_review_status) = 'object'),
   ko TEXT,

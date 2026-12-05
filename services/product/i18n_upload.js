@@ -16,7 +16,9 @@ async function save(pool,input){
  for(const it of x.translations){
   const lang=String(it&&it.lang||'').toLowerCase(),source=String(it&&it.source||'').toUpperCase(),text=norm(it&&it.text);
   if(!LANGS.includes(lang)||seen.has(lang)||!['ON','OFF'].includes(source)||!text||text.length>10000)throw invalid('INVALID_TRANSLATION_ENTRY');
-  seen.add(lang);entries.push({lang,source,text});
+  const engine=it.engine==null?null:String(it.engine).toUpperCase();
+  if(engine!==null&&(!['G','A'].includes(engine)||(engine==='G')!==(source==='ON')))throw invalid('INVALID_TRANSLATION_ENTRY');
+  seen.add(lang);entries.push({lang,source,text,engine});
  }
  const db=await pool.connect();
  try{
@@ -42,10 +44,10 @@ async function save(pool,input){
   const first=entries[0];
   const firstMeta=JSON.stringify({[first.lang]:first.source,['__original_'+first.lang]:currentOriginal});
   const inserted=await db.query(`INSERT INTO public.${t.table}
-    (mall_code,${t.key},"${sourceLang}","${first.lang}",translation_source,translation_status${delta?',source_lang':''})
-    VALUES($1,$2,$3,$4,$5::jsonb,'0'${delta?',$6':''})
+    (mall_code,${t.key},"${sourceLang}","${first.lang}",translation_source,translation_engines,translation_status${delta?',source_lang':''})
+    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,'0'${delta?',$7':''})
     ON CONFLICT(mall_code,${t.key}) DO NOTHING
-    RETURNING ${t.key}`,[mall,actual,currentOriginal,first.text,firstMeta].concat(delta?[sourceLang]:[]));
+    RETURNING ${t.key}`,[mall,actual,currentOriginal,first.text,firstMeta,first.engine?JSON.stringify({[first.lang]:first.engine}):null].concat(delta?[sourceLang]:[]));
   const newlyCreated=inserted.rows.length===1;
   const existing=await db.query(`SELECT * FROM public.${t.table} WHERE mall_code=$1 AND ${t.key}=$2 FOR UPDATE`,[mall,actual]);
   if(existing.rows.length!==1)throw invalid('TRANSLATION_ROW_NOT_FOUND_AFTER_INSERT');
@@ -60,25 +62,29 @@ async function save(pool,input){
    await db.query(`UPDATE public.${t.table} SET source_lang=$3 WHERE mall_code=$1 AND ${t.key}=$2`,[mall,actual,sourceLang]);
   }
   const sources=row.translation_source&&typeof row.translation_source==='object'?row.translation_source:{};
+  const engines=row.translation_engines&&typeof row.translation_engines==='object'?row.translation_engines:{};
   let changed=newlyCreated?1:0,skipped=0;
   for(const e of entries){
    const prior=String(sources[e.lang]||'').toUpperCase(),before=norm(row[e.lang]);
-   // Preserve an existing translation already confirmed for the same display name.
-   if(!sourceChanged&&before&&(prior==='ON'||(delta&&prior==='OFF'))&&norm(sources['__original_'+e.lang])===currentOriginal){skipped++;continue;}
-   if(before===e.text&&prior===e.source&&norm(sources['__original_'+e.lang])===currentOriginal){skipped++;continue;}
-   await db.query(`UPDATE public.${t.table} SET "${e.lang}"=$3,translation_source=jsonb_set(jsonb_set(COALESCE(translation_source,'{}'::jsonb),$4::text[],to_jsonb($5::text),true),$6::text[],to_jsonb($7::text),true) WHERE mall_code=$1 AND ${t.key}=$2`,[mall,actual,e.text,[e.lang],e.source,['__original_'+e.lang],currentOriginal]);
-   row[e.lang]=e.text;sources[e.lang]=e.source;sources['__original_'+e.lang]=currentOriginal;changed++;
+   // V026: a current-source G is immutable; only explicit G may upgrade A/unknown.
+   const tagged=norm(sources['__original_'+e.lang]);
+   const current=!!before&&!sourceChanged&&(tagged?tagged===currentOriginal:String(row.translation_status)!=='U');
+   if(current&&(engines[e.lang]==='G'||e.engine!=='G')){skipped++;continue;}
+   if(current&&before===e.text&&engines[e.lang]===e.engine){skipped++;continue;}
+   await db.query(`UPDATE public.${t.table} SET "${e.lang}"=$3,translation_source=jsonb_set(jsonb_set(COALESCE(translation_source,'{}'::jsonb),$4::text[],to_jsonb($5::text),true),$6::text[],to_jsonb($7::text),true),translation_engines=CASE WHEN $8::text IS NULL THEN COALESCE(translation_engines,'{}'::jsonb)-$9::text ELSE jsonb_set(COALESCE(translation_engines,'{}'::jsonb),$4::text[],to_jsonb($8::text),true) END WHERE mall_code=$1 AND ${t.key}=$2`,[mall,actual,e.text,[e.lang],e.source,['__original_'+e.lang],currentOriginal,e.engine,e.lang]);
+   row[e.lang]=e.text;sources[e.lang]=e.source;sources['__original_'+e.lang]=currentOriginal;if(e.engine)engines[e.lang]=e.engine;else delete engines[e.lang];changed++;
   }
   // STATUS is intentionally untouched. Y belongs exclusively to a separate
   // verified full-25-language slow completion scan; never to one-language upload.
-  const translations={};
+  const translations={},translation_engines={};
   if(delta)LANGS.forEach((l,i)=>{
    if(l===sourceLang||(!seen.has(l)&&(x.known_mask&(1<<i))))return;
    const value=norm(row[l]),prior=String(sources[l]||'').toUpperCase();
-   if(value&&value!==currentOriginal&&['ON','OFF'].includes(prior)&&norm(sources['__original_'+l])===currentOriginal)translations[l]=value;
+   const tagged=norm(sources['__original_'+l]);
+   if(value&&value!==currentOriginal&&(tagged?tagged===currentOriginal:!sourceChanged&&String(row.translation_status)!=='U')){translations[l]=value;translation_engines[l]=engines[l]==='G'||engines[l]==='A'?engines[l]:null;}
   });
   await db.query('COMMIT');
-  return {ok:true,type:x.type,code:code,translation_code:actual,changed,skipped,translation_status:row.translation_status,...(delta?{translations}: {})};
+  return {ok:true,type:x.type,code:code,translation_code:actual,changed,skipped,translation_status:row.translation_status,...(delta?{translations,translation_engines}: {})};
  }catch(e){try{await db.query('ROLLBACK');}catch(_){}throw e;}
  finally{db.release();}
 }

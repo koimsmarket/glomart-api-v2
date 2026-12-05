@@ -137,7 +137,7 @@ router.post('/api/gm/product/i18n/upload-batch',async(req,res)=>{
    const result=await save(pool,x);
    results.push({index:i,ok:true,type:x.type,mall_code:x.mall_code,code:x.code,
     source_text:x.source_text,translation_status:result.translation_status,
-    remaining_languages:result.remaining_languages||[],changed:result.changed,skipped:result.skipped,...(result.translations?{translations:result.translations}:{})});
+    remaining_languages:result.remaining_languages||[],changed:result.changed,skipped:result.skipped,...(result.translations?{translations:result.translations,translation_engines:result.translation_engines||{}}:{})});
   }catch(e){
    const known=['INVALID_ITEM','INVALID_TRANSLATIONS','SOURCE_TEXT_REQUIRED','INVALID_TRANSLATION_ENTRY',
     'SOURCE_LANGUAGE_CANNOT_BE_TRANSLATED','OPTION_NO_HANGUL','SOURCE_NOT_UNIQUE','PID_VID_NOT_PROVABLE',

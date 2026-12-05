@@ -33,7 +33,7 @@ async function attach(pool,rows,items,langInput){
  try{
   const rr=await pool.query(`SELECT o.mall_code,o.product_id,o.pi_ii_vi,o.option_name,o.option_display_name,
         o.vendor_item_id,o.item_id,o.option_sort_no,
-        t."${lang}" AS translated_option_name,t.ko,t.en,t.translation_status,t.translation_source
+        t."${lang}" AS translated_option_name,t.ko,t.en,t.translation_status,t.translation_source,t.translation_engines
       FROM (SELECT DISTINCT mall_code,product_id FROM UNNEST($1::text[],$2::text[]) AS k(mall_code,product_id)) k
       JOIN public.gm_product_option o ON o.mall_code=k.mall_code AND o.product_id=k.product_id
       LEFT JOIN public.gm_option_translation t
@@ -55,6 +55,7 @@ async function attach(pool,rows,items,langInput){
      (String(o.translation_status||'')!=='U'||norm(meta['__original_'+lang])===original);
     if(valid&&norm(o.translated_option_name)){
      opt.translated_option_name=norm(o.translated_option_name);
+     opt.translation_engine=o.translation_engines&&o.translation_engines[lang]||null;
     }else opt.translate_required='Y';
    }
    if(!grouped.has(key))grouped.set(key,[]);
@@ -69,7 +70,7 @@ async function attach(pool,rows,items,langInput){
  try{
   // Whitelist the column name; user input must never become arbitrary SQL.
   const r=await pool.query(`SELECT t.mall_code,t.product_id,t."${lang}" AS translated_name,
-     t.ko,t.en,t.translation_status,t.translation_source
+     t.ko,t.en,t.translation_status,t.translation_source,t.translation_engines
      FROM UNNEST($1::text[],$2::text[]) AS k(mall_code,product_id)
      JOIN public.gm_product_translation t ON t.mall_code=k.mall_code AND t.product_id=k.product_id
      `,[malls,ids]);
@@ -95,6 +96,7 @@ async function attach(pool,rows,items,langInput){
   const valid=String(tracked.translation_status||'')!=='U'||norm(meta['__original_'+lang])===original;
   if(translated&&valid){
    items[i].translated_name=translated;
+   items[i].translation_engine=tracked.translation_engines&&tracked.translation_engines[lang]||null;
    items[i].server_lang=lang;
    items[i].productName=translated;items[i].title=translated;
    items[i].i18n_reason='SERVER_TRANSLATION';

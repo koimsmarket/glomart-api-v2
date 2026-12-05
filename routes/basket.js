@@ -341,10 +341,12 @@ router.get(['/api/basket','/api/gm/basket/list'], async (req,res)=>{
             orig.i18n_lang=basketLang;
             orig.original_product_name=source[j].product_name;
             orig.translated_name=t.translated_name||null;
+            orig.translation_engine=t.translation_engine||null;
             orig.translate_required=t.translate_required||'N';
             if(chosen){
               orig.original_option_name=chosen.original_option_name||'';
               orig.translated_option_name=chosen.translated_option_name||null;
+              orig.option_translation_engine=chosen.translation_engine||null;
               orig.option_translate_required=chosen.translate_required||'N';
             }
           });
