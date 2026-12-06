@@ -144,7 +144,7 @@ function rowPayload(b){
     jeju_extra_delivery_fee:(b.jeju_extra_delivery_fee!=null||b.jejuExtraDeliveryFee!=null)?n(b.jeju_extra_delivery_fee!=null?b.jeju_extra_delivery_fee:b.jejuExtraDeliveryFee,0):null,
     island_delivery_yn:s(b.island_delivery_yn||b.islandDeliveryYn),
     island_extra_delivery_fee:(b.island_extra_delivery_fee!=null||b.islandExtraDeliveryFee!=null)?n(b.island_extra_delivery_fee!=null?b.island_extra_delivery_fee:b.islandExtraDeliveryFee,0):null,
-    product_url:key.mall_code==='CPKR'?gmBasketCpkrHref(b.product_url||b.productUrl||b.url,key.pi_ii_vi,0):s(b.product_url||b.productUrl||b.url),
+    product_url:s(b.product_url||b.productUrl||b.url),
     thumb_url:s(b.thumb_url||b.thumbUrl||b.thumb_origin_url||b.thumbOriginUrl||b.thumb_file_name||b.thumbFileName),
     thumb_file_name:s(b.thumb_file_name||b.thumbFileName||b.thumb_url||b.thumbUrl||b.thumb_origin_url||b.thumbOriginUrl)
   };
