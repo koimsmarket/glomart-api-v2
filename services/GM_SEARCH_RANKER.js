@@ -82,8 +82,8 @@ async function recordShown(pool, searchKeyword, productUids) {
 }
 // Temporary URL policy is owned ONLY here, not by route/Runtime.
 // Change DETAIL_URL_PRIORITY only after sufficient real URL hit/success telemetry.
-const DETAIL_URL_PRIORITY=Object.freeze(['CANONICAL','DETAIL','PRODUCT','OPTION']);
-const DETAIL_URL_POLICY='CANONICAL_FIRST_TEMP_V027';
+const DETAIL_URL_PRIORITY=Object.freeze(['PRODUCT','OPTION','DETAIL','CANONICAL']);
+const DETAIL_URL_POLICY='STORED_SEARCH_FIRST_V038';
 function exactDetailUrl(raw,pid,iid,vid){
   if(typeof raw!=='string'||!raw||!pid||!iid||!vid)return '';
   try{
@@ -108,6 +108,10 @@ function rankDetailUrl(args){
     PRODUCT:exactDetailUrl(args.productUrl,pid,iid,vid),
     OPTION:exactDetailUrl(args.optionUrl,pid,iid,vid)
   };
+  // Prefer original search-context URLs, even over a stored minimal URL.
+  for(const source of ['PRODUCT','OPTION','DETAIL']){
+    if(urls[source] && /^\d+$/.test(new URL(urls[source]).searchParams.get('rank')||'')) return {url:urls[source],rank:source,policy:DETAIL_URL_POLICY};
+  }
   for(const source of DETAIL_URL_PRIORITY){
     if(urls[source])return {url:urls[source],rank:source,policy:DETAIL_URL_POLICY};
   }

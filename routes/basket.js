@@ -100,6 +100,19 @@ function ownerWhere(b){
   if(member) return { col:'member_id', val:member };
   return null;
 }
+function gmBasketCpkrHref(raw,pi,depth){
+  if(!raw || (depth||0)>3)return '';
+  var ids=String(pi||'').replace(/^CPKR_/i,'').split('_');
+  if(ids.length!==3 || !ids.every(function(x){return /^\d{5,}$/.test(x);}))return '';
+  try{
+    var u=new URL(String(raw)),m=u.pathname.match(/^\/v[pm]\/products\/(\d+)\/?$/i);
+    if(u.protocol==='https:'&&/(^|\.)coupang\.com$/i.test(u.hostname)&&m&&m[1]===ids[0]&&u.searchParams.get('itemId')===ids[1]&&u.searchParams.get('vendorItemId')===ids[2])return String(raw);
+    if(u.protocol==='https:'&&/(^|\.)glomart\.kr$/i.test(u.hostname)&&/\/product\/gm_detail\.html$/i.test(u.pathname)){
+      for(var k of ['product_url','productUrl','pageUrl']){var v=gmBasketCpkrHref(u.searchParams.get(k),pi,(depth||0)+1);if(v)return v;}
+    }
+  }catch(e){}return '';
+}
+
 function rowPayload(b){
   const key=itemKey(b);
   return {
@@ -131,7 +144,7 @@ function rowPayload(b){
     jeju_extra_delivery_fee:(b.jeju_extra_delivery_fee!=null||b.jejuExtraDeliveryFee!=null)?n(b.jeju_extra_delivery_fee!=null?b.jeju_extra_delivery_fee:b.jejuExtraDeliveryFee,0):null,
     island_delivery_yn:s(b.island_delivery_yn||b.islandDeliveryYn),
     island_extra_delivery_fee:(b.island_extra_delivery_fee!=null||b.islandExtraDeliveryFee!=null)?n(b.island_extra_delivery_fee!=null?b.island_extra_delivery_fee:b.islandExtraDeliveryFee,0):null,
-    product_url:s(b.product_url||b.productUrl||b.url),
+    product_url:key.mall_code==='CPKR'?gmBasketCpkrHref(b.product_url||b.productUrl||b.url,key.pi_ii_vi,0):s(b.product_url||b.productUrl||b.url),
     thumb_url:s(b.thumb_url||b.thumbUrl||b.thumb_origin_url||b.thumbOriginUrl||b.thumb_file_name||b.thumbFileName),
     thumb_file_name:s(b.thumb_file_name||b.thumbFileName||b.thumb_url||b.thumbUrl||b.thumb_origin_url||b.thumbOriginUrl)
   };
@@ -412,6 +425,37 @@ router.post('/api/gm/basket/order-pending', async (req,res)=>{
     try{await client.query('ROLLBACK');}catch(_e){}
     res.status(500).json({ok:false,error:e.message});
   }finally{client.release();}
+});
+
+// V038: update only an existing member basket row. No INSERT or counter event.
+router.post('/api/gm/basket/detail-refresh',async(req,res)=>{
+  const b=req.body||{},owner=ownerWhere(b),old=s(b.old_pi,''),observed=s(b.observed_pi,''),start=Date.parse(b.started_at),price=Number(b.observed_price);
+  const a=old.split('_'),v=observed.split('_');
+  if(!owner||!/^\d{5,}_\d{5,}_\d{5,}$/.test(old)||!/^\d{5,}_\d{5,}_\d{5,}$/.test(observed)||a[0]!==v[0]||a[2]!==v[2]||!Number.isFinite(start)||start>Date.now()||Date.now()-start>3600000||!Number.isFinite(price)||price<=0)return res.status(400).json({ok:false,error:'INVALID_REFRESH'});
+  let c;
+  try{
+    c=await db(req).connect();await c.query('BEGIN');
+    const oldRows=await c.query(`SELECT * FROM gm_basket WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 FOR UPDATE`,[owner.val,old]);
+    const existing=oldRows.rows[0];
+    if(!existing){await c.query('ROLLBACK');return res.json({ok:false,error:'BASKET_ROW_NOT_FOUND'});}
+    // Representative and options have identical identity semantics. Price uses the
+    // same mall_sale_price field as the existing basket add bridge.
+    const p=await c.query(`SELECT product_id,item_id,vendor_item_id,pi_ii_vi,product_url,mall_sale_price,delivery_fee,delivery_type,delivery_eta_text,updated_at FROM gm_product WHERE mall_code='CPKR' AND product_id=$1 AND vendor_item_id=$2
+      UNION ALL SELECT product_id,item_id,vendor_item_id,pi_ii_vi,product_url,mall_sale_price,delivery_fee,delivery_type,delivery_eta_text,updated_at FROM gm_product_option WHERE mall_code='CPKR' AND product_id=$1 AND vendor_item_id=$2 AND COALESCE(active_yn,'Y')='Y' ORDER BY updated_at DESC NULLS LAST LIMIT 1`,[a[0],a[2]]);
+    const x=p.rows[0];
+    // A final collector event precedes upload ACK. Require a fresh committed
+    // exact identity and matching observed price, never copy stale FAST data.
+    if(!x||String(x.pi_ii_vi)!==observed||Date.parse(x.updated_at)<start||!Number.isFinite(Date.parse(x.updated_at))||Number(x.mall_sale_price)!==price){await c.query('ROLLBACK');return res.json({ok:false,pending:true});}
+    const url=gmBasketCpkrHref(x.product_url,observed,0)||gmBasketCpkrHref(existing.product_url,observed,0);
+    if(!url){await c.query('ROLLBACK');return res.json({ok:false,error:'NO_VALID_STORED_URL'});}
+    if(old!==observed){
+      const collision=await c.query(`SELECT 1 FROM gm_basket WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 FOR UPDATE`,[owner.val,observed]);
+      if(collision.rows.length){await c.query('ROLLBACK');return res.json({ok:false,error:'IID_COLLISION_NO_OVERWRITE'});}
+    }
+    const r=await c.query(`UPDATE gm_basket SET pi_ii_vi=$3,amount=$4,product_url=$5,delivery_fee=COALESCE($6,delivery_fee),delivery_type=COALESCE(NULLIF($7,''),delivery_type),delivery_eta_text=COALESCE(NULLIF($8,''),delivery_eta_text),updated_at=NOW() WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 RETURNING *, (mall_code||'_'||pi_ii_vi) AS product_uid`,[owner.val,old,observed,price,url,x.delivery_fee,x.delivery_type,x.delivery_eta_text]);
+    await c.query('COMMIT');return res.json({ok:true,item:r.rows[0]});
+  }catch(e){if(c)try{await c.query('ROLLBACK');}catch(_){}console.error('[GM_BASKET_DETAIL_REFRESH_V038]',String(e&&e.message||e));return res.status(500).json({ok:false,error:'DETAIL_REFRESH_FAILED'});}
+  finally{if(c)c.release();}
 });
 
 router.post(['/api/basket/quantity','/api/gm/basket/update'], async (req,res)=>{
