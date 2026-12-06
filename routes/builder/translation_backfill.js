@@ -61,6 +61,7 @@ router.post('/api/gm/builder/translation-backfill/one',express.json({limit:'8kb'
  if(running)return res.status(409).json({ok:false,error:'TRANSLATION_BUSY'});
  const type=s(req.body&&req.body.domain),lang=s(req.body&&req.body.lang),token=s(req.body&&req.body.row_token);
  const cfg=DOMAINS[type];if(!cfg||!LANGS.includes(lang)||!/^[0-9]+,[0-9]+$/.test(token))return res.status(400).json({ok:false,error:'INVALID_SELECTION'});
+ if(type==='category')return res.status(409).json({ok:false,error:'CATEGORY_PC_TRANSLATION_ONLY'});
  running=true;const db=dbFrom(req);
  try{
  const cols=await columns(db,cfg.table),src=cfg.source.find(x=>cols.has(x)),target=cfg.prefix+lang;
@@ -94,6 +95,7 @@ router.post('/api/gm/builder/translation-backfill/batch',express.json({limit:'8k
  if(Date.now()<blockedUntil)return res.status(429).json({ok:false,error:'HTTP_429_COOLDOWN'});
  const type=s(req.body&&req.body.domain),cfg=DOMAINS[type],limit=Math.max(1,Math.min(100,Number(req.body&&req.body.limit)||50));
  if(!cfg)return res.status(400).json({ok:false,error:'INVALID_DOMAIN'});
+ if(type==='category')return res.status(409).json({ok:false,error:'CATEGORY_PC_TRANSLATION_ONLY'});
  running=true;const db=dbFrom(req);let completed=0,skipped=0,failed=0,halted='';
  try{
   const cols=await columns(db,cfg.table),src=cfg.source.find(c=>cols.has(c));

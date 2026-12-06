@@ -27,6 +27,46 @@ function packError(res,e,label){
   return fail(res,500,label+' 생성 실패',{detail});
 }
 
+// GM_CATEGORY_PC_V001: admin PC is the only category translation producer.
+const CAT_LANGS=mgr.LANGS.filter(l=>l!=='kr');
+const catCol=l=>'name_'+l; // only callers using CAT_LANGS may construct identifiers
+const catMissing=CAT_LANGS.map(l=>`NULLIF(BTRIM(${catCol(l)}::text),'') IS NULL`).join(' OR ');
+const catAdmin=require('../admin_session_gate').middleware;
+const catKo=/[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/;
+function catSlots(v){return (v.match(/%[dsm]/g)||[]).join('|');}
+router.get('/api/gm/builder/asset-pack/category/client-missing',catAdmin,async(req,res)=>{
+ try{
+  const q=await dbFrom(req).query(`SELECT category_id::text AS category_id,gm_code,depth,display_yn,name_ko,${CAT_LANGS.map(catCol).join(',')} FROM gm_category WHERE NULLIF(BTRIM(name_ko),'') IS NOT NULL AND (${catMissing}) ORDER BY depth,category_id`);
+  const items=q.rows.map(r=>({category_id:r.category_id,gm_code:r.gm_code,depth:r.depth,display_yn:r.display_yn,kr:r.name_ko,missing:CAT_LANGS.filter(l=>!String(r[catCol(l)]||'').trim())}));
+  res.set('Cache-Control','no-store').json({ok:true,items,count:items.length,cells:items.reduce((n,r)=>n+r.missing.length,0),languages:CAT_LANGS});
+ }catch(e){fail(res,500,'CATEGORY_MISSING_FAILED',{detail:String(e.message||e)});}
+});
+router.post('/api/gm/builder/asset-pack/category/client-upload',catAdmin,express.json({limit:'128kb'}),async(req,res)=>{
+ const entries=req.body&&req.body.items;
+ if(!Array.isArray(entries)||!entries.length||entries.length>50)return fail(res,400,'INVALID_BATCH_SIZE');
+ const seen=new Set(),items=[];
+ for(const x of entries){
+  if(!x||typeof x.kr!=='string'||typeof x.value!=='string')return fail(res,400,'INVALID_CELL');
+  const id=String(x.category_id||''),lang=String(x.lang||''),kr=x.kr,value=x.value.trim(),key=id+':'+lang;
+  if(!/^\d{1,18}$/.test(id)||!CAT_LANGS.includes(lang)||!kr.trim()||kr.length>1000||!value||value.length>3000||seen.has(key)||catSlots(kr)!==catSlots(value)||(catKo.test(kr)&&value===kr.trim())||/ZZGMKEEP/i.test(value))return fail(res,400,'INVALID_CELL',{category_id:id,lang});
+  seen.add(key);items.push({id,lang,kr,value});
+ }
+ let c,inTx=false;
+ try{
+  c=await dbFrom(req).connect();await c.query('BEGIN');inTx=true;
+  let saved=0,already=0;
+  // Lock rows in stable ID order; verify exact source and fill empty cells only.
+  const ids=[...new Set(items.map(x=>x.id))].sort(),rows=new Map();
+  for(const id of ids){const q=await c.query(`SELECT name_ko,${CAT_LANGS.map(catCol).join(',')} FROM gm_category WHERE category_id=$1 FOR UPDATE`,[id]);if(q.rows.length!==1)throw Object.assign(Error('CATEGORY_NOT_FOUND:'+id),{http:409});rows.set(id,q.rows[0]);}
+  for(const x of items){const row=rows.get(x.id),col=catCol(x.lang);if(row.name_ko!==x.kr)throw Object.assign(Error('CATEGORY_SOURCE_CHANGED:'+x.id),{http:409});if(String(row[col]||'').trim()){already++;continue;}
+   const q=await c.query(`UPDATE gm_category SET ${col}=$1,updated_at=now() WHERE category_id=$2 AND name_ko=$3 AND NULLIF(BTRIM(${col}::text),'') IS NULL`,[x.value,x.id,x.kr]);if(q.rowCount!==1)throw Object.assign(Error('CATEGORY_UPDATE_CONFLICT:'+x.id),{http:409});saved++;row[col]=x.value;
+  }
+  await c.query('COMMIT');inTx=false;
+  console.log('[GM_CATEGORY_PC_V001] DB_SAVED',JSON.stringify({saved,already,rows:ids.length}));
+  ok(res,{saved,already});
+ }catch(e){if(inTx)await c.query('ROLLBACK').catch(()=>{});fail(res,e.http||500,'CATEGORY_UPLOAD_FAILED',{detail:String(e.message||e)});}finally{if(c)c.release();}
+});
+
 router.get('/api/gm/builder/asset-pack',async(req,res)=>{
   const db=dbFrom(req);
   try{mgr.ensureStarted(db);ok(res,await state(db));}catch(e){const detail=String(e&&e.stack||e);console.error('[GM_ASSET_PACK_BUILDER_ERROR] status',detail);fail(res,500,'asset pack read failed',{detail});}

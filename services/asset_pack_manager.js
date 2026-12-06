@@ -177,6 +177,20 @@ async function assertCategoryDraft(db,kind){
  }
  return d;
 }
+// Read-only comparison for legacy combined UI finalization. No publication here.
+async function publishedCategoryMatches(db){
+ const v=await versionState(db),base=v.base_started_at,updated=v.last_updated_at;
+ if(!base||!updated)return false;
+ const f=categoryFileState();if(!f.base_files.ok||!f.delta_files.ok||f.base_started_at!==base||f.last_updated_at!==updated)return false;
+ const rows=await categoryRows(db);
+ for(const lang of LANGS){
+  const b=readJson(path.join(CATEGORY_ROOT,'base',base,lang+'.json'),null);if(!b||!Array.isArray(b.items))return false;
+  const map=new Map(b.items.map(x=>[x.gm_code,x]));
+  if(updated!==base){const d=readJson(path.join(CATEGORY_ROOT,'delta',updated,lang+'.json'),null);if(!d||!Array.isArray(d.items))return false;for(const x of d.items){if(x.op==='delete')map.delete(x.gm_code);else if(x.op==='upsert'&&x.item)map.set(x.item.gm_code,x.item);else return false;}}
+  if(map.size!==rows.length||rows.some(r=>{const x=localized(r,lang);return JSON.stringify(map.get(x.gm_code))!==JSON.stringify(x);}))return false;
+ }
+ return true;
+}
 async function publishBase(db,version){
   const rows=await categoryRows(db),legacyV=n(version),tm=kstParts(),baseToken=tm.token;
   const targetDir=path.join(CATEGORY_ROOT,'base',baseToken);
@@ -262,4 +276,4 @@ function ensureStarted(pool){
   return startupPromise;
 }
 function status(){return Object.assign({},lastState);}
-module.exports={LANGS,ensureDefaults,versionState,pendingRows,pendingCount,config,status,ensureStarted,rehydratePublishedPack,runPending,categoryDraft,assertCategoryDraft,publishBase,publishDelta,publishUi,categoryMeta,categoryFileState,verifyPack,paths:{CATEGORY_ROOT,UI_ROOT}};
+module.exports={LANGS,ensureDefaults,versionState,pendingRows,pendingCount,config,status,ensureStarted,rehydratePublishedPack,runPending,categoryDraft,assertCategoryDraft,publishedCategoryMatches,publishBase,publishDelta,publishUi,categoryMeta,categoryFileState,verifyPack,paths:{CATEGORY_ROOT,UI_ROOT}};
