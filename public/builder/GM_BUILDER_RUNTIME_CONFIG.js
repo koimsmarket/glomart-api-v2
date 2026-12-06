@@ -12,16 +12,34 @@ async function loadRuntimeConfig(){
   try{
     const r=await fetch(`${API}/api/gm/builder/config?t=${Date.now()}`,{cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||`HTTP ${r.status}`);
     const items=j.items||[];paintRuntimeSummary(items);
+    const badge=items.find(x=>x.config_key==='translation_badge_show');
+    const badgeSelect=document.getElementById('gmTranslationBadgeShow'),badgeSave=document.getElementById('gmTranslationBadgeSave');
+    if(badgeSelect){badgeSelect.value=badge&&String(badge.config_value)==='false'?'false':'true';badgeSelect.disabled=false;}
+    if(badgeSave)badgeSave.disabled=false;
     const reward=items.find(x=>x.config_key==='gpay_reward_rate_pct');
     const rewardInput=document.getElementById('gmGpayRewardPercent');if(rewardInput)rewardInput.value=reward?String(reward.config_value):'2.5';
     document.querySelectorAll('[data-gpay-reward-pct]').forEach(el=>el.textContent=reward?String(reward.config_value):'2.5');
-    tb.innerHTML=items.map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
+    tb.innerHTML=items.map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
   }catch(e){tb.innerHTML=`<tr><td colspan="8">설정 조회 실패: ${cfgEsc(e&&e.message||e)}</td></tr>`;}
 }
 async function saveRuntimeRow(btn){
   const tr=btn.closest('tr');const body={config_key:tr.dataset.key,config_value:tr.querySelector('.c-val').value,value_type:tr.querySelector('.c-type').value,category:tr.children[0].textContent.trim(),mode:tr.querySelector('.c-mode').value,enabled:tr.querySelector('.c-on').checked,description:tr.querySelector('.c-desc').value};
   const r=await fetch(`${API}/api/gm/builder/config`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok||!j.ok){alert(j.error||`HTTP ${r.status}`);return;}log({action:'runtime-config.saved',key:body.config_key,value:body.config_value});await loadRuntimeConfig();
 }
+async function saveTranslationBadgeSetting(){
+  const el=document.getElementById('gmTranslationBadgeShow'),btn=document.getElementById('gmTranslationBadgeSave'),st=document.getElementById('gmTranslationBadgeStatus');if(!el||!btn)return;
+  const value=el.value;if(!/^(true|false)$/.test(value))return;
+  const password=prompt('관리자 비밀번호를 입력하세요. 이번 요청에만 사용합니다.');if(!password)return;
+  el.disabled=true;btn.disabled=true;
+  try{
+    const body={config_key:'translation_badge_show',config_value:value,value_type:'BOOLEAN',category:'SYSTEM',mode:'FIXED',enabled:true,description:'번역 배지 표시 여부 (Glomart/Guppy 공통)'};
+    const r=await fetch(`${API}/api/gm/builder/config`,{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify(body)});
+    const j=await r.json();if(!r.ok||!j.ok)throw Error(j.error||`HTTP ${r.status}`);
+    if(st)st.textContent='저장 완료: '+(value==='true'?'표시':'숨김')+' · 앱 설정 갱신 시 적용';
+    await loadRuntimeConfig();
+  }catch(e){if(st)st.textContent='저장 실패: '+String(e&&e.message||e);el.disabled=false;btn.disabled=false;}
+}
+window.saveTranslationBadgeSetting=saveTranslationBadgeSetting;
 async function saveGpayRewardPolicy(){
   const el=document.getElementById('gmGpayRewardPercent'),st=document.getElementById('gmGpayRewardPolicyStatus');if(!el)return;
   const v=String(el.value||'').trim();

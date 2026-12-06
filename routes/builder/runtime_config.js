@@ -39,6 +39,7 @@ async function ensureSpecialCategoryDefaults(db){
   const rows=[
     ['special_category_apply_ym',SPECIAL_DEFAULT_APPLY_YM,'STRING','SPECIAL','AUTO','SPECIAL 카테고리 대상 기준 연월(UTC, YYYY-MM)'],
     ['special_category_order',JSON.stringify(SPECIAL_DEFAULT_ORDER),'JSON','SPECIAL','AUTO','SPECIAL 대분류 처리 번호순'],
+    ['translation_badge_show','true','BOOLEAN','SYSTEM','FIXED','번역 배지 표시 여부 (Glomart/Guppy 공통)'],
     ['external_search_interval_hours','24','NUMBER','SEARCH','AUTO','동일 정규화 검색어 외부검색 재실행 간격(시간, CPKR/ALKR 공통)'],
     ['product_queue_concurrency_min','2','NUMBER','SEARCH','AUTO','상품 업서트 큐 최소 동시 처리수'],
     ['product_queue_concurrency_max','0','NUMBER','SEARCH','AUTO','상품 업서트 큐 최대 동시 처리수(0=CPU/DB pool 기준 자동)']
@@ -94,6 +95,9 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(!KEY_RE.test(key))return fail(res,400,'invalid config_key');
   if(!TYPES.has(type))return fail(res,400,'invalid value_type');
   if(!MODE_RE.test(mode))return fail(res,400,'invalid mode');
+  if(key==='translation_badge_show'){
+    if(type!=='BOOLEAN'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||! /^(true|false)$/.test(value))return fail(res,400,'translation_badge_show requires true/false, BOOLEAN, SYSTEM, FIXED, enabled');
+  }
   if(key==='gpay_reward_rate_pct'){
     if(type!=='NUMBER'||category!=='GPAY'||mode!=='FIXED'||!enabled)return fail(res,400,'G-PAY reward policy metadata invalid');
     try{require('../../services/gpay_reward_policy').validate(value);}catch(_e){return fail(res,400,'G-PAY reward rate must be 0~100%, at most 2 decimals');}
