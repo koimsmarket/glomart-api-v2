@@ -181,10 +181,21 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
     const representative=representativeMatch?{
       productId:p.product_id,itemId:p.item_id,vendorItemId:p.vendor_item_id,pi_ii_vi:p.pi_ii_vi,
       product_url:exactCoupangSourceUrl(p.product_url,p.product_id,p.item_id,p.vendor_item_id),
+      price:p.normal_price||0,priceText:p.normal_price||0,
       normal_price:p.normal_price,discount_price:p.discount_price,delivery_fee:p.delivery_fee,
       delivery_type:p.delivery_type,delivery_eta_text:p.delivery_eta_text,buyable_qty:p.buyable_qty,
       min_order_qty:p.min_order_qty,max_order_qty:p.max_order_qty
     }:null;
+    // V039: one option contract for all consumers; no duplicate representative VID.
+    if(representative){
+      Object.assign(representative,{selected:true,key:p.pi_ii_vi,name:p.product_name,optionName:p.product_name,
+        optionImage:p.thumb_origin_url||'',option_image_url:p.thumb_origin_url||'',
+        shippingBadge:p.delivery_type||'',deliveryType:p.delivery_type||'',
+        shippingFeeText:p.delivery_fee||0,deliveryFee:p.delivery_fee||0,
+        soldout:storedSoldout,disabled:storedSoldout||storedSaleStatus!=='active'});
+      const at=options.findIndex(o=>C(o.vendorItemId)===vid);
+      if(at>=0)options.splice(at,1,representative);else options.unshift(representative);
+    }
     const sel=representative||options.find(o=>o.selected)||null;
     // Only GM_SEARCH_RANKER decides URL rank. Route supplies independent sources.
     const detailRaw=detailResult.status==='fulfilled'&&detailResult.value.rows.length
@@ -238,7 +249,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
       max_order_qty:sel?sel.max_order_qty:p.max_order_qty,
       mainImage:images[0]||'', image:images[0]||'', thumbnail:images[0]||'', thumb_url:images[0]||'',
       images, thumbnailImages:images,
-      flatOptionRows:representativeMatch?[Object.assign({selected:true,key:p.pi_ii_vi,name:p.product_name,optionName:p.product_name},representative)].concat(options.filter(o=>C(o.vendorItemId)!==vid)):options, optionRows:options, options,
+      flatOptionRows:options, optionRows:options, options,
       selected_found:!!sel,
       selected_item_id:sel?sel.itemId:'', selected_vendor_item_id:sel?sel.vendorItemId:'',
       requested_item_id:iid, requested_vendor_item_id:vid,
