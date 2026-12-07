@@ -37,6 +37,7 @@ function cleanSpecialOrder(v){
 async function ensureSpecialCategoryDefaults(db){
   if(specialCategoryDefaultsEnsured)return;
   const rows=[
+    ['translation_engine_policy',JSON.stringify({google:true,android:true,model:'off'}),'JSON','TRANSLATION','FIXED','Glomart/Guppy 번역 엔진 통합 설정'],
     ['special_category_apply_ym',SPECIAL_DEFAULT_APPLY_YM,'STRING','SPECIAL','AUTO','SPECIAL 카테고리 대상 기준 연월(UTC, YYYY-MM)'],
     ['special_category_order',JSON.stringify(SPECIAL_DEFAULT_ORDER),'JSON','SPECIAL','AUTO','SPECIAL 대분류 처리 번호순'],
     ['translation_badge_show','true','BOOLEAN','SYSTEM','FIXED','번역 배지 표시 여부 (Glomart/Guppy 공통)'],
@@ -95,6 +96,10 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(!KEY_RE.test(key))return fail(res,400,'invalid config_key');
   if(!TYPES.has(type))return fail(res,400,'invalid value_type');
   if(!MODE_RE.test(mode))return fail(res,400,'invalid mode');
+  if(key==='translation_engine_policy'){
+    let p;try{p=JSON.parse(value);}catch(_e){return fail(res,400,'invalid translation engine policy JSON');}
+    if(type!=='JSON'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!p||typeof p.google!=='boolean'||typeof p.android!=='boolean'||!['off','m2m100','small100'].includes(p.model))return fail(res,400,'invalid translation engine policy');
+  }
   if(key==='translation_badge_show'){
     if(type!=='BOOLEAN'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||! /^(true|false)$/.test(value))return fail(res,400,'translation_badge_show requires true/false, BOOLEAN, SYSTEM, FIXED, enabled');
   }
