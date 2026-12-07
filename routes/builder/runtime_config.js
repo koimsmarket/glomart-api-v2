@@ -99,7 +99,7 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(key==='translation_engine_policy'){
     let p;try{p=JSON.parse(value);}catch(_e){return fail(res,400,'invalid translation engine policy JSON');}
     if(type!=='JSON'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!p||typeof p.google!=='boolean'||typeof p.android!=='boolean'||!['off','m2m100','small100'].includes(p.model))return fail(res,400,'invalid translation engine policy');
-    if(p.indic_languages!==undefined&&(!p.indic_languages||typeof p.indic_languages!=='object'||Array.isArray(p.indic_languages)||Object.keys(p.indic_languages).some(k=>!['hi','ur','ne'].includes(k)||!['apack','indictrans2'].includes(p.indic_languages[k]))))return fail(res,400,'invalid IndicTrans2 language policy');
+    if(p.indic_languages!==undefined&&(!p.indic_languages||typeof p.indic_languages!=='object'||Array.isArray(p.indic_languages)||Object.keys(p.indic_languages).some(k=>!['hi','ur','ne'].includes(k)||!(k==='ne'?['m2m100','small100','indictrans2']:['apack','indictrans2']).includes(p.indic_languages[k]))))return fail(res,400,'invalid IndicTrans2 language policy');
   }
   if(key==='translation_badge_show'){
     if(type!=='BOOLEAN'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||! /^(true|false)$/.test(value))return fail(res,400,'translation_badge_show requires true/false, BOOLEAN, SYSTEM, FIXED, enabled');
