@@ -29,7 +29,7 @@ async function saveRuntimeRow(btn){
 async function saveTranslationBadgeSetting(){
   const el=document.getElementById('gmTranslationBadgeShow'),btn=document.getElementById('gmTranslationBadgeSave'),st=document.getElementById('gmTranslationBadgeStatus');if(!el||!btn)return;
   const value=el.value;if(!/^(true|false)$/.test(value))return;
-  const password=prompt('관리자 비밀번호를 입력하세요. 이번 요청에만 사용합니다.');if(!password)return;
+  const password=await window.GMBuilderAskAdminPassword();if(!password)return;
   el.disabled=true;btn.disabled=true;
   try{
     const body={config_key:'translation_badge_show',config_value:value,value_type:'BOOLEAN',category:'SYSTEM',mode:'FIXED',enabled:true,description:'번역 배지 표시 여부 (Glomart/Guppy 공통)'};
@@ -178,7 +178,7 @@ async function saveSpecialLeafTree(){
   if(!specialLeafLoaded)return alert('먼저 트리를 조회하세요.');
   const ids=Array.from(specialLeafSelected).sort((a,b)=>a-b);
   if(!confirm(ids.length?`최말단 카테고리 ${ids.length}개만 SPECIAL 수집 대상으로 저장할까요?`:'수집 대상 0개입니다. SPECIAL 앱 수집을 중지하도록 저장할까요?'))return;
-  const password=prompt('derzon 관리자 비밀번호를 다시 입력하세요. 이 요청에만 사용됩니다.');
+  const password=await window.GMBuilderAskAdminPassword();
   if(password===null||!password)return;
   const st=document.getElementById('specialLeafSummary');
   try{
@@ -240,7 +240,7 @@ async function updateBuilderVersion(key,btn){
   const staged=['ui_dictionary','category_base','category_delta'].includes(key);
   const msg=key==='gm_v1'?'실제 JS 버전은 유지하며 빌더 보관값만 변경합니다.':staged?'실제 JSON/카테고리 팩 버전은 그대로 유지하고 관리자 수동 승인값만 변경합니다. 파일 발행은 별도 작업입니다.':`${key} 운영 설정값을 KST 현재시각으로 변경합니다. JSON은 발행하지 않습니다.`;
   if(!confirm(`${GM_VERSION_LABELS[key][0]}: ${msg}\n진행하시겠습니까?`))return;
-  const password=prompt('derzon 관리자 비밀번호를 입력하세요. 이번 요청에만 사용하고 저장하지 않습니다.');
+  const password=await window.GMBuilderAskAdminPassword();
   if(password===null||!password)return;
   if(btn)btn.disabled=true;
   try{
@@ -261,12 +261,12 @@ window.saveGpayRewardPolicy=saveGpayRewardPolicy;
 function paintTranslationEnginePolicy(items,tb){
  const key='translation_engine_policy';let p={google:true,android:true,model:'off'};
  try{const x=items.find(r=>r.config_key===key);if(x)p=JSON.parse(x.config_value);}catch(e){return;}
- let el=document.getElementById('gmTranslationPolicyPanel');if(!el){el=document.createElement('div');el.id='gmTranslationPolicyPanel';const table=tb.closest('table');table.parentNode.insertBefore(el,table);}
+ let el=document.getElementById('gmTranslationPolicyPanel');if(!el){el=document.createElement('div');el.id='gmTranslationPolicyPanel';const table=tb.closest('table');const scroll=table.parentNode;scroll.parentNode.insertBefore(el,scroll);}
  el.innerHTML='<h3>Glomart / Guppy 공통 번역 엔진</h3><label>Google <select id="gmEngineGoogle"><option value="true">ON</option><option value="false">OFF</option></select></label> <label>Android <select id="gmEngineAndroid"><option value="true">ON</option><option value="false">OFF</option></select></label> <label>추가 모델 <select id="gmEngineModel"><option value="off">사용 안 함</option><option value="m2m100">M2M-100</option><option value="small100">SMaLL-100</option></select></label> <button onclick="saveTranslationEnginePolicy(this)">저장</button> <span id="gmEnginePolicyStatus"></span><p>추가 모델은 실제 단말 실행기가 준비된 경우에만 사용합니다.</p>';
  document.getElementById('gmEngineGoogle').value=String(p.google);document.getElementById('gmEngineAndroid').value=String(p.android);document.getElementById('gmEngineModel').value=p.model;
 }
 async function saveTranslationEnginePolicy(btn){
- const status=document.getElementById('gmEnginePolicyStatus');const password=prompt('관리자 비밀번호를 입력하세요. 이번 요청에만 사용합니다.');if(!password)return;btn.disabled=true;
+ const status=document.getElementById('gmEnginePolicyStatus');const password=await window.GMBuilderAskAdminPassword();if(!password)return;btn.disabled=true;
  try{const p={google:document.getElementById('gmEngineGoogle').value==='true',android:document.getElementById('gmEngineAndroid').value==='true',model:document.getElementById('gmEngineModel').value};
  const r=await fetch(`${API}/api/gm/builder/config`,{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify({config_key:'translation_engine_policy',config_value:JSON.stringify(p),value_type:'JSON',category:'TRANSLATION',mode:'FIXED',enabled:true,description:'Glomart/Guppy 번역 엔진 통합 설정'})});const j=await r.json();if(!r.ok||!j.ok)throw Error(j.error||`HTTP ${r.status}`);status.textContent='저장 완료 · 앱 재진입 후 확인';}catch(e){status.textContent='저장 실패: '+String(e.message||e);}finally{btn.disabled=false;}
 }

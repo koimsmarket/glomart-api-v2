@@ -20,7 +20,7 @@ function gmAdminLoginDialog(){
   const onCancel=()=>finish(new Error('관리자 인증을 취소했습니다. 작업은 실행되지 않았습니다.'));
   const onSubmit=async(e)=>{
    e.preventDefault();if(finished)return;
-   const p=password.value;if(!p)return;
+   const p=password.value;if(!p)return;password.value='';
    submit.disabled=true;error.textContent='관리자 인증 확인 중...';
    try{
     const r=await fetch('/gm-admin-auth/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',cache:'no-store',body:JSON.stringify({password:p})});
@@ -296,15 +296,14 @@ function gmUiAskAdminPassword(purpose){
   const form=document.createElement('form');form.style.cssText='max-width:430px;width:100%;box-sizing:border-box;border-radius:12px;background:white;color:#222;padding:22px';
   const title=document.createElement('h3');title.textContent=purpose+' · 관리자 비밀번호';
   const label=document.createElement('div');label.textContent='승인 계정: derzon';label.style.marginBottom='10px';
-  const input=document.createElement('input');input.type='password';input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.setAttribute('lang','en');input.style.cssText='display:block;width:100%;box-sizing:border-box;padding:12px;border:1px solid #999;border-radius:5px';
+  const input=document.createElement('input');input.type='password';input.maxLength=256;input.autocomplete='off';input.autocapitalize='off';input.spellcheck=false;input.setAttribute('lang','en');input.style.cssText='display:block;width:100%;box-sizing:border-box;padding:12px;border:1px solid #999;border-radius:5px';
   const hint=document.createElement('div');hint.style.cssText='font-size:12px;color:#555;margin-top:6px';hint.textContent='입력 대기';
   input.addEventListener('input',()=>{let v=input.value;hint.textContent=!v?'입력 대기':(/[\u3131-\u318e\uac00-\ud7a3]/.test(v)?'한글 포함 입력됨 · 한/영 확인':'입력됨 · '+v.length+'자 (한글 문자 없음)');});
-  const show=document.createElement('label');show.style.cssText='display:block;margin:10px 0';const cb=document.createElement('input');cb.type='checkbox';cb.onchange=()=>{input.type=cb.checked?'text':'password';input.focus();};show.append(cb,document.createTextNode(' 비밀번호 표시'));
   const ok=document.createElement('button');ok.type='submit';ok.textContent='비밀번호 인증 후 실행';
   const cancel=document.createElement('button');cancel.type='button';cancel.textContent='취소';cancel.className='gray';cancel.style.marginLeft='8px';
   function finish(v){input.value='';cover.remove();resolve(v);}
   form.addEventListener('submit',e=>{e.preventDefault();finish(input.value||null);});cancel.addEventListener('click',()=>finish(null));
-  form.append(title,label,input,hint,show,ok,cancel);cover.append(form);document.body.append(cover);input.focus();
+  form.append(title,label,input,hint,ok,cancel);cover.append(form);document.body.append(cover);input.focus();
  });
 }
 

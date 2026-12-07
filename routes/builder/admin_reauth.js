@@ -16,7 +16,7 @@ function protectedOperation(req) {
   );
   if (method !== 'POST') return false;
   // V034: only the new global badge switch uses existing per-save admin verification.
-  if (path === '/api/gm/builder/config' && String(req.body&&req.body.config_key||'').trim()==='translation_badge_show') return true;
+  if (path === '/api/gm/builder/config' && ['translation_badge_show','translation_engine_policy'].includes(String(req.body&&req.body.config_key||'').trim())) return true;
   if (path === '/api/gm/background/image-vector/mode' || path === '/api/gm/background/image-vector/pending/import') return true;
   if (path === '/api/gm/builder/safe-update') return true;
   if (path === '/api/gm/builder/detail-content/start' || path === '/api/gm/builder/detail-content/stop') return true;
