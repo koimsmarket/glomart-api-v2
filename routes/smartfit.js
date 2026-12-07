@@ -267,12 +267,11 @@ function normalizeLinks(body){
 function validateDescription(text){
   const v=s(text);
   if(!v) return '';
-  if(/https?:\/\//i.test(v) || /www\./i.test(v) || /[a-z0-9.-]+\.(com|net|org|kr|co|io|shop|store|site|link|me)(?:\/|\b)/i.test(v)) throw new Error('소개글에는 인터넷 주소(URL)를 입력할 수 없습니다.');
+  // Email addresses are allowed; only mask them for the bare-domain URL check.
+  const urlCheck=v.replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, ' ');
+  if(/https?:\/\//i.test(v) || /www\./i.test(urlCheck) || /[a-z0-9.-]+\.(com|net|org|kr|co|io|shop|store|site|link|me)(?:\/|\b)/i.test(urlCheck)) throw new Error('소개글에는 인터넷 주소(URL)를 입력할 수 없습니다.');
   if(/<\s*\/?\s*[a-z][^>]*>/i.test(v)) throw new Error('소개글에는 HTML 태그를 입력할 수 없습니다.');
-  if(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(v)) throw new Error('소개글에는 이메일 주소를 입력할 수 없습니다.');
-  if(/(?:\+?\d{1,3}[-.\s]?)?(?:0\d{1,2}|\d{2,4})[-.\s]?\d{3,4}[-.\s]?\d{4}/.test(v)) throw new Error('소개글에는 연락처를 입력할 수 없습니다.');
-  if(/(구매|주문|판매|공구|공동구매|카톡|오픈채팅|문의|입금|계좌)/.test(v)) throw new Error('소개글에는 광고/구매 유도 문구를 입력할 수 없습니다.');
-  return v.replace(/<[^>]*>/g,'');
+  return v;
 }
 function imageCount(v){ return Math.max(0, Math.min(r2.CURRENT_UI_IMAGE_LIMIT, i(v,0))); }
 function displayAuthor(row){
