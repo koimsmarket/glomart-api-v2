@@ -1,0 +1,265 @@
+'use strict';
+
+const { norm, origin } = require('./i18n_source_sync');
+const { save } = require('./i18n_upload');
+const display = require('./i18n_search_display');
+
+const KEY = 'product_translation_fill';
+const MODES = ['AUTO', 'REALTIME', 'NIGHT', 'OFF'];
+const TARGETS = ['uz', 'ne', 'km', 'mn', 'my', 'kk', 'si', 'lo'];
+const LIMIT = 4000;
+const SEARCH_BUDGET_MS = 2500;
+const LOCK = [190873625, 8147];
+const COOLDOWN = KEY + '_cooldown';
+const SOURCES = [
+  { type: 'PRODUCT', table: 'gm_product', code: 'product_id', text: 'product_name', translation: 'gm_product_translation', key: 'product_id', join: 's.product_id', active: '' },
+  { type: 'OPTION', table: 'gm_product_option', code: 'pi_ii_vi', text: 'option_display_name', translation: 'gm_option_translation', key: 'pi_vi', join: "s.product_id||'_'||s.vendor_item_id", active: "AND COALESCE(s.active_yn,'Y')='Y' AND s.vendor_item_id <> ''" }
+];
+
+function validMode(mode) {
+  return MODES.includes(mode);
+}
+
+async function read(db) {
+  const result = await db.query(
+    'SELECT config_value FROM gm_runtime_config WHERE config_key=$1 AND enabled=TRUE', [KEY]
+  );
+  const mode = result.rows[0]?.config_value;
+  return validMode(mode) ? mode : 'OFF';
+}
+
+function nightRemaining(now = Date.now()) {
+  const day = 24 * 60 * 60 * 1000;
+  return 6 * 60 * 60 * 1000 - ((now + 9 * 60 * 60 * 1000) % day);
+}
+
+function isNight(now = Date.now()) {
+  return nightRemaining(now) > 0;
+}
+
+function batches(candidates) {
+  const groups = new Map();
+  for (const item of candidates) {
+    const source = origin(item.source_text);
+    if (!source || (item.type === 'OPTION' && source !== 'ko') || item.source_text.length > LIMIT) continue;
+    if (!groups.has(source)) groups.set(source, new Map());
+    const phrases = groups.get(source);
+    if (!phrases.has(item.source_text)) phrases.set(item.source_text, []);
+    phrases.get(item.source_text).push(item);
+  }
+  const result = [];
+  for (const [source, phrases] of groups) {
+    let batch = { source, phrases: [], chars: 0 };
+    for (const [text, items] of phrases) {
+      if (batch.chars + text.length > LIMIT || batch.phrases.length === 128) {
+        result.push(batch);
+        batch = { source, phrases: [], chars: 0 };
+      }
+      batch.phrases.push({ text, items });
+      batch.chars += text.length;
+    }
+    if (batch.phrases.length) result.push(batch);
+  }
+  return result;
+}
+
+async function translate(batch, lang, timeout) {
+  const target = { tw: 'zh-TW', zh: 'zh-CN', tl: 'fil' }[lang] || lang;
+  const response = await fetch('https://translation.googleapis.com/language/translate/v2', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY },
+    body: JSON.stringify({
+      q: batch.phrases.map(phrase => phrase.text),
+      source: batch.source, target, format: 'text', model: 'nmt'
+    }),
+    signal: AbortSignal.timeout(timeout)
+  });
+  if (!response.ok) {
+    const error = Error('GOOGLE_TRANSLATION_HTTP_' + response.status);
+    error.status = response.status;
+    throw error;
+  }
+  const data = (await response.json()).data?.translations;
+  if (!Array.isArray(data) || data.length !== batch.phrases.length) throw Error('GOOGLE_TRANSLATION_RESPONSE_MISMATCH');
+  return data.map(item => typeof item?.translatedText === 'string' ? norm(item.translatedText) : '');
+}
+
+async function locked(pool, run) {
+  const db = await pool.connect();
+  let acquired = false;
+  let releaseError;
+  try {
+    acquired = (await db.query('SELECT pg_try_advisory_lock($1,$2) AS ok', LOCK)).rows[0].ok;
+    if (!acquired) return;
+    const cooldown = await db.query(
+      'SELECT 1 FROM gm_runtime_config WHERE config_key=$1 AND updated_at > now()', [COOLDOWN]
+    );
+    if (!cooldown.rows.length) return await run(db);
+  } catch (error) {
+    if ([401, 403, 429].includes(error.status)) {
+      await db.query(`INSERT INTO gm_runtime_config
+        (config_key,config_value,value_type,category,mode,enabled,description,updated_at)
+        VALUES ($1,'','STRING','TRANSLATION','FIXED',FALSE,'Google product translation cooldown',now()+interval '5 minutes')
+        ON CONFLICT(config_key) DO UPDATE SET updated_at=EXCLUDED.updated_at`, [COOLDOWN]);
+    }
+    throw error;
+  } finally {
+    try {
+      if (acquired) await db.query('SELECT pg_advisory_unlock($1,$2)', LOCK);
+    } catch (error) {
+      releaseError = error;
+    } finally {
+      db.release(releaseError);
+    }
+  }
+}
+
+const skipCodes = new Set([
+  'SOURCE_NOT_FOUND_OR_AMBIGUOUS', 'SOURCE_TEXT_MISMATCH', 'SOURCE_NOT_UNIQUE',
+  'PID_VID_NOT_PROVABLE', 'PID_VID_COLLISION', 'OPTION_NO_HANGUL'
+]);
+
+async function fill(db, candidates, lang, deadline, nightly = false) {
+  // Reuse the locked connection for the existing upload transaction.
+  const scopedPool = { connect: async () => ({ query: db.query.bind(db), release() {} }) };
+  let changed = 0;
+  for (const batch of batches(candidates.filter(item => origin(item.source_text) !== lang))) {
+    const remaining = Math.min(deadline - Date.now(), nightly ? nightRemaining() : Infinity);
+    if (remaining < 250 || (nightly && !isNight())) break;
+    const output = await translate(batch, lang, Math.min(nightly ? 8000 : 2000, remaining - 100));
+    for (const [index, phrase] of batch.phrases.entries()) {
+      const translated = output[index];
+      if (!translated || translated.length > 10000 || translated === phrase.text) continue;
+      for (const item of phrase.items) {
+        if (Date.now() >= deadline || (nightly && !isNight())) return changed;
+        try {
+          const result = await save(scopedPool, {
+            ...item,
+            known_mask: 0,
+            translations: [{ lang, text: translated, source: 'ON', engine: 'G' }]
+          }, { onlyMissing: true });
+          changed += result.changed;
+        } catch (error) {
+          if (!skipCodes.has(error.code)) throw error;
+        }
+      }
+    }
+  }
+  return changed;
+}
+
+function searchCandidates(items) {
+  const products = [], options = [];
+  for (const item of items) {
+    const mall_code = item.mall_code;
+    if (!['CPKR', 'ALKR'].includes(mall_code)) continue;
+    if (item.translate_required === 'Y') {
+      products.push({ type: 'PRODUCT', mall_code, code: item.productId, source_text: item.original_product_name });
+    }
+    for (const option of item.options || []) {
+      if (option.translate_required === 'Y') {
+        options.push({ type: 'OPTION', mall_code, code: option.pi_ii_vi, source_text: option.original_option_name });
+      }
+    }
+  }
+  const unique = new Map();
+  for (const item of [...products, ...options]) {
+    if (item.code) unique.set(JSON.stringify([item.type, item.mall_code, item.code]), item);
+  }
+  return [...unique.values()];
+}
+
+async function attachSearch(pool, rows, items, langInput) {
+  await display.attach(pool, rows, items, langInput);
+  const lang = display.langOf(langInput);
+  if (!process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY || !TARGETS.includes(lang)) return;
+  if (!searchCandidates(items).length) return;
+  const deadline = Date.now() + SEARCH_BUDGET_MS;
+  const refreshed = items.map(item => ({ ...item }));
+  const recalculate = async () => {
+    try {
+      if (!['AUTO', 'REALTIME'].includes(await read(pool)) || Date.now() >= deadline) return;
+      return await locked(pool, async db => {
+        if (!['AUTO', 'REALTIME'].includes(await read(db)) || Date.now() >= deadline) return;
+        // Another request may have saved the same names before we acquired the lock.
+        await display.attach(db, rows, refreshed, lang);
+        try {
+          await fill(db, searchCandidates(refreshed), lang, deadline);
+        } finally {
+          if (Date.now() < deadline) await display.attach(db, rows, refreshed, lang);
+        }
+        return refreshed;
+      });
+    } catch (error) {
+      console.warn('[GM_PRODUCT_TRANSLATION_SEARCH]', error.code || error.message);
+    }
+  };
+  let timer;
+  try {
+    const result = await Promise.race([
+      recalculate(),
+      new Promise(resolve => { timer = setTimeout(resolve, SEARCH_BUDGET_MS); })
+    ]);
+    if (result) result.forEach((item, index) => Object.assign(items[index], item));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function scan(db, source, lang, cursor) {
+  const normalized = `btrim(regexp_replace(s.${source.text}, '[[:space:]]+', ' ', 'g'))`;
+  const orig = source.type === 'OPTION'
+    ? `CASE WHEN original ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' END`
+    : `CASE WHEN original ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' WHEN original ~ '^[ -~]+$' THEN 'en' END`;
+  const result = await db.query(`WITH page AS MATERIALIZED (
+    SELECT s.mall_code,s.${source.code} AS code,${normalized} AS original,${source.join} AS translation_code
+    FROM public.${source.table} s
+    WHERE s.mall_code=$1 AND s.${source.code}>$2 ${source.active}
+    ORDER BY s.${source.code} LIMIT 256
+  )
+  SELECT p.mall_code,p.code,p.original AS source_text,
+    CASE WHEN char_length(p.original) BETWEEN 1 AND 4000 AND ( ${orig} ) <> $3
+      AND (NULLIF(btrim(t."${lang}"),'') IS NULL
+        OR CASE ( ${orig} ) WHEN 'ko' THEN t.ko ELSE t.en END IS DISTINCT FROM p.original
+        OR (t.translation_status='U' AND t.translation_source->>('__original_'||$3) IS DISTINCT FROM p.original))
+    THEN TRUE ELSE FALSE END AS missing
+  FROM page p LEFT JOIN public.${source.translation} t ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
+  ORDER BY p.code`, [cursor.mall, cursor.code, lang]);
+  return result.rows;
+}
+
+function start(pool) {
+  if (!process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY) return;
+  const cursors = new Map();
+  const jobs = TARGETS.flatMap(lang => SOURCES.map(source => ({ lang, source })));
+  let slot = 0;
+  let running = false;
+  const timer = setInterval(async () => {
+    if (running || !isNight() || pool.__gmSearchPriorityActive || pool.__gmSearchPriorityQuietUntil > Date.now()) return;
+    running = true;
+    try {
+      if (!['AUTO', 'NIGHT'].includes(await read(pool))) return;
+      await locked(pool, async db => {
+        if (!['AUTO', 'NIGHT'].includes(await read(db)) || !isNight() || pool.__gmSearchPriorityActive) return;
+        const { lang, source } = jobs[slot++ % jobs.length];
+        const key = lang + ':' + source.type;
+        const cursor = cursors.get(key) || { mall: 'CPKR', code: '' };
+        const rows = await scan(db, source, lang, cursor);
+        const candidates = rows.filter(row => row.missing).map(row => ({ ...row, type: source.type }));
+        await fill(db, candidates, lang, Date.now() + 10000, true);
+        if (rows.length) {
+          cursors.set(key, { mall: cursor.mall, code: rows[rows.length - 1].code });
+        } else {
+          cursors.set(key, { mall: cursor.mall === 'CPKR' ? 'ALKR' : 'CPKR', code: '' });
+        }
+      });
+    } catch (error) {
+      console.warn('[GM_PRODUCT_TRANSLATION_NIGHT]', error.code || error.message);
+    } finally {
+      running = false;
+    }
+  }, 5000);
+  timer.unref();
+}
+
+module.exports = { KEY, COOLDOWN, validMode, attachSearch, start, batches, isNight };

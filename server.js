@@ -1555,6 +1555,7 @@ try{
 }catch(e){
   console.error('[GM_PRODUCT_QUEUE_WORKER] start failed:', String(e && e.message || e));
 }
+require('./services/product/i18n_fill').start(pool);
 // GM_GPAY_CHECKOUT_BALANCE_V001: authenticated read-only proxy; no bank integration.
 app.use(require('./routes/bank/gpay_checkout_balance'));
 // GM_GPAY_OWNER_AUTH_V057: independent MEMBER password proof, never admin OAuth.

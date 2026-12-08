@@ -4,7 +4,7 @@ const {LANGS,norm,origin,resolveOption,sourceChanged:hasSourceChanged,resetRow}=
 const TARGETS={PRODUCT:{table:'gm_product_translation',key:'product_id'},OPTION:{table:'gm_option_translation',key:'pi_vi'}};
 const reMall=/^[A-Z0-9_]{2,16}$/;
 function invalid(code){const e=new Error(code);e.code=code;return e;}
-async function save(pool,input){
+async function save(pool,input,{onlyMissing=false}={}){
  if(!pool||typeof pool.connect!=='function')throw invalid('TRANSACTION_POOL_REQUIRED');
  const x=input||{},t=TARGETS[x.type],mall=String(x.mall_code||''),code=String(x.code||'');
  if(!t||!reMall.test(mall)||!code||code.length>255)throw invalid('INVALID_ITEM');
@@ -50,7 +50,7 @@ async function save(pool,input){
   const firstMeta=JSON.stringify({[first.lang]:first.source,['__original_'+first.lang]:currentOriginal});
   const inserted=await db.query(`INSERT INTO public.${t.table}
     (mall_code,${t.key},"${sourceLang}","${first.lang}",translation_source,translation_engines,translation_status${delta?',source_lang':''})
-    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,'0'${delta?',$7':''})
+    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,${onlyMissing?'DEFAULT':"'0'"}${delta?',$7':''})
     ON CONFLICT(mall_code,${t.key}) DO NOTHING
     RETURNING ${t.key}`,[mall,actual,currentOriginal,first.text,firstMeta,first.engine?JSON.stringify({[first.lang]:first.engine}):null].concat(delta?[sourceLang]:[]));
   const newlyCreated=inserted.rows.length===1;
@@ -74,7 +74,7 @@ async function save(pool,input){
    // V026: a current-source G is immutable; only explicit G may upgrade A/unknown.
    const tagged=norm(sources['__original_'+e.lang]);
    const current=!!before&&!sourceChanged&&(tagged?tagged===currentOriginal:String(row.translation_status)!=='U');
-   if(current&&(engines[e.lang]==='G'||e.engine!=='G')){skipped++;continue;}
+   if(current&&(onlyMissing||engines[e.lang]==='G'||e.engine!=='G')){skipped++;continue;}
    if(current&&before===e.text&&engines[e.lang]===e.engine){skipped++;continue;}
    await db.query(`UPDATE public.${t.table} SET "${e.lang}"=$3,translation_source=jsonb_set(jsonb_set(COALESCE(translation_source,'{}'::jsonb),$4::text[],to_jsonb($5::text),true),$6::text[],to_jsonb($7::text),true),translation_engines=CASE WHEN $8::text IS NULL THEN COALESCE(translation_engines,'{}'::jsonb)-$9::text ELSE jsonb_set(COALESCE(translation_engines,'{}'::jsonb),$4::text[],to_jsonb($8::text),true) END WHERE mall_code=$1 AND ${t.key}=$2`,[mall,actual,e.text,[e.lang],e.source,['__original_'+e.lang],currentOriginal,e.engine,e.lang]);
    row[e.lang]=e.text;sources[e.lang]=e.source;sources['__original_'+e.lang]=currentOriginal;if(e.engine)engines[e.lang]=e.engine;else delete engines[e.lang];changed++;

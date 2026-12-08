@@ -12,6 +12,16 @@ async function loadRuntimeConfig(){
   try{
     const r=await fetch(`${API}/api/gm/builder/config?t=${Date.now()}`,{cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||`HTTP ${r.status}`);
     const items=j.items||[];paintRuntimeSummary(items);paintTranslationEnginePolicy(items,tb);
+    const fillMode=document.getElementById('gmProductTranslationFill');
+    const fillSave=document.getElementById('gmProductTranslationFillSave');
+    const fillStatus=document.getElementById('gmProductTranslationFillStatus');
+    if(fillMode&&fillSave&&fillStatus){
+      const saved=cfgRowValue(items,'product_translation_fill');
+      fillMode.value=['AUTO','REALTIME','NIGHT'].includes(saved)?saved:'OFF';
+      fillMode.disabled=false;
+      fillSave.disabled=false;
+      fillStatus.textContent=j.product_translation_google_ready?'현재 설정 조회 완료':'서버에 Google Cloud Translation API 키를 설정해 주세요.';
+    }
     const badge=items.find(x=>x.config_key==='translation_badge_show');
     const badgeSelect=document.getElementById('gmTranslationBadgeShow'),badgeSave=document.getElementById('gmTranslationBadgeSave');
     if(badgeSelect){badgeSelect.value=badge&&String(badge.config_value)==='false'?'false':'true';badgeSelect.disabled=false;}
@@ -19,8 +29,38 @@ async function loadRuntimeConfig(){
     const reward=items.find(x=>x.config_key==='gpay_reward_rate_pct');
     const rewardInput=document.getElementById('gmGpayRewardPercent');if(rewardInput)rewardInput.value=reward?String(reward.config_value):'2.5';
     document.querySelectorAll('[data-gpay-reward-pct]').forEach(el=>el.textContent=reward?String(reward.config_value):'2.5');
-    tb.innerHTML=items.filter(x=>x.config_key!=='translation_engine_policy').map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
+    tb.innerHTML=items.filter(x=>!['translation_engine_policy','product_translation_fill'].includes(x.config_key)).map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
   }catch(e){tb.innerHTML=`<tr><td colspan="8">설정 조회 실패: ${cfgEsc(e&&e.message||e)}</td></tr>`;}
+}
+async function saveProductTranslationFill(){
+  const mode=document.getElementById('gmProductTranslationFill');
+  const button=document.getElementById('gmProductTranslationFillSave');
+  const status=document.getElementById('gmProductTranslationFillStatus');
+  const password=await window.GMBuilderAskAdminPassword();
+  if(!password)return;
+  const value=mode.value;
+  mode.disabled=true;
+  button.disabled=true;
+  try{
+    const response=await fetch(`${API}/api/gm/builder/config`,{
+      method:'POST',
+      headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},
+      body:JSON.stringify({
+        config_key:'product_translation_fill',config_value:value,value_type:'STRING',
+        category:'TRANSLATION',mode:'FIXED',enabled:true,description:'상품·옵션 미번역 자동 채우기'
+      })
+    });
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw Error(result.error||`HTTP ${response.status}`);
+    status.textContent='저장 완료';
+  }catch(error){
+    status.textContent=error.message==='GOOGLE_CLOUD_TRANSLATION_API_KEY_REQUIRED'
+      ?'서버에 Google Cloud Translation API 키를 설정해 주세요.'
+      :'저장 실패 · '+error.message;
+  }finally{
+    mode.disabled=false;
+    button.disabled=false;
+  }
 }
 async function saveRuntimeRow(btn){
   const tr=btn.closest('tr');const body={config_key:tr.dataset.key,config_value:tr.querySelector('.c-val').value,value_type:tr.querySelector('.c-type').value,category:tr.children[0].textContent.trim(),mode:tr.querySelector('.c-mode').value,enabled:tr.querySelector('.c-on').checked,description:tr.querySelector('.c-desc').value};

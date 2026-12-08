@@ -3,6 +3,7 @@
 const express=require('express');
 const router=express.Router();
 const {dbFrom,ok,fail}=require('./core');
+const productFill=require('../../services/product/i18n_fill');
 
 const KEY_RE=/^[a-zA-Z0-9_.-]{1,120}$/;
 const MODE_RE=/^[A-Z0-9_.-]{1,20}$/;
@@ -81,7 +82,7 @@ router.get('/api/gm/config',async(req,res)=>{
 });
 router.get('/api/gm/builder/config',async(req,res)=>{
   const db=dbFrom(req);
-  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config ORDER BY category,config_key`);ok(res,{items:r.rows});}
+  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE config_key<>$1 ORDER BY category,config_key`,[productFill.COOLDOWN]);ok(res,{items:r.rows,product_translation_google_ready:!!process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY});}
   catch(e){fail(res,500,'builder config read failed',{detail:String(e&&e.message||e)});}
 });
 router.post('/api/gm/builder/config',async(req,res)=>{
@@ -96,6 +97,11 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(!KEY_RE.test(key))return fail(res,400,'invalid config_key');
   if(!TYPES.has(type))return fail(res,400,'invalid value_type');
   if(!MODE_RE.test(mode))return fail(res,400,'invalid mode');
+  if(key===productFill.COOLDOWN)return fail(res,400,'internal translation cooldown');
+  if(key===productFill.KEY){
+    if(type!=='STRING'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!productFill.validMode(value))return fail(res,400,'invalid product translation fill mode');
+    if(value!=='OFF'&&!process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY)return fail(res,409,'GOOGLE_CLOUD_TRANSLATION_API_KEY_REQUIRED');
+  }
   if(key==='translation_engine_policy'){
     let p;try{p=JSON.parse(value);}catch(_e){return fail(res,400,'invalid translation engine policy JSON');}
     if(type!=='JSON'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!p||typeof p.google!=='boolean'||typeof p.android!=='boolean'||!['off','m2m100','small100'].includes(p.model))return fail(res,400,'invalid translation engine policy');
