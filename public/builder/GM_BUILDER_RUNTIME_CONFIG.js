@@ -33,7 +33,7 @@ async function loadRuntimeConfig(){
   }catch(e){tb.innerHTML=`<tr><td colspan="8">설정 조회 실패: ${cfgEsc(e&&e.message||e)}</td></tr>`;}
 }
 const productFillLangNames={
-  uz:'우즈베크어',ne:'네팔어',km:'캄보디아어',mn:'몽골어',
+  en:'영어',uz:'우즈베크어',ne:'네팔어',km:'캄보디아어',mn:'몽골어',
   my:'미얀마어',kk:'카자흐어',si:'싱할라어',lo:'라오어'
 };
 const productFillStates={
@@ -70,20 +70,25 @@ async function loadProductFillProgress(){
     }else{
       last.textContent='';
     }
+    const first=document.getElementById('gmProductFillFirstProduct');
+    first.textContent=progress.firstProduct?
+      (data.state==='RUNNING'?'현재':'최근')+' 묶음 첫 상품 · '+progress.firstProduct:'';
     const countsStatus=document.getElementById('gmProductFillCountsStatus');
-    countsStatus.textContent=data.countedAt?'잔량 집계 시각(KST) · '+productFillTime(data.countedAt):'';
-    if(data.counting)countsStatus.textContent+=' · 미번역 잔량 집계 중 · 원본 '+count(data.scanned)+'건 확인';
-    else if(data.countFailed)countsStatus.textContent+=' · 최근 집계 실패, 다음 집계 대기';
+    const rows=data.counts;
+    countsStatus.textContent=data.counting?'잔량 구간 확인 중':data.countFailed?'잔량 추정 불가':
+      '표본 기준 추정치 · 저장 완료 1,000건마다 차감'+
+      (data.countedAt?' · 기준 '+productFillTime(data.countedAt)+' (KST)':'');
     const table=document.getElementById('gmProductFillCounts');
-    if(!Array.isArray(data.counts)){
-      table.innerHTML='<tr><td colspan="4">'+(data.countFailed?'집계 결과 없음':'집계 중')+'</td></tr>';
+    if(!Array.isArray(rows)){
+      table.innerHTML='<tr><td colspan="4">'+(data.countFailed?'추정치 없음':'표본 확인 중')+'</td></tr>';
       return;
     }
-    const sum=data.counts.reduce((total,row)=>({
+    const sum=rows.reduce((total,row)=>({
       products:total.products+row.products,options:total.options+row.options
     }),{products:0,options:0});
-    const rowHtml=(name,row)=>`<tr><th scope="row">${cfgEsc(name)}</th><td>${count(row.products)}</td><td>${count(row.options)}</td><td>${count(row.products+row.options)}</td></tr>`;
-    table.innerHTML=rowHtml('합계',sum)+data.counts.map(row=>rowHtml(productFillLangNames[row.lang]||row.lang,row)).join('');
+    const estimate=value=>value>0?count(value)+'+':'—';
+    const rowHtml=(name,row)=>`<tr><th scope="row">${cfgEsc(name)}</th><td>${estimate(row.products)}</td><td>${estimate(row.options)}</td><td>${estimate(row.products+row.options)}</td></tr>`;
+    table.innerHTML=rowHtml('추정 합계',sum)+rows.map(row=>rowHtml(productFillLangNames[row.lang]||row.lang,row)).join('');
   }catch(error){
     activity.textContent='진행 상태 조회 실패';
   }finally{

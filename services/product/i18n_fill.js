@@ -23,6 +23,19 @@ function validMode(mode) {
   return MODES.includes(mode);
 }
 
+async function englishNeeded(db) {
+  const result = await db.query(
+    'SELECT config_value FROM gm_runtime_config WHERE config_key=$1 AND enabled=TRUE',
+    ['translation_engine_policy']
+  );
+  try {
+    const policy = JSON.parse(result.rows[0]?.config_value || '{}');
+    return ['hi', 'ur', 'ne'].some(lang => policy.indic_languages?.[lang] === 'indictrans2');
+  } catch (_) {
+    return false;
+  }
+}
+
 async function read(db) {
   const result = await db.query(
     'SELECT config_value FROM gm_runtime_config WHERE config_key=$1 AND enabled=TRUE', [KEY]
@@ -163,28 +176,37 @@ const skipCodes = new Set([
   'PID_VID_NOT_PROVABLE', 'PID_VID_COLLISION', 'OPTION_NO_HANGUL'
 ]);
 
-async function recordProgress(db, activity, saved) {
+async function recordProgress(db, activity, saved, byType = { PRODUCT: 0, OPTION: 0 }) {
+  const productKey = activity.lang + ':PRODUCT';
+  const optionKey = activity.lang + ':OPTION';
   try {
     await db.query(`INSERT INTO gm_runtime_config AS c
       (config_key,config_value,value_type,category,mode,enabled,description,updated_at)
-      VALUES ($1,($2::jsonb || jsonb_build_object('completed',$3::bigint))::text,
+      VALUES ($1,($2::jsonb || jsonb_build_object('completed',$3::bigint,'savedByTarget',
+        jsonb_build_object($4::text,$5::bigint,$6::text,$7::bigint)))::text,
         'JSON','TRANSLATION','FIXED',FALSE,'Product translation fill progress',clock_timestamp())
       ON CONFLICT(config_key) DO UPDATE SET config_value=(
         $2::jsonb || jsonb_build_object('completed',
-          COALESCE((c.config_value::jsonb->>'completed')::bigint,0)+$3::bigint)
-      )::text, updated_at=clock_timestamp()`, [PROGRESS, JSON.stringify(activity), saved]);
+          COALESCE((c.config_value::jsonb->>'completed')::bigint,0)+$3::bigint,
+          'savedByTarget',COALESCE(c.config_value::jsonb->'savedByTarget','{}'::jsonb) ||
+            jsonb_build_object(
+              $4::text,COALESCE((c.config_value::jsonb->'savedByTarget'->>$4::text)::bigint,0)+$5::bigint,
+              $6::text,COALESCE((c.config_value::jsonb->'savedByTarget'->>$6::text)::bigint,0)+$7::bigint))
+      )::text, updated_at=clock_timestamp()`,
+    [PROGRESS, JSON.stringify(activity), saved, productKey, byType.PRODUCT, optionKey, byType.OPTION]);
   } catch (error) {
     console.warn('[GM_PRODUCT_TRANSLATION_PROGRESS]', error.code || error.name);
   }
 }
 
-async function fill(db, candidates, lang, deadline, nightly = false) {
+async function fill(db, candidates, lang, deadline, nightly = false, firstProduct = null) {
   // Reuse the locked connection for the existing upload transaction.
   const scopedPool = { connect: async () => ({ query: db.query.bind(db), release() {} }) };
   let changed = 0;
+  const byType = { PRODUCT: 0, OPTION: 0 };
   const pending = batches(candidates.filter(item => origin(item.source_text) !== lang), lang);
   if (!pending.length || deadline - Date.now() < 350) return 0;
-  const activity = { lang, trigger: nightly ? 'NIGHT' : 'REALTIME' };
+  const activity = { lang, trigger: nightly ? 'NIGHT' : 'REALTIME', firstProduct };
   await recordProgress(db, { ...activity, state: 'RUNNING' }, 0);
   let errorCode = null;
   try {
@@ -213,6 +235,7 @@ async function fill(db, candidates, lang, deadline, nightly = false) {
               translations: [{ lang, text: translated, source: 'ON', engine: 'G' }]
             }, { onlyMissing: true });
             changed += result.changed;
+            byType[item.type] += result.changed;
           } catch (error) {
             if (!skipCodes.has(error.code)) throw error;
           }
@@ -224,7 +247,7 @@ async function fill(db, candidates, lang, deadline, nightly = false) {
     errorCode = error.status ? 'HTTP_' + error.status : error.code || error.name;
     throw error;
   } finally {
-    await recordProgress(db, { ...activity, state: errorCode ? 'ERROR' : 'WAITING', error: errorCode, saved: changed }, changed);
+    await recordProgress(db, { ...activity, state: errorCode ? 'ERROR' : 'WAITING', error: errorCode, saved: changed }, changed, byType);
   }
 }
 
@@ -264,7 +287,8 @@ async function attachSearch(pool, rows, items, langInput) {
         // Another request may have saved the same names before we acquired the lock.
         await display.attach(db, rows, refreshed, lang);
         try {
-          await fill(db, searchCandidates(refreshed), lang, deadline);
+          const firstProduct = refreshed.map(item => item.original_product_name).find(name => name && origin(name) === 'ko') || null;
+          await fill(db, searchCandidates(refreshed), lang, deadline, false, firstProduct);
         } finally {
           if (Date.now() < deadline) await display.attach(db, rows, refreshed, lang);
         }
@@ -301,17 +325,25 @@ function missingName(source, lang) {
       OR (t.translation_status='U' AND t.translation_source->>('__original_'||${lang.value}) IS DISTINCT FROM ${original}))`;
 }
 
-async function scan(db, source, lang, cursor) {
+async function scan(db, source, cursor, languages) {
+  const product = source.type === 'PRODUCT';
+  const tie = product ? 's.product_uid' : 's.' + source.code;
+  const cursorFilter = product
+    ? `(s.${source.code}, ${tie}) > ($2, $3)`
+    : `s.${source.code}>$2 AND $3::text=''`;
+  const flags = languages.map((lang, i) => `(${missingName(source,
+    { column: lang, value: '$' + (i + 4) })}) AS "${lang}"`);
+  const order = product ? 'code, tie' : 'code';
   const result = await db.query(`WITH page AS MATERIALIZED (
-    SELECT s.mall_code,s.${source.code} AS code,${normalizedName(source)} AS original,${source.join} AS translation_code
+    SELECT s.mall_code, s.${source.code} AS code, s.product_id, ${tie} AS tie, ${normalizedName(source)} AS original,
+      ${source.join} AS translation_code
     FROM public.${source.table} s
-    WHERE s.mall_code=$1 AND s.${source.code}>$2 ${source.active}
-    ORDER BY s.${source.code} LIMIT 256
+    WHERE s.mall_code=$1 AND ${cursorFilter} ${source.active}
+    ORDER BY ${order} LIMIT 100
   )
-  SELECT p.mall_code,p.code,p.original AS source_text,
-    (${missingName(source, { column: lang, value: '$3' })}) AS missing
+  SELECT p.mall_code,p.code,p.product_id,p.tie,p.original AS source_text,${flags.join(', ')}
   FROM page p LEFT JOIN public.${source.translation} t ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
-  ORDER BY p.code`, [cursor.mall, cursor.code, lang]);
+  ORDER BY ${order}`, [cursor.mall, cursor.code, product ? cursor.tie : '', ...languages]);
   return result.rows;
 }
 
@@ -319,7 +351,7 @@ async function countPage(pool, source, mall, after, size) {
   const db = await pool.connect();
   try {
     await db.query('BEGIN READ ONLY');
-    await db.query("SET LOCAL statement_timeout = '4s'");
+    await db.query("SET LOCAL statement_timeout = '750ms'");
     const product = source.type === 'PRODUCT';
     const columns = TARGETS.map((lang, i) => `COUNT(*) FILTER (WHERE
       ${missingName(source, { column: lang, value: '$' + (i + 5) })}) AS "${lang}"`);
@@ -351,42 +383,52 @@ async function countPage(pool, source, mall, after, size) {
   }
 }
 
-async function countMissing(pool, cache) {
+function coarseCount(value) {
+  const unit = value >= 100000 ? 100000 : value >= 10000 ? 10000 : value >= 1000 ? 1000 : 1;
+  return Math.floor(value / unit) * unit;
+}
+
+function remainingEstimate(value, saved, baseline) {
+  const reduction = Math.floor(Math.max(0, (saved || 0) - (baseline || 0)) / 1000) * 1000;
+  return Math.max(0, value - reduction);
+}
+
+async function estimateMissing(pool, cache, savedByTarget) {
   const counts = new Map(TARGETS.map(lang => [lang, { lang, products: 0, options: 0 }]));
-  cache.scanned = 0;
-  cache.failed = false;
+  const deadline = Date.now() + 5000;
+  let successfulPages = 0;
   try {
     for (const source of SOURCES) {
       const field = source.type === 'PRODUCT' ? 'products' : 'options';
       for (const mall of ['CPKR', 'ALKR']) {
-        let after = { code: '', tie: '' };
-        let size = 2048;
-        while (true) {
-          let page;
-          try {
-            page = await countPage(pool, source, mall, after, size);
-          } catch (error) {
-            if (error.code !== '57014' || size <= 128) throw error;
-            size = Math.max(128, Math.floor(size / 2));
-            await new Promise(resolve => setTimeout(resolve, 150));
-            continue;
-          }
+        if (Date.now() >= deadline) break;
+        try {
+          const page = await countPage(pool, source, mall, { code: '', tie: '' }, 2048);
           const scanned = Number(page.scanned);
-          for (const lang of TARGETS) counts.get(lang)[field] += Number(page[lang]);
-          cache.scanned += scanned;
-          if (scanned < size) break;
-          after = { code: page.last_code, tie: page.last_tie };
-          await new Promise(resolve => setTimeout(resolve, 100));
+          successfulPages++;
+          let scale = 1;
+          if (scanned === 2048 && Date.now() < deadline) {
+            // Planner statistics provide catalog size estimates without scanning the table.
+            const plan = await pool.query(`EXPLAIN (FORMAT JSON) SELECT 1 FROM public.${source.table} s
+              WHERE s.mall_code=$1 ${source.active}`, [mall]);
+            const total = Number(plan.rows[0]?.['QUERY PLAN']?.[0]?.Plan?.['Plan Rows']);
+            if (Number.isFinite(total)) scale = Math.max(1, total / scanned);
+          }
+          for (const lang of TARGETS) counts.get(lang)[field] += Number(page[lang]) * scale;
+        } catch (error) {
+          console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]', mall, source.type, error.code || error.name);
         }
       }
     }
-    cache.rows = [...counts.values()];
-    cache.countedAt = new Date().toISOString();
-  } catch (error) {
-    cache.failed = true;
-    console.warn('[GM_PRODUCT_TRANSLATION_COUNTS]', error.code || error.name);
+    if (successfulPages) {
+      cache.rows = [...counts.values()].map(row => ({
+        lang: row.lang, products: coarseCount(row.products), options: coarseCount(row.options)
+      }));
+      cache.baseline = savedByTarget;
+      cache.countedAt = new Date().toISOString();
+    }
+    cache.failed = !successfulPages;
   } finally {
-    cache.attempted = Date.now();
     cache.pending = false;
   }
 }
@@ -416,22 +458,51 @@ async function status(pool) {
     cache = { attempted: 0, pending: false, failed: false, rows: null };
     countCache.set(pool, cache);
   }
-  if (!cache.pending && now - cache.attempted >= 300000) {
+  const saved = progress.savedByTarget || {};
+  if (!cache.rows && !cache.pending && now - cache.attempted >= 300000) {
     cache.attempted = now;
     cache.pending = true;
-    void countMissing(pool, cache);
+    void estimateMissing(pool, cache, saved).catch(error => {
+      cache.failed = true;
+      console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]', error.code || error.name);
+    });
   }
+  const counts = cache.rows?.map(row => {
+    const productKey = row.lang + ':PRODUCT';
+    const optionKey = row.lang + ':OPTION';
+    return {
+      lang: row.lang,
+      products: remainingEstimate(row.products, saved[productKey], cache.baseline[productKey]),
+      options: remainingEstimate(row.options, saved[optionKey], cache.baseline[optionKey])
+    };
+  });
   return {
     mode, state, progress, activityAt: activity?.updated_at || null, cooldown,
-    counts: cache.rows, countedAt: cache.countedAt || null,
-    counting: cache.pending, scanned: cache.scanned || 0, countFailed: cache.failed
+    counts: counts || null, countedAt: cache.countedAt || null,
+    counting: cache.pending, countFailed: cache.failed
   };
 }
 
+async function firstKoreanProduct(db, job, rows) {
+  if (job.source.type === 'PRODUCT') {
+    return rows.find(row => origin(row.source_text || '') === 'ko')?.source_text || null;
+  }
+  const ids = [...new Set(rows.map(row => row.product_id).filter(Boolean))];
+  if (!ids.length) return null;
+  const result = await db.query(`SELECT p.product_name
+    FROM unnest($2::text[]) WITH ORDINALITY AS ids(product_id,position)
+    JOIN public.gm_product p ON p.mall_code=$1 AND p.product_id=ids.product_id
+    WHERE p.product_name ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]'
+    ORDER BY ids.position,p.product_uid LIMIT 1`, [job.mall, ids]);
+  return norm(result.rows[0]?.product_name) || null;
+}
+
 function start(pool) {
-  const cursors = new Map();
-  const jobs = TARGETS.flatMap(lang => SOURCES.map(source => ({ lang, source })));
+  const jobs = SOURCES.flatMap(source => ['CPKR', 'ALKR'].map(mall => ({
+    source, mall, code: '', tie: ''
+  })));
   let slot = 0;
+  let batch = null;
   let running = false;
   const timer = setInterval(async () => {
     if (running || !isNight() || pool.__gmSearchPriorityActive || pool.__gmSearchPriorityQuietUntil > Date.now()) return;
@@ -440,16 +511,48 @@ function start(pool) {
       if (!['AUTO', 'NIGHT'].includes(await read(pool))) return;
       await locked(pool, async db => {
         if (!['AUTO', 'NIGHT'].includes(await read(db)) || !isNight() || pool.__gmSearchPriorityActive) return;
-        const { lang, source } = jobs[slot++ % jobs.length];
-        const key = lang + ':' + source.type;
-        const cursor = cursors.get(key) || { mall: 'CPKR', code: '' };
-        const rows = await scan(db, source, lang, cursor);
-        const candidates = rows.filter(row => row.missing).map(row => ({ ...row, type: source.type }));
-        await fill(db, candidates, lang, Date.now() + 10000, true);
-        if (rows.length) {
-          cursors.set(key, { mall: cursor.mall, code: rows[rows.length - 1].code });
-        } else {
-          cursors.set(key, { mall: cursor.mall === 'CPKR' ? 'ALKR' : 'CPKR', code: '' });
+        const job = jobs[slot];
+        if (!batch) {
+          const languages = await englishNeeded(db) ? ['en', ...TARGETS] : TARGETS;
+          const rows = await scan(db, job.source, job, languages);
+          if (!rows.length) {
+            job.code = '';
+            job.tie = '';
+            slot = (slot + 1) % jobs.length;
+            return;
+          }
+          let firstProduct = null;
+          try {
+            firstProduct = await firstKoreanProduct(db, job, rows);
+          } catch (error) {
+            console.warn('[GM_PRODUCT_TRANSLATION_FIRST_PRODUCT]', error.code || error.name);
+          }
+          batch = { rows, langIndex: 0, languages, firstProduct };
+        }
+        // Hold the same source rows until every target language has had its turn.
+        while (batch.langIndex < batch.languages.length && isNight() && !pool.__gmSearchPriorityActive) {
+          const lang = batch.languages[batch.langIndex];
+          const candidates = batch.rows.filter(row => row[lang]).map(row => ({
+            type: job.source.type, mall_code: row.mall_code, code: row.code, source_text: row.source_text
+          }));
+          if (candidates.length) {
+            try {
+              await fill(db, candidates, lang, Date.now() + 10000, true, batch.firstProduct);
+            } catch (error) {
+              if ([401, 403, 429].includes(error.status)) throw error;
+              console.warn('[GM_PRODUCT_TRANSLATION_NIGHT_BATCH]', lang, error.code || error.message);
+            }
+            batch.langIndex++;
+            break;
+          }
+          batch.langIndex++;
+        }
+        if (batch.langIndex === batch.languages.length) {
+          const last = batch.rows[batch.rows.length - 1];
+          job.code = last.code;
+          job.tie = last.tie;
+          batch = null;
+          slot = (slot + 1) % jobs.length;
         }
       });
     } catch (error) {
@@ -461,4 +564,4 @@ function start(pool) {
   timer.unref();
 }
 
-module.exports = { KEY, COOLDOWN, PROGRESS, status, validMode, attachSearch, start, batches, isNight, parseTags };
+module.exports = { KEY, COOLDOWN, PROGRESS, status, validMode, attachSearch, start, batches, isNight, parseTags, coarseCount, remainingEstimate, englishNeeded };
