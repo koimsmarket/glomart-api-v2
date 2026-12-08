@@ -315,36 +315,78 @@ async function scan(db, source, lang, cursor) {
   return result.rows;
 }
 
-async function countMissing(pool, cache) {
-  let db;
+async function countPage(pool, source, mall, after, size) {
+  const db = await pool.connect();
   try {
-    db = await pool.connect();
-    await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    await db.query("SET LOCAL statement_timeout = '8s'");
-    const countedAt = new Date().toISOString();
-    const counts = [];
-    for (const source of SOURCES) {
-      const columns = TARGETS.map((lang, i) => `COUNT(*) FILTER (WHERE
-        ${missingName(source, { column: lang, value: '$' + (i + 1) })}) AS "${lang}"`);
-      const result = await db.query(`SELECT ${columns.join(', ')}
-        FROM public.${source.table} s
-        CROSS JOIN LATERAL (SELECT ${normalizedName(source)} AS original) p
-        LEFT JOIN public.${source.translation} t ON t.mall_code=s.mall_code AND t.${source.key}=${source.join}
-        WHERE s.mall_code IN ('CPKR','ALKR') ${source.active}`, TARGETS);
-      counts.push(result.rows[0]);
-    }
+    await db.query('BEGIN READ ONLY');
+    await db.query("SET LOCAL statement_timeout = '4s'");
+    const product = source.type === 'PRODUCT';
+    const columns = TARGETS.map((lang, i) => `COUNT(*) FILTER (WHERE
+      ${missingName(source, { column: lang, value: '$' + (i + 5) })}) AS "${lang}"`);
+    const tie = product ? 's.product_uid' : 's.' + source.code;
+    const cursorFilter = product
+      ? `(s.${source.code}, ${tie}) > ($2, $4)`
+      : `s.${source.code}>$2 AND $4::text=''`;
+    const result = await db.query(`WITH page AS MATERIALIZED (
+      SELECT s.mall_code, s.${source.code} AS code, ${tie} AS tie, ${normalizedName(source)} AS original,
+        ${source.join} AS translation_code
+      FROM public.${source.table} s
+      WHERE s.mall_code=$1 AND ${cursorFilter} ${source.active}
+      ORDER BY code${product ? ', tie' : ''} LIMIT $3
+    )
+    SELECT COUNT(*) AS scanned,
+      (SELECT code FROM page ORDER BY code DESC,tie DESC LIMIT 1) AS last_code,
+      (SELECT tie FROM page ORDER BY code DESC,tie DESC LIMIT 1) AS last_tie,
+      ${columns.join(', ')}
+    FROM page p LEFT JOIN public.${source.translation} t
+      ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code`,
+    [mall, after.code, size, product ? after.tie : '', ...TARGETS]);
     await db.query('COMMIT');
-    cache.rows = TARGETS.map(lang => ({ lang, products: Number(counts[0][lang]), options: Number(counts[1][lang]) }));
-    cache.countedAt = countedAt;
-    cache.failed = false;
+    return result.rows[0];
   } catch (error) {
-    if (db) {
-      try { await db.query('ROLLBACK'); } catch (_) {}
+    try { await db.query('ROLLBACK'); } catch (_) {}
+    throw error;
+  } finally {
+    db.release();
+  }
+}
+
+async function countMissing(pool, cache) {
+  const counts = new Map(TARGETS.map(lang => [lang, { lang, products: 0, options: 0 }]));
+  cache.scanned = 0;
+  cache.failed = false;
+  try {
+    for (const source of SOURCES) {
+      const field = source.type === 'PRODUCT' ? 'products' : 'options';
+      for (const mall of ['CPKR', 'ALKR']) {
+        let after = { code: '', tie: '' };
+        let size = 2048;
+        while (true) {
+          let page;
+          try {
+            page = await countPage(pool, source, mall, after, size);
+          } catch (error) {
+            if (error.code !== '57014' || size <= 128) throw error;
+            size = Math.max(128, Math.floor(size / 2));
+            await new Promise(resolve => setTimeout(resolve, 150));
+            continue;
+          }
+          const scanned = Number(page.scanned);
+          for (const lang of TARGETS) counts.get(lang)[field] += Number(page[lang]);
+          cache.scanned += scanned;
+          if (scanned < size) break;
+          after = { code: page.last_code, tie: page.last_tie };
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+      }
     }
+    cache.rows = [...counts.values()];
+    cache.countedAt = new Date().toISOString();
+  } catch (error) {
     cache.failed = true;
     console.warn('[GM_PRODUCT_TRANSLATION_COUNTS]', error.code || error.name);
   } finally {
-    if (db) db.release();
+    cache.attempted = Date.now();
     cache.pending = false;
   }
 }
@@ -361,7 +403,8 @@ async function status(pool) {
   const progress = activity ? JSON.parse(activity.config_value) : {};
   const cooldown = rows.get(COOLDOWN)?.updated_at || null;
   const now = Date.now();
-  let state = 'WAITING';
+  let state = mode === 'REALTIME' || (mode === 'AUTO' && !isNight(now))
+    ? 'WAITING_SEARCH' : 'WAITING';
   if (mode === 'OFF') state = 'OFF';
   else if (mode === 'NIGHT' && !isNight(now)) state = 'OUTSIDE_WINDOW';
   else if (cooldown && new Date(cooldown).getTime() > now) state = 'COOLDOWN';
@@ -381,7 +424,7 @@ async function status(pool) {
   return {
     mode, state, progress, activityAt: activity?.updated_at || null, cooldown,
     counts: cache.rows, countedAt: cache.countedAt || null,
-    counting: cache.pending, countFailed: cache.failed
+    counting: cache.pending, scanned: cache.scanned || 0, countFailed: cache.failed
   };
 }
 

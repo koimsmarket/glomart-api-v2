@@ -39,7 +39,7 @@ const productFillLangNames={
 const productFillStates={
   OFF:'자동 채우기 꺼짐',OUTSIDE_WINDOW:'심야 시간 대기 · 한국시간 00:00~06:00',
   COOLDOWN:'Google 요청 일시 대기',RUNNING:'번역 중',ERROR:'최근 번역 요청 실패',
-  WAITING:'번역 대상 대기'
+  WAITING:'번역 대상 대기',WAITING_SEARCH:'실시간 검색 요청 대기'
 };
 let productFillStatusLoading=false;
 function productFillTime(value){
@@ -72,7 +72,7 @@ async function loadProductFillProgress(){
     }
     const countsStatus=document.getElementById('gmProductFillCountsStatus');
     countsStatus.textContent=data.countedAt?'잔량 집계 시각(KST) · '+productFillTime(data.countedAt):'';
-    if(data.counting)countsStatus.textContent+=' · 미번역 잔량 집계 중';
+    if(data.counting)countsStatus.textContent+=' · 미번역 잔량 집계 중 · 원본 '+count(data.scanned)+'건 확인';
     else if(data.countFailed)countsStatus.textContent+=' · 최근 집계 실패, 다음 집계 대기';
     const table=document.getElementById('gmProductFillCounts');
     if(!Array.isArray(data.counts)){
