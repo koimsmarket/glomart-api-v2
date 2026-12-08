@@ -9,6 +9,7 @@ const MODES = ['AUTO', 'REALTIME', 'NIGHT', 'OFF'];
 const TARGETS = ['uz', 'ne', 'km', 'mn', 'my', 'kk', 'si', 'lo'];
 const PRIMARY_TARGETS = ['en', ...TARGETS];
 const SECONDARY_TARGETS = LANGS.filter(lang => lang !== 'ko' && !PRIMARY_TARGETS.includes(lang));
+const ESTIMATE_TARGETS = [...PRIMARY_TARGETS, ...SECONDARY_TARGETS];
 const COOLDOWN = KEY + '_cooldown';
 const PROGRESS = KEY + '_progress';
 const MANUAL = KEY + '_manual';
@@ -93,7 +94,7 @@ async function countPage(pool, source, mall, after, size) {
     await db.query('BEGIN READ ONLY');
     await db.query("SET LOCAL statement_timeout = '750ms'");
     const product = source.type === 'PRODUCT';
-    const columns = TARGETS.map((lang, i) => `COUNT(*) FILTER (WHERE
+    const columns = ESTIMATE_TARGETS.map((lang, i) => `COUNT(*) FILTER (WHERE
       ${missingName(source, { column: lang, value: '$' + (i + 5) })}) AS "${lang}"`);
     const tie = product ? 's.product_uid' : 's.' + source.code;
     const cursorFilter = product
@@ -112,7 +113,7 @@ async function countPage(pool, source, mall, after, size) {
       ${columns.join(', ')}
     FROM page p LEFT JOIN public.${source.translation} t
       ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code`,
-    [mall, after.code, size, product ? after.tie : '', ...TARGETS]);
+    [mall, after.code, size, product ? after.tie : '', ...ESTIMATE_TARGETS]);
     await db.query('COMMIT');
     return result.rows[0];
   } catch (error) {
@@ -134,9 +135,9 @@ function remainingEstimate(value, saved, baseline) {
 }
 
 async function estimateMissing(pool, cache, savedByTarget) {
-  const counts = new Map(TARGETS.map(lang => [lang, { lang, products: 0, options: 0 }]));
+  const counts = new Map(ESTIMATE_TARGETS.map(lang => [lang, { lang, products: 0, options: 0 }]));
   const deadline = Date.now() + 5000;
-  let successfulPages = 0;
+  const coverage = { products: 0, options: 0 };
   try {
     for (const source of SOURCES) {
       const field = source.type === 'PRODUCT' ? 'products' : 'options';
@@ -145,7 +146,6 @@ async function estimateMissing(pool, cache, savedByTarget) {
         try {
           const page = await countPage(pool, source, mall, { code: '', tie: '' }, 2048);
           const scanned = Number(page.scanned);
-          successfulPages++;
           let scale = 1;
           if (scanned === 2048 && Date.now() < deadline) {
             // Planner statistics provide catalog size estimates without scanning the table.
@@ -154,20 +154,24 @@ async function estimateMissing(pool, cache, savedByTarget) {
             const total = Number(plan.rows[0]?.['QUERY PLAN']?.[0]?.Plan?.['Plan Rows']);
             if (Number.isFinite(total)) scale = Math.max(1, total / scanned);
           }
-          for (const lang of TARGETS) counts.get(lang)[field] += Number(page[lang]) * scale;
+          coverage[field]++;
+          for (const lang of ESTIMATE_TARGETS) counts.get(lang)[field] += Number(page[lang]) * scale;
         } catch (error) {
           console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]', mall, source.type, error.code || error.name);
         }
       }
     }
-    if (successfulPages) {
+    if (coverage.products || coverage.options) {
       cache.rows = [...counts.values()].map(row => ({
-        lang: row.lang, products: coarseCount(row.products), options: coarseCount(row.options)
+        lang: row.lang, priority: PRIMARY_TARGETS.includes(row.lang) ? 1 : 2,
+        products: coverage.products ? coarseCount(row.products) : null,
+        options: coverage.options ? coarseCount(row.options) : null
       }));
+      cache.coverage = coverage;
       cache.baseline = savedByTarget;
       cache.countedAt = new Date().toISOString();
     }
-    cache.failed = !successfulPages;
+    cache.failed = !coverage.products && !coverage.options;
   } finally {
     cache.pending = false;
   }
@@ -200,15 +204,15 @@ async function status(pool) {
     const productKey = row.lang + ':PRODUCT';
     const optionKey = row.lang + ':OPTION';
     return {
-      lang: row.lang,
-      products: remainingEstimate(row.products, saved[productKey], cache.baseline[productKey]),
-      options: remainingEstimate(row.options, saved[optionKey], cache.baseline[optionKey])
+      lang: row.lang, priority: row.priority,
+      products: row.products === null ? null : remainingEstimate(row.products, saved[productKey], cache.baseline[productKey]),
+      options: row.options === null ? null : remainingEstimate(row.options, saved[optionKey], cache.baseline[optionKey])
     };
   });
   return {
     mode: 'PC', progress, activityAt: activity?.updated_at || null,
     counts: counts || null, countedAt: cache.countedAt || null,
-    counting: cache.pending, countFailed: cache.failed
+    counting: cache.pending, countFailed: cache.failed, countCoverage: cache.coverage || null
   };
 }
 

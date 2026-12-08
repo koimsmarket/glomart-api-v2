@@ -507,19 +507,30 @@ async function loadProductFillProgress(){
     const countsStatus=document.getElementById('gmProductFillCountsStatus');
     const rows=data.counts;
     countsStatus.textContent=data.counting?'잔량 구간 확인 중':data.countFailed?'잔량 추정 불가':
-      '1순위 8개 언어 표본 기준 추정치 · 저장 완료 1,000건마다 차감'+
+      '24개 언어 표본 기준 추정치 · 저장 완료 1,000건마다 차감'+
       (data.countedAt?' · 기준 '+productFillTime(data.countedAt)+' (KST)':'');
     const table=document.getElementById('gmProductFillCounts');
     if(!Array.isArray(rows)){
       table.innerHTML='<tr><td colspan="4">'+(data.countFailed?'추정치 없음':'표본 확인 중')+'</td></tr>';
       return;
     }
-    const sum=rows.reduce((total,row)=>({
-      products:total.products+row.products,options:total.options+row.options
-    }),{products:0,options:0});
-    const estimate=value=>value>0?count(value)+'+':'—';
-    const rowHtml=(name,row)=>`<tr><th scope="row">${cfgEsc(name)}</th><td>${estimate(row.products)}</td><td>${estimate(row.options)}</td><td>${estimate(row.products+row.options)}</td></tr>`;
-    table.innerHTML=rowHtml('추정 합계',sum)+rows.map(row=>rowHtml(productFillLangNames[row.lang]||row.lang,row)).join('');
+    const coverage=data.countCoverage;
+    if(coverage&&(coverage.products<2||coverage.options<2))countsStatus.textContent+=' · 일부 표본 미확인';
+    const groups=[
+      ['영어 + 8개 언어',rows.filter(row=>!row.priority||row.priority===1)],
+      ['나머지 15개 언어',rows.filter(row=>row.priority===2)]
+    ];
+    const total=(items,field)=>items.some(row=>row[field]!==null)
+      ?items.reduce((sum,row)=>sum+(row[field]||0),0):null;
+    const estimate=value=>value===null?'—':value>0?count(value)+'+':'0';
+    const rowHtml=(name,row,scope='row')=>{
+      const remaining=row.products===null&&row.options===null?null:(row.products||0)+(row.options||0);
+      return `<tr><th scope="${scope}">${cfgEsc(name)}</th><td>${estimate(row.products)}</td><td>${estimate(row.options)}</td><td>${estimate(remaining)}</td></tr>`;
+    };
+    table.innerHTML=groups.filter(([,items])=>items.length).map(([name,items])=>
+      rowHtml(name+' 소계',{products:total(items,'products'),options:total(items,'options')})+
+      items.map(row=>rowHtml(productFillLangNames[row.lang]||row.lang,row)).join('')
+    ).join('');
   }catch(error){
     activity.textContent='진행 상태 조회 실패';
   }finally{
