@@ -48,7 +48,8 @@ router.post('/api/gm/product/queue',async(req,res)=>{
   try{
     priorityWaitMs=await waitForSearchPriority(pool,'queue-insert');
     const values=[requestId,mallCode,keyword,payloadJson,items.length];
-    const sql=`INSERT INTO gm_product_upsert_queue (request_id,mall_code,keyword,items_json,item_count,status,retry_count,created_at) VALUES ($1,$2,$3,$4::jsonb,$5,'pending',0,now()) ON CONFLICT (request_id) DO UPDATE SET mall_code=EXCLUDED.mall_code,keyword=EXCLUDED.keyword,items_json=EXCLUDED.items_json,item_count=EXCLUDED.item_count,status=CASE WHEN gm_product_upsert_queue.status IN ('done','processing') THEN gm_product_upsert_queue.status ELSE 'pending' END,error_message=NULL RETURNING queue_id,request_id,status,item_count`;
+    const sql=`INSERT INTO gm_product_upsert_queue (request_id,mall_code,keyword,items_json,item_count,status,retry_count,created_at) VALUES ($1,$2,$3,$4::jsonb,$5,'pending',0,now()) ON CONFLICT (request_id) DO UPDATE SET mall_code=EXCLUDED.mall_code,keyword=EXCLUDED.keyword,items_json=CASE WHEN gm_product_upsert_queue.status='done'
+      THEN gm_product_upsert_queue.items_json ELSE EXCLUDED.items_json END,item_count=EXCLUDED.item_count,status=CASE WHEN gm_product_upsert_queue.status IN ('done','processing') THEN gm_product_upsert_queue.status ELSE 'pending' END,error_message=NULL RETURNING queue_id,request_id,status,item_count`;
     let r;
     if(pool&&typeof pool.connect==='function'){
       const ta=Date.now();client=await pool.connect();acquireMs=Date.now()-ta;

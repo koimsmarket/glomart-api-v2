@@ -102,15 +102,18 @@ async function fetchQueueRows(pool, limit){
 }
 
 async function markDone(pool, row, result){
+  const clearPayload = result.saved > 0 && !result.errors?.length &&
+    result.audit?.option_balance_ok !== false && !result.translation_failed;
   await pool.query(`
     UPDATE gm_product_upsert_queue
     SET status=CASE WHEN COALESCE(($2::jsonb->>'translation_failed')::int,0)>0
         THEN 'translation_pending' ELSE 'done' END,
         processed_at=CASE WHEN COALESCE(($2::jsonb->>'translation_failed')::int,0)>0
           THEN NULL ELSE now() END,
-        locked_at=NULL,error_message=NULL, result_json=$2::jsonb
+        locked_at=NULL,error_message=NULL, result_json=$2::jsonb,
+        items_json=CASE WHEN $3 THEN '[]'::jsonb ELSE items_json END
     WHERE queue_id=$1
-  `, [row.queue_id, JSON.stringify(result || {})]);
+  `, [row.queue_id, JSON.stringify(result), clearPayload]);
 }
 
 async function markFailed(pool, row, err, maxRetry){
@@ -222,9 +225,11 @@ async function retryBundleTranslations(pool,row,maxRetry){
   await pool.query(`UPDATE gm_product_upsert_queue
     SET status=$2,retry_count=$3,result_json=$4::jsonb,
         error_message=CASE WHEN $2='failed' THEN $5 ELSE NULL END,
-        locked_at=NULL,processed_at=CASE WHEN $2 IN ('done','failed') THEN now() ELSE NULL END
+        locked_at=NULL,processed_at=CASE WHEN $2 IN ('done','failed') THEN now() ELSE NULL END,
+        items_json=CASE WHEN $6 THEN '[]'::jsonb ELSE items_json END
     WHERE queue_id=$1`,[row.queue_id,status,retryCount,JSON.stringify(result),
-     'translation_upsert_incomplete: '+retried.failed]);
+     'translation_upsert_incomplete: '+retried.failed,
+     status==='done' && result.saved>0 && !result.errors?.length && result.audit?.option_balance_ok!==false]);
   console.log('[GM_QUEUE_TRANSLATION_RETRY]',{queue_id:row.queue_id,status,received:retried.received,saved:retried.saved,pending:retried.failed});
 }
 
