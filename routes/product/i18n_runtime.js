@@ -68,6 +68,71 @@ async function planOne(pool,x){
   translation_code:translationCode,source_text:src.text,source_lang:sourceLang,
   languages:langs,translation_status:status,reason:status==='U'?'SOURCE_UPDATED_OR_RECHECK':(!row?'UNINITIALIZED_TRANSLATION':'MISSING_OR_REVIEW')}};
 }
+// One read-only round trip for unresolved search identities and the active language.
+router.post('/api/gm/product/i18n/search-lookup',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const {items,lang}=req.body||{},pool=db(req);
+ if(!pool)return fail(res,503,'DB_UNAVAILABLE');
+ if(!LANGS.includes(lang)||lang==='ko'||!Array.isArray(items)||!items.length||
+    items.length>250||items.some(x=>!validItem(x)||typeof x.source_text!=='string'||
+      !norm(x.source_text)||x.source_text.length>4000))return fail(res,400,'INVALID_LOOKUP');
+ try{
+  const result=await pool.query(`
+   WITH keys AS (
+    SELECT DISTINCT type,mall_code,code
+    FROM jsonb_to_recordset($1::jsonb) AS k(type text,mall_code text,code text)
+   ), sources AS (
+    SELECT k.*,p.product_name AS original,k.code AS translation_code
+    FROM keys k
+    JOIN LATERAL (
+     SELECT product_name FROM public.gm_product p
+     WHERE p.mall_code=k.mall_code AND p.product_id=k.code LIMIT 2
+    ) p ON k.type='PRODUCT'
+    UNION ALL
+    SELECT k.*,o.option_display_name,
+     CASE WHEN o.product_id<>'' AND o.vendor_item_id<>''
+        AND strpos(o.product_id,'_')=0 AND strpos(o.vendor_item_id,'_')=0
+        AND NOT EXISTS (
+          SELECT 1 FROM public.gm_product_option other
+          WHERE other.mall_code=k.mall_code AND other.product_id=o.product_id
+            AND other.vendor_item_id=o.vendor_item_id AND other.pi_ii_vi IS DISTINCT FROM k.code
+        ) THEN o.product_id||'_'||o.vendor_item_id END
+    FROM keys k
+    JOIN LATERAL (
+     SELECT option_display_name,product_id,vendor_item_id FROM public.gm_product_option o
+     WHERE o.mall_code=k.mall_code AND o.pi_ii_vi=k.code LIMIT 2
+    ) o ON k.type='OPTION'
+   )
+   SELECT s.*,t.ko,t.en,t.translation_status,t.translation_source,t.translation_engines,t.translated
+   FROM sources s
+   LEFT JOIN LATERAL (
+    SELECT ko,en,translation_status,translation_source,translation_engines,"${lang}" AS translated
+    FROM public.gm_product_translation t
+    WHERE s.type='PRODUCT' AND t.mall_code=s.mall_code AND t.product_id=s.translation_code
+    UNION ALL
+    SELECT ko,en,translation_status,translation_source,translation_engines,"${lang}"
+    FROM public.gm_option_translation t
+    WHERE s.type='OPTION' AND t.mall_code=s.mall_code AND t.pi_vi=s.translation_code
+   ) t ON true`,[JSON.stringify(items.map(({type,mall_code,code})=>({type,mall_code,code})))]);
+  const key=x=>JSON.stringify([x.type,x.mall_code,x.code]);
+  const rows=new Map();
+  for(const row of result.rows){
+   const id=key(row);
+   rows.set(id,rows.has(id)?null:row);
+  }
+  const results=items.map(x=>{
+   const id=key(x),row=rows.get(id),original=norm(x.source_text),source=sourceLanguage(original);
+   if(rows.has(id)&&(!row||!row.translation_code))return {status:'unresolved'};
+   if(!row||!source||norm(row.original)!==original||norm(row[source])!==original)return {status:'missing'};
+   const meta=translationSources(row),translated=norm(row.translated);
+   if(!translated||translated===original||
+      (String(row.translation_status)==='U'&&norm(meta['__original_'+lang])!==original))return {status:'missing'};
+   const engine=row.translation_engines&&row.translation_engines[lang];
+   return {status:'found',text:translated,engine:['G','A','M'].includes(engine)?engine:null};
+  });
+  return res.json({ok:true,results});
+ }catch(e){console.error('[GM_PRODUCT_I18N_SEARCH_LOOKUP]',e.code||e.message);return fail(res,500,'LOOKUP_FAILED');}
+});
 router.post('/api/gm/product/i18n/plan',async(req,res)=>{
  res.set('Cache-Control','no-store');
  // V033: do not allocate pool connections or grant 24-language plans to old clients.
