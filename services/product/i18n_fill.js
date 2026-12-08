@@ -249,21 +249,21 @@ async function nextPc(pool, input) {
   }
   const languages = await englishNeeded(pool) ? ['en', ...TARGETS] : TARGETS;
   let cursor = { slot, code, tie };
-  for (let page = 0; page < 8; page++) {
+  for (let page = 0; page < 8 && cursor.slot < jobs.length; page++) {
     const job = jobs[cursor.slot];
     const rows = await scan(pool, job.source, { ...cursor, mall: job.mall }, languages);
     const last = rows[rows.length - 1];
     cursor = last ? { slot: cursor.slot, code: last.code, tie: last.tie } :
-      { slot: (cursor.slot + 1) % jobs.length, code: '', tie: '' };
+      { slot: cursor.slot + 1, code: '', tie: '' };
     const items = rows.filter(row => row.source_text && languages.some(lang => row[lang])).map(row => ({
       type: job.source.type, mall_code: row.mall_code, code: row.code, source_text: row.source_text,
       missing: languages.filter(lang => row[lang])
     }));
     if (items.length) {
-      return { items, languages, cursor, firstProduct: await firstKoreanProduct(pool, job, rows) };
+      return { done: false, items, languages, cursor, firstProduct: await firstKoreanProduct(pool, job, rows) };
     }
   }
-  return { items: [], cursor };
+  return { done: cursor.slot === jobs.length, items: [], cursor: cursor.slot === jobs.length ? null : cursor };
 }
 
 async function savePc(pool, input) {
