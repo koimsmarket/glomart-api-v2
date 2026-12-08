@@ -82,7 +82,7 @@ router.get('/api/gm/config',async(req,res)=>{
 });
 router.get('/api/gm/builder/config',async(req,res)=>{
   const db=dbFrom(req);
-  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE config_key<>$1 ORDER BY category,config_key`,[productFill.COOLDOWN]);ok(res,{items:r.rows,product_translation_google_ready:!!process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY});}
+  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE config_key<>$1 ORDER BY category,config_key`,[productFill.COOLDOWN]);ok(res,{items:r.rows});}
   catch(e){fail(res,500,'builder config read failed',{detail:String(e&&e.message||e)});}
 });
 router.post('/api/gm/builder/config',async(req,res)=>{
@@ -100,7 +100,6 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(key===productFill.COOLDOWN)return fail(res,400,'internal translation cooldown');
   if(key===productFill.KEY){
     if(type!=='STRING'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!productFill.validMode(value))return fail(res,400,'invalid product translation fill mode');
-    if(value!=='OFF'&&!process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY)return fail(res,409,'GOOGLE_CLOUD_TRANSLATION_API_KEY_REQUIRED');
   }
   if(key==='translation_engine_policy'){
     let p;try{p=JSON.parse(value);}catch(_e){return fail(res,400,'invalid translation engine policy JSON');}

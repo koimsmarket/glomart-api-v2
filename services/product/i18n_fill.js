@@ -8,6 +8,7 @@ const KEY = 'product_translation_fill';
 const MODES = ['AUTO', 'REALTIME', 'NIGHT', 'OFF'];
 const TARGETS = ['uz', 'ne', 'km', 'mn', 'my', 'kk', 'si', 'lo'];
 const LIMIT = 4000;
+const URL_LIMIT = 12000;
 const SEARCH_BUDGET_MS = 2500;
 const LOCK = [190873625, 8147];
 const COOLDOWN = KEY + '_cooldown';
@@ -37,51 +38,92 @@ function isNight(now = Date.now()) {
   return nightRemaining(now) > 0;
 }
 
-function batches(candidates) {
+const TAG_DIGITS = '0-9０-９०-९٠-٩۰-۹০-৯๐-๙០-៩၀-၉໐-໙෦-෯᠐-᠙႐-႙';
+const DIGIT_BASES = [0x30,0xFF10,0x0966,0x0660,0x06F0,0x09E6,0x0E50,0x17E0,0x1040,0x0ED0,0x0DE6,0x1810,0x1090];
+const tagPattern = () => new RegExp(`[\\[［【]\\s*(?:GM\\s*)?([${TAG_DIGITS}]{1,4})\\s*[\\]］】]`, 'gi');
+const tagText = phrases => phrases.map((phrase, i) => `[${1001 + i}] ${phrase.text}`).join('\n');
+
+function googleUrl(text, lang) {
+  return 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' +
+    encodeURIComponent(lang) + '&dt=t&q=' + encodeURIComponent(text);
+}
+
+function batches(candidates, lang) {
   const groups = new Map();
   for (const item of candidates) {
     const source = origin(item.source_text);
-    if (!source || (item.type === 'OPTION' && source !== 'ko') || item.source_text.length > LIMIT) continue;
+    if (!source || (item.type === 'OPTION' && source !== 'ko') ||
+        item.source_text.length > LIMIT || [...item.source_text.matchAll(tagPattern())].some(match => match[1].length === 4)) continue;
     if (!groups.has(source)) groups.set(source, new Map());
     const phrases = groups.get(source);
     if (!phrases.has(item.source_text)) phrases.set(item.source_text, []);
     phrases.get(item.source_text).push(item);
   }
   const result = [];
-  for (const [source, phrases] of groups) {
-    let batch = { source, phrases: [], chars: 0 };
+  const fits = phrases => {
+    const text = tagText(phrases);
+    return text.length <= LIMIT && googleUrl(text, lang).length <= URL_LIMIT;
+  };
+  for (const phrases of groups.values()) {
+    let batch = [];
     for (const [text, items] of phrases) {
-      if (batch.chars + text.length > LIMIT || batch.phrases.length === 128) {
+      const phrase = { text, items };
+      if (!fits([phrase])) continue;
+      if (batch.length && !fits([...batch, phrase])) {
         result.push(batch);
-        batch = { source, phrases: [], chars: 0 };
+        batch = [];
       }
-      batch.phrases.push({ text, items });
-      batch.chars += text.length;
+      batch.push(phrase);
     }
-    if (batch.phrases.length) result.push(batch);
+    if (batch.length) result.push(batch);
   }
   return result;
 }
 
-async function translate(batch, lang, timeout) {
-  const target = { tw: 'zh-TW', zh: 'zh-CN', tl: 'fil' }[lang] || lang;
-  const response = await fetch('https://translation.googleapis.com/language/translate/v2', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY },
-    body: JSON.stringify({
-      q: batch.phrases.map(phrase => phrase.text),
-      source: batch.source, target, format: 'text', model: 'nmt'
-    }),
-    signal: AbortSignal.timeout(timeout)
+function parseTags(data, count) {
+  if (!Array.isArray(data?.[0])) throw Error('GOOGLE_RESPONSE_SHAPE');
+  const joined = data[0].map(part => part?.[0] || '').join('');
+  const flat = !joined.includes('\n');
+  const markers = [];
+  for (const match of joined.matchAll(tagPattern())) {
+    if (flat ? match[1].length !== 4 : joined.slice(joined.lastIndexOf('\n', match.index - 1) + 1, match.index).trim()) continue;
+    const digits = [...match[1]].map(char => {
+      const code = char.charCodeAt(0);
+      return code - DIGIT_BASES.find(base => code >= base && code < base + 10);
+    });
+    markers.push({
+      index: digits.length === 4 ? Number(digits.join('')) - 1001 : -1,
+      start: match.index, end: match.index + match[0].length
+    });
+  }
+  const values = Array(count).fill('');
+  if (!markers.length || joined.slice(0, markers[0].start).trim()) return values;
+  const seen = new Set();
+  let invalid = false;
+  for (const [pos, marker] of markers.entries()) {
+    const { index } = marker;
+    const text = joined.slice(marker.end, markers[pos + 1]?.start).trim();
+    if (index < 0 || index >= count || seen.has(index) || !text || /[\r\n]/.test(text)) {
+      invalid = true;
+      if (index >= 0 && index < count) values[index] = '';
+    } else {
+      values[index] = norm(text);
+    }
+    seen.add(index);
+  }
+  return flat && count > 1 && (invalid || values.some(value => !value)) ? Array(count).fill('') : values;
+}
+
+async function translate(phrases, lang, timeout) {
+  const response = await fetch(googleUrl(tagText(phrases), lang), {
+    method: 'GET', credentials: 'omit', signal: AbortSignal.timeout(timeout)
   });
   if (!response.ok) {
     const error = Error('GOOGLE_TRANSLATION_HTTP_' + response.status);
     error.status = response.status;
     throw error;
   }
-  const data = (await response.json()).data?.translations;
-  if (!Array.isArray(data) || data.length !== batch.phrases.length) throw Error('GOOGLE_TRANSLATION_RESPONSE_MISMATCH');
-  return data.map(item => typeof item?.translatedText === 'string' ? norm(item.translatedText) : '');
+  return parseTags(await response.json(), phrases.length);
 }
 
 async function locked(pool, run) {
@@ -123,11 +165,21 @@ async function fill(db, candidates, lang, deadline, nightly = false) {
   // Reuse the locked connection for the existing upload transaction.
   const scopedPool = { connect: async () => ({ query: db.query.bind(db), release() {} }) };
   let changed = 0;
-  for (const batch of batches(candidates.filter(item => origin(item.source_text) !== lang))) {
+  const pending = batches(candidates.filter(item => origin(item.source_text) !== lang), lang);
+  while (pending.length) {
+    const phrases = pending.shift();
     const remaining = Math.min(deadline - Date.now(), nightly ? nightRemaining() : Infinity);
     if (remaining < 250 || (nightly && !isNight())) break;
-    const output = await translate(batch, lang, Math.min(nightly ? 8000 : 2000, remaining - 100));
-    for (const [index, phrase] of batch.phrases.entries()) {
+    let output;
+    try {
+      output = await translate(phrases, lang, Math.min(nightly ? 8000 : 2000, remaining - 100));
+    } catch (error) {
+      if (error.status !== 400 || phrases.length < 2) throw error;
+      const half = Math.ceil(phrases.length / 2);
+      pending.unshift(phrases.slice(0, half), phrases.slice(half));
+      continue;
+    }
+    for (const [index, phrase] of phrases.entries()) {
       const translated = output[index];
       if (!translated || translated.length > 10000 || translated === phrase.text) continue;
       for (const item of phrase.items) {
@@ -172,7 +224,7 @@ function searchCandidates(items) {
 async function attachSearch(pool, rows, items, langInput) {
   await display.attach(pool, rows, items, langInput);
   const lang = display.langOf(langInput);
-  if (!process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY || !TARGETS.includes(lang)) return;
+  if (!TARGETS.includes(lang)) return;
   if (!searchCandidates(items).length) return;
   const deadline = Date.now() + SEARCH_BUDGET_MS;
   const refreshed = items.map(item => ({ ...item }));
@@ -229,7 +281,6 @@ async function scan(db, source, lang, cursor) {
 }
 
 function start(pool) {
-  if (!process.env.GOOGLE_CLOUD_TRANSLATION_API_KEY) return;
   const cursors = new Map();
   const jobs = TARGETS.flatMap(lang => SOURCES.map(source => ({ lang, source })));
   let slot = 0;
@@ -262,4 +313,4 @@ function start(pool) {
   timer.unref();
 }
 
-module.exports = { KEY, COOLDOWN, validMode, attachSearch, start, batches, isNight };
+module.exports = { KEY, COOLDOWN, validMode, attachSearch, start, batches, isNight, parseTags };

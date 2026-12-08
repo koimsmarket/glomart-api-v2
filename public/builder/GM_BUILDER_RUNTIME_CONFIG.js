@@ -20,7 +20,7 @@ async function loadRuntimeConfig(){
       fillMode.value=['AUTO','REALTIME','NIGHT'].includes(saved)?saved:'OFF';
       fillMode.disabled=false;
       fillSave.disabled=false;
-      fillStatus.textContent=j.product_translation_google_ready?'현재 설정 조회 완료':'서버에 Google Cloud Translation API 키를 설정해 주세요.';
+      fillStatus.textContent='현재 설정 조회 완료';
     }
     const badge=items.find(x=>x.config_key==='translation_badge_show');
     const badgeSelect=document.getElementById('gmTranslationBadgeShow'),badgeSave=document.getElementById('gmTranslationBadgeSave');
@@ -54,9 +54,7 @@ async function saveProductTranslationFill(){
     if(!response.ok||!result.ok)throw Error(result.error||`HTTP ${response.status}`);
     status.textContent='저장 완료';
   }catch(error){
-    status.textContent=error.message==='GOOGLE_CLOUD_TRANSLATION_API_KEY_REQUIRED'
-      ?'서버에 Google Cloud Translation API 키를 설정해 주세요.'
-      :'저장 실패 · '+error.message;
+    status.textContent='저장 실패 · '+error.message;
   }finally{
     mode.disabled=false;
     button.disabled=false;
