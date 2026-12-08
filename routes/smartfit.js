@@ -273,6 +273,115 @@ function validateDescription(text){
   if(/<\s*\/?\s*[a-z][^>]*>/i.test(v)) throw new Error('소개글에는 HTML 태그를 입력할 수 없습니다.');
   return v;
 }
+
+// GM_SF_TRANSLATION_V003: shared, persistent title/description assets only.
+// The source row is the lock and the authority. No translation date or source-copy DB column.
+const SF_ASSET_LANGS_V003=['ko','en','zh','vi','ja','tw','th','uz','ne','km','id','tl','mn','my','kk','si','ru','bn','ur','lo','hi','tr','fa','es','fr'];
+const SF_ASSET_FIELDS_V003=['title','description'];
+function sfAssetSpecV003(type){
+  if(type!=='space'&&type!=='template')throw new Error('invalid resource type');
+  return {table:'gm_smartfit_'+type,asset:'gm_smartfit_'+type+'_translation',id:type+'_id',title:type+'_title_source'};
+}
+function sfAssetOriginalV003(type,row){
+  const spec=sfAssetSpecV003(type);
+  return {source_lang:s(row&&row.source_lang),title:s(row&&row[spec.title]),description:s(row&&row.description)};
+}
+function sfAssetSameV003(a,b){return a.source_lang===b.source_lang&&a.title===b.title&&a.description===b.description;}
+function sfAssetEngineV003(v){return ['G','A','M'].includes(v)?v:null;}
+function sfAssetPackV003(type,row,asset){
+  const original=sfAssetOriginalV003(type,row), languages={};
+  if(asset&&s(asset.source_lang)===original.source_lang){
+    const meta=asset.translation_engines||{};
+    for(const l of SF_ASSET_LANGS_V003){
+      const entry={};
+      for(const field of SF_ASSET_FIELDS_V003){
+        const v=asset[field+'_'+l];
+        if(typeof v==='string'&&v.trim())entry[field]=v;
+      }
+      if(Object.keys(entry).length){
+        entry.engines={title:sfAssetEngineV003(meta[l]&&meta[l].title),description:sfAssetEngineV003(meta[l]&&meta[l].description)};
+        languages[l]=entry;
+      }
+    }
+  }
+  if(SF_ASSET_LANGS_V003.includes(original.source_lang))languages[original.source_lang]={title:original.title,description:original.description,engines:{title:null,description:null}};
+  return {original,languages};
+}
+async function sfAssetAttachV003(pool,type,rows){
+  if(!rows.length)return rows;
+  const spec=sfAssetSpecV003(type),ids=[...new Set(rows.map(x=>String(x[spec.id]||'')).filter(x=>/^\d+$/.test(x)))];
+  if(!ids.length)return rows;
+  try{
+    // Read the current source AND translations in the same statement. A concurrent edit
+    // must never attach a newer translation to an older list snapshot.
+    const r=await pool.query(`SELECT a.*,p.${spec.id} AS _id,p.source_lang AS _source,p.${spec.title} AS _title,p.description AS _description
+      FROM ${spec.table} p LEFT JOIN ${spec.asset} a ON a.${spec.id}=p.${spec.id} WHERE p.${spec.id}=ANY($1::bigint[])`,[ids]);
+    const map=new Map(r.rows.map(x=>[String(x._id),x]));
+    return rows.map(row=>{const x=map.get(String(row[spec.id]));
+      if(!x||!sfAssetSameV003(sfAssetOriginalV003(type,row),{source_lang:s(x._source),title:s(x._title),description:s(x._description)}))return row;
+      return Object.assign({},row,{content_translation:sfAssetPackV003(type,row,x)});
+    });
+  }catch(e){console.warn('[GM_SF_ASSET_V003] DOWNLOAD_FAILED',{type,code:e.code||'',message:String(e.message||e)});return rows;}
+}
+async function sfAssetAttachOneV003(pool,type,row){return (await sfAssetAttachV003(pool,type,[row]))[0];}
+// Called inside the existing source save transaction, with the source row already locked.
+// A title edit never clears description translations and vice versa.
+async function sfAssetSourceSaveV003(client,type,old,row){
+  const spec=sfAssetSpecV003(type),next=sfAssetOriginalV003(type,row),prev=old&&sfAssetOriginalV003(type,old);
+  const sourceChanged=!prev||prev.source_lang!==next.source_lang;
+  const fields=SF_ASSET_FIELDS_V003.filter(f=>sourceChanged||prev[f]!==next[f]);
+  if(!fields.length)return;
+  const id=row[spec.id];
+  const stored=(await client.query(`SELECT translation_engines,source_lang FROM ${spec.asset} WHERE ${spec.id}=$1`,[id])).rows[0];
+  const meta=stored&&stored.translation_engines&&typeof stored.translation_engines==='object'?stored.translation_engines:{};
+  if(stored&&s(stored.source_lang)!==next.source_lang){for(const f of SF_ASSET_FIELDS_V003)if(!fields.includes(f))fields.push(f);}
+  const cols=[spec.id,'source_lang','translation_engines'], vals=[id,next.source_lang,null];
+  for(const l of SF_ASSET_LANGS_V003){
+    if(meta[l]&&typeof meta[l]==='object'){for(const f of fields)delete meta[l][f];if(!Object.keys(meta[l]).length)delete meta[l];}
+    else if(meta[l]!==undefined)delete meta[l];
+    for(const f of fields){cols.push(f+'_'+l);vals.push(l===next.source_lang?next[f]:null);}
+  }
+  vals[2]=JSON.stringify(meta);
+  const placeholders=cols.map((_,j)=>'$'+(j+1));
+  await client.query(`INSERT INTO ${spec.asset} (${cols.join(',')}) VALUES (${placeholders.join(',')}) ON CONFLICT (${spec.id}) DO UPDATE SET ${cols.slice(1).map(c=>c+'=EXCLUDED.'+c).join(',')}`,vals);
+}
+router.post('/api/gm/smartfit/content-translation/upsert',async(req,res)=>{
+  const b=req.body||{},type=s(b.resource_type),id=s(b.resource_id),member=s(b.member_id),target=s(b.target_lang);
+  if(!['space','template'].includes(type)||!/^\d+$/.test(id)||!member||!SF_ASSET_LANGS_V003.includes(target))return fail(res,400,'invalid translation request');
+  const pool=db(req);let client;
+  try{
+    if(!await getMember(pool,member))return fail(res,401,'login required');
+    const spec=sfAssetSpecV003(type);client=await pool.connect();await client.query('BEGIN');
+    const row=(await client.query(`SELECT * FROM ${spec.table} WHERE ${spec.id}=$1 AND is_active='T' AND COALESCE(is_deleted,'F')<>'T' FOR UPDATE`,[id])).rows[0];
+    if(!row){await client.query('ROLLBACK');return fail(res,404,'resource not found');}
+    const owner=type==='space'?(row.owner_member_id||row.creator_member_id):row.creator_member_id;
+    let allowed=s(owner)===member||(row.visibility==='public'&&s(row.search_visible||'T')==='T');
+    if(!allowed&&type==='template')allowed=!!(await client.query("SELECT 1 FROM gm_smartfit_collection WHERE template_id=$1 AND member_id=$2 AND is_active='T' AND COALESCE(is_deleted,'F')<>'T' LIMIT 1",[id,member])).rows.length;
+    if(!allowed){await client.query('ROLLBACK');return fail(res,403,'permission denied');}
+    const original=sfAssetOriginalV003(type,row),submitted=b.original||{};
+    if(!sfAssetSameV003(original,{source_lang:s(submitted.source_lang),title:s(submitted.title),description:s(submitted.description)})){
+      await client.query('ROLLBACK');return fail(res,409,'translation source changed');
+    }
+    if(target===original.source_lang){await client.query('ROLLBACK');return fail(res,400,'source language is not a translation target');}
+    const existing=(await client.query(`SELECT * FROM ${spec.asset} WHERE ${spec.id}=$1`,[id])).rows[0];
+    if(existing&&s(existing.source_lang)!==original.source_lang)await sfAssetSourceSaveV003(client,type,null,row);
+    const current=existing&&s(existing.source_lang)===original.source_lang?existing:{};
+    const meta=Object.assign({},current.translation_engines||{}),entry=Object.assign({},meta[target]||{});
+    const cols=[spec.id,'source_lang','translation_engines'],vals=[id,original.source_lang,null];
+    if(SF_ASSET_LANGS_V003.includes(original.source_lang))for(const f of SF_ASSET_FIELDS_V003){cols.push(f+'_'+original.source_lang);vals.push(original[f]);}
+    const values=b.values||{},engines=b.engines||{};
+    for(const f of SF_ASSET_FIELDS_V003){
+      const value=typeof values[f]==='string'?values[f].trim():'',engine=sfAssetEngineV003(engines[f]);
+      if(!original[f]||!value||!engine||value.length>(f==='title'?4000:20000)||s(current[f+'_'+target]))continue;
+      cols.push(f+'_'+target);vals.push(value);entry[f]=engine;
+    }
+    if(Object.keys(entry).length)meta[target]=entry;vals[2]=JSON.stringify(meta);
+    const result=await client.query(`INSERT INTO ${spec.asset} (${cols.join(',')}) VALUES (${cols.map((_,j)=>'$'+(j+1)).join(',')}) ON CONFLICT (${spec.id}) DO UPDATE SET ${cols.slice(1).map(c=>c+'=EXCLUDED.'+c).join(',')} RETURNING *`,vals);
+    await client.query('COMMIT');ok(res,{resource_type:type,resource_id:id,content_translation:sfAssetPackV003(type,row,result.rows[0])});
+  }catch(e){if(client)try{await client.query('ROLLBACK');}catch(_){}console.error('[GM_SF_ASSET_V003] UPSERT_FAILED',String(e.message||e));fail(res,500,'translation save failed');}
+  finally{if(client)client.release();}
+});
+
 function imageCount(v){ return Math.max(0, Math.min(r2.CURRENT_UI_IMAGE_LIMIT, i(v,0))); }
 function displayAuthor(row){
   row=row||{};
@@ -440,7 +549,7 @@ router.get('/api/gm/smartfit/space/list', async (req,res)=>{
     else { where.push(`sp.visibility='public'`); where.push(`COALESCE(sp.search_visible,'T')='T'`); }
     params.push(limit); const lim='$'+params.length;
     const r=await pool.query(`SELECT sp.*, m.member_name, m.member_nickname FROM gm_smartfit_space sp LEFT JOIN gm_member m ON m.member_id=sp.owner_member_id WHERE ${where.join(' AND ')} ORDER BY sp.updated_at DESC LIMIT ${lim}`, params);
-    ok(res,{ items:r.rows.map(x=>addImageUrls(Object.assign({},x,{ title:coalesceSpaceTitle(x), author:displayAuthor(x) }),'space')), count:r.rowCount });
+    ok(res,{ items:await sfAssetAttachV003(pool,'space',r.rows.map(x=>addImageUrls(Object.assign({},x,{ title:coalesceSpaceTitle(x), author:displayAuthor(x) }),'space'))), count:r.rowCount });
   }catch(e){ fail(res,500,'space list failed',{ detail:String(e.message||e) }); }
 });
 
@@ -456,7 +565,7 @@ router.post('/api/gm/smartfit/space/save', async (req,res)=>{
     const b=req.body||{}; const member=s(b.member_id || b.memberId || b.creator_member_id || b.owner_member_id);
     if(!member) return fail(res,401,'login required');
     const spaceId=i(b.space_id || b.spaceId,0);
-    const sourceLang=safeLang(b.source_lang || b.gm_lang || 'ko');
+    let sourceLang=safeLang(b.source_lang || b.gm_lang || 'ko');
     const title=s(b.space_title_source || b.space_title || b.spaceTitle || b.space_name || b.spaceName || '');
     if(!title) return fail(res,400,'space title required');
     const nick=s(b.author_nickname || b.authorNickname || '') || await memberNickname(client, member);
@@ -469,21 +578,24 @@ router.post('/api/gm/smartfit/space/save', async (req,res)=>{
       const old=(await client.query('SELECT * FROM gm_smartfit_space WHERE space_id=$1 FOR UPDATE',[spaceId])).rows[0];
       if(!old) throw new Error('space not found');
       if(!(await isOwnerOrAdmin(client, member, old.owner_member_id || old.creator_member_id))) throw new Error('permission denied');
+      sourceLang=safeLang(old.source_lang);
       const r=await client.query(`UPDATE gm_smartfit_space SET source_lang=$1, space_title_source=$2, space_title_ko=$3, author_nickname=$4, category_no=$5, image_count=$6,
         link01=$7, link02=$8, link03=$9, link04=$10, link05=$11, link06=$12, description=$13, visibility=$14, search_visible=$15,
         is_deleted='F', deleted_at=NULL, deleted_by=NULL, updated_at=CURRENT_TIMESTAMP WHERE space_id=$16 RETURNING *`,
         [sourceLang,title,s(b.title_ko || b.space_title_ko || ''),nick,s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,visibility,publicVisibility(visibility),spaceId]);
       saved=r.rows[0];
+      await sfAssetSourceSaveV003(client,'space',old,saved);
     }else{
       const r=await client.query(`INSERT INTO gm_smartfit_space (creator_member_id, owner_member_id, source_lang, space_title_source, space_title_ko, author_nickname, category_no, image_count,
         link01, link02, link03, link04, link05, link06, description, visibility, search_visible)
         VALUES ($1,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
         [member,sourceLang,title,s(b.title_ko || b.space_title_ko || ''),nick,s(b.category_no || b.category_code || 'ENTIRE'),0,links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,visibility,publicVisibility(visibility)]);
       saved=r.rows[0];
+      await sfAssetSourceSaveV003(client,'space',null,saved);
     }
     await client.query('COMMIT');
     console.log('[SMARTFIT_SAVE_DB] SPACE_DONE', { space_id:saved && saved.space_id, image_count:imageCount(saved && saved.image_count) });
-    ok(res,{ space:addImageUrls(Object.assign({},saved,{ title:coalesceSpaceTitle(saved), author:displayAuthor(saved) }),'space') });
+    ok(res,{ space:await sfAssetAttachOneV003(client,'space',addImageUrls(Object.assign({},saved,{ title:coalesceSpaceTitle(saved), author:displayAuthor(saved) }),'space')) });
   }catch(e){ try{await client.query('ROLLBACK');}catch(_){} fail(res,400,'space save failed',{ detail:String(e.message||e) }); }
   finally{ client.release(); }
 });
@@ -534,7 +646,8 @@ router.get('/api/gm/smartfit/template/list', async (req,res)=>{
         WHERE ${importedWhere.join(' AND ')} ORDER BY c.collected_at DESC, t.updated_at DESC LIMIT $${importedParams.length}`,importedParams)).rows;
 
       const mapRow=x=>addImageUrls(Object.assign({},x,{ title:coalesceTitle(x), author:displayAuthor(x) }),'template');
-      const ownedItems=owned.map(mapRow), importedItems=imported.map(mapRow);
+      const allItems=await sfAssetAttachV003(pool,'template',owned.concat(imported).map(mapRow));
+      const ownedItems=allItems.slice(0,owned.length), importedItems=allItems.slice(owned.length);
       return ok(res,{ items:ownedItems.concat(importedItems), owned:ownedItems, imported:importedItems, count:ownedItems.length+importedItems.length, owned_count:ownedItems.length, imported_count:importedItems.length, limit });
     }
 
@@ -555,7 +668,7 @@ router.get('/api/gm/smartfit/template/list', async (req,res)=>{
     params.push(limit);
     const r=await pool.query(`${selectSql}, 'PUBLIC'::text AS list_type, NULL::timestamp AS collected_at, ${membershipSql}${joinSql}
       WHERE ${where.join(' AND ')} ORDER BY t.ranking_score DESC, t.updated_at DESC LIMIT $${params.length}`, params);
-    ok(res,{ items:r.rows.map(x=>addImageUrls(Object.assign({},x,{ title:coalesceTitle(x), author:displayAuthor(x) }),'template')), count:r.rowCount, limit });
+    ok(res,{ items:await sfAssetAttachV003(pool,'template',r.rows.map(x=>addImageUrls(Object.assign({},x,{ title:coalesceTitle(x), author:displayAuthor(x) }),'template'))), count:r.rowCount, limit });
   }catch(e){ console.error('[SMARTFIT_TEMPLATE_LIST_ERROR_V070]', e && (e.stack || e.message || e)); fail(res,500,'template list failed',{ detail:String(e.message||e) }); }
 });
 
@@ -645,6 +758,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
         visibility=$18, search_visible=$19, display_keyword=$21, is_deleted='F', updated_at=CURRENT_TIMESTAMP WHERE template_id=$20 RETURNING *`,
         [spaceIdValue,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),imageCount(old.image_count),links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,keywordValuesV051.search_source,keywordValuesV051.search_ko,keywordValuesV051.keyword_count,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),templateId,keywordValuesV051.display_keyword]);
       saved=r.rows[0];
+      await sfAssetSourceSaveV003(client,'template',old,saved);
     }else{
       keywordValuesV051=smartfitKeywordPairsV051(searchSource,displayKeyword,searchKo,null,b.keyword_rows);
       var savedTitleKoV026=sourceLang==='ko' ? title : suppliedTitleKo;
@@ -654,6 +768,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21) RETURNING *`,
         [spaceIdValue,member,sourceLang,title,savedTitleKoV026,s(b.category_no || b.category_code || 'ENTIRE'),0,links.link01,links.link02,links.link03,links.link04,links.link05,links.link06,desc,keywordValuesV051.search_source,keywordValuesV051.search_ko,keywordValuesV051.keyword_count,JSON.stringify(b.content_json || b.contentJson || b.content || {}),visibility,publicVisibility(visibility),keywordValuesV051.display_keyword]);
       saved=r.rows[0];
+      await sfAssetSourceSaveV003(client,'template',null,saved);
     }
     let savedItemCount=0;
     let receivedItemCount=0;
@@ -839,7 +954,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
     await client.query('COMMIT');
     console.log('[SMARTFIT_SAVE_DB] TEMPLATE_DONE', { template_id:saved && saved.template_id, image_count:imageCount(saved && saved.image_count) });
     // V016: return the IDs assigned by INSERT/UPDATE, without a confirmation query.
-    ok(res,{ template:addImageUrls(Object.assign({},saved,{ title:coalesceTitle(saved), author:displayAuthor(saved) }),'template'), received_item_count:receivedItemCount, normalized_item_count:normalizedItemCount, saved_item_count:savedItemCount, product_locked:productLocked, committed_items:committedItems });
+    ok(res,{ template:await sfAssetAttachOneV003(client,'template',addImageUrls(Object.assign({},saved,{ title:coalesceTitle(saved), author:displayAuthor(saved) }),'template')), received_item_count:receivedItemCount, normalized_item_count:normalizedItemCount, saved_item_count:savedItemCount, product_locked:productLocked, committed_items:committedItems });
   }catch(e){
     try{await client.query('ROLLBACK');}catch(_){}
     console.error('[SMARTFIT_SAVE_V136][ERROR]', {
@@ -872,7 +987,7 @@ router.get('/api/gm/smartfit/space/detail', async (req,res)=>{
     if(!id) return fail(res,400,'space_id required');
     const r=await pool.query("SELECT * FROM gm_smartfit_space WHERE space_id=$1 AND owner_member_id=$2 AND is_active='T' AND COALESCE(is_deleted,'F')<>'T' LIMIT 1",[id,member]);
     const space=r.rows[0]; if(!space) return fail(res,404,'space not found');
-    ok(res,{ space:addImageUrls(Object.assign({},space,{ title:coalesceSpaceTitle(space), author:displayAuthor(space) }),'space') });
+    ok(res,{ space:await sfAssetAttachOneV003(pool,'space',addImageUrls(Object.assign({},space,{ title:coalesceSpaceTitle(space), author:displayAuthor(space) }),'space')) });
   }catch(e){ console.error('[SMARTFIT_SPACE_DETAIL_ERROR_V043]', e && (e.stack || e.message || e)); fail(res,500,'space detail failed',{ detail:String(e.message||e) }); }
 });
 
@@ -898,7 +1013,7 @@ router.get('/api/gm/smartfit/collection/list', async (req,res)=>{
         AND COALESCE(t.is_deleted,'F')<>'T'
       ORDER BY c.collected_at DESC, t.updated_at DESC
       LIMIT $2`, [member,limit]);
-    ok(res,{ items:r.rows.map(x=>addImageUrls(Object.assign({},x,{ title:coalesceTitle(x), author:displayAuthor(x) }),'template')), count:r.rowCount, limit });
+    ok(res,{ items:await sfAssetAttachV003(pool,'template',r.rows.map(x=>addImageUrls(Object.assign({},x,{ title:coalesceTitle(x), author:displayAuthor(x) }),'template'))), count:r.rowCount, limit });
   }catch(e){ console.error('[SMARTFIT_COLLECTION_LIST_ERROR_V091]', e && (e.stack || e.message || e)); fail(res,500,'collection list failed',{ detail:String(e.message||e) }); }
 });
 
@@ -976,7 +1091,7 @@ router.get('/api/gm/smartfit/template/detail', async (req,res)=>{
     const meta=Array.isArray(template.content_json&&template.content_json.item_meta)?template.content_json.item_meta:[];
     const metaMap=new Map(meta.map(x=>[s(x.mall_code||'')+'|'+s(x.product_uid||''),x]));
     const mergedItems=items.rows.map(row=>{const out=itemCompatRow(row);return Object.assign({},metaMap.get(s(out.mall_code||'')+'|'+s(out.product_uid||''))||{},out);});
-    ok(res,{ template:addImageUrls(Object.assign({},template,{ title:coalesceTitle(template), author:displayAuthor(template) }),'template'), items:mergedItems });
+    ok(res,{ template:await sfAssetAttachOneV003(pool,'template',addImageUrls(Object.assign({},template,{ title:coalesceTitle(template), author:displayAuthor(template) }),'template')), items:mergedItems });
   }catch(e){ console.error('[SMARTFIT_TEMPLATE_DETAIL_V085] FAIL',{code:e&&e.code,message:String(e&&e.message||e),detail:e&&e.detail,hint:e&&e.hint,stack:e&&e.stack}); fail(res,500,'template detail failed',{ detail:String(e.message||e), code:e&&e.code||'' }); }
 });
 
@@ -1163,7 +1278,7 @@ router.get('/api/gm/smartfit/template/:template_id', async (req,res)=>{
     template.collection_count=lock.collection_count;
     template.is_locked=lock.is_locked;
     const items=await loadTemplateItemsCompat(pool,id);
-    ok(res,{ template:addImageUrls(Object.assign({},template,{ title:coalesceTitle(template), author:displayAuthor(template) }),'template'), items:items.rows, media:[] });
+    ok(res,{ template:await sfAssetAttachOneV003(pool,'template',addImageUrls(Object.assign({},template,{ title:coalesceTitle(template), author:displayAuthor(template) }),'template')), items:items.rows, media:[] });
   }catch(e){ fail(res,500,'template detail failed',{ detail:String(e.message||e) }); }
 });
 
@@ -1176,7 +1291,7 @@ router.post('/api/gm/smartfit/space/favorite', async (req,res)=>{
     if(!(await isOwnerOrAdmin(pool, member, old.owner_member_id || old.creator_member_id))) return fail(res,403,'permission denied');
     const flag=boolFlag(b.favorite_yn || b.favorite || b.on, old.favorite_yn==='T'?'F':'T');
     const r=await pool.query("UPDATE gm_smartfit_space SET favorite_yn=$1, updated_at=CURRENT_TIMESTAMP WHERE space_id=$2 RETURNING *",[flag,spaceId]);
-    ok(res,{ space:addImageUrls(Object.assign({},r.rows[0],{ title:coalesceSpaceTitle(r.rows[0]), author:displayAuthor(r.rows[0]) }),'space') });
+    ok(res,{ space:await sfAssetAttachOneV003(pool,'space',addImageUrls(Object.assign({},r.rows[0],{ title:coalesceSpaceTitle(r.rows[0]), author:displayAuthor(r.rows[0]) }),'space')) });
   }catch(e){ fail(res,400,'space favorite failed',{ detail:String(e.message||e) }); }
 });
 
@@ -1189,7 +1304,7 @@ router.post('/api/gm/smartfit/template/favorite', async (req,res)=>{
     if(!(await isOwnerOrAdmin(pool, member, old.creator_member_id))) return fail(res,403,'permission denied');
     const flag=boolFlag(b.favorite_yn || b.favorite || b.on, old.favorite_yn==='T'?'F':'T');
     const r=await pool.query("UPDATE gm_smartfit_template SET favorite_yn=$1, updated_at=CURRENT_TIMESTAMP WHERE template_id=$2 RETURNING *",[flag,templateId]);
-    ok(res,{ template:addImageUrls(Object.assign({},r.rows[0],{ title:coalesceTitle(r.rows[0]), author:displayAuthor(r.rows[0]) }),'template') });
+    ok(res,{ template:await sfAssetAttachOneV003(pool,'template',addImageUrls(Object.assign({},r.rows[0],{ title:coalesceTitle(r.rows[0]), author:displayAuthor(r.rows[0]) }),'template')) });
   }catch(e){ fail(res,400,'template favorite failed',{ detail:String(e.message||e) }); }
 });
 
@@ -1208,7 +1323,7 @@ router.post('/api/gm/smartfit/template/move', async (req,res)=>{
     for(const t of templates.rows){ if(!(await isOwnerOrAdmin(client, member, t.creator_member_id))) throw new Error('permission denied'); }
     const r=await client.query('UPDATE gm_smartfit_template SET space_id=$1, updated_at=CURRENT_TIMESTAMP WHERE template_id = ANY($2::bigint[]) RETURNING *',[spaceId,ids]);
     await client.query('COMMIT');
-    ok(res,{ items:r.rows.map(x=>addImageUrls(Object.assign({},x,{ title:coalesceTitle(x), author:displayAuthor(x) }),'template')), count:r.rowCount, space_id:spaceId });
+    ok(res,{ items:await sfAssetAttachV003(pool,'template',r.rows.map(x=>addImageUrls(Object.assign({},x,{ title:coalesceTitle(x), author:displayAuthor(x) }),'template'))), count:r.rowCount, space_id:spaceId });
   }catch(e){ try{await client.query('ROLLBACK');}catch(_){} fail(res,400,'template move failed',{ detail:String(e.message||e) }); }
   finally{ client.release(); }
 });
