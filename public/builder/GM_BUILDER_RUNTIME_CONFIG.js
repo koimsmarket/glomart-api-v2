@@ -205,6 +205,33 @@ async function pcProductRequest(action,password,body,run,status,area='product-tr
   }
 }
 
+async function translatePcProductWithRetry(phrases,lang,run,status){
+  let delay=5000;
+  while(!run.stopping){
+    try{
+      return await productPcTranslation.translate(phrases,lang);
+    }catch(error){
+      const http=error.status;
+      if(http!==429&&!(http>=500&&http<=599)&&
+         !['TypeError','AbortError','TimeoutError'].includes(error.cause?.name))throw error;
+      if(run.stopping)return null;
+      const wait=http===429?60000:delay;
+      delay=Math.min(delay*2,60000);
+      status.textContent=error.message+` · ${wait/1000}초 후 자동 재시도 · 저장 ${run.saved}건`;
+      await new Promise(resolve=>{
+        const timer=setTimeout(finish,wait);
+        function finish(){
+          clearTimeout(timer);
+          run.cancelRetryWait=null;
+          resolve();
+        }
+        run.cancelRetryWait=finish;
+      });
+    }
+  }
+  return null;
+}
+
 async function translatePcProductBatch(batch,password,run,status){
   for(const lang of batch.languages){
     if(run.stopping)break;
@@ -217,7 +244,8 @@ async function translatePcProductBatch(batch,password,run,status){
       status.textContent=`PC 번역 중 · ${batch.priority||1}순위 · ${run.batches+1}번째 묶음 · ${productFillLangNames[lang]||lang} · 저장 ${run.saved}건`;
       let texts;
       try{
-        texts=await productPcTranslation.translate(phrases,lang);
+        texts=await translatePcProductWithRetry(phrases,lang,run,status);
+        if(!texts)break;
       }catch(error){
         if(error.status!==400)throw error;
         if(phrases.length===1){
@@ -254,6 +282,7 @@ async function requestProductFillManual(action){
   if(action==='stop'){
     if(pcProductRun){
       pcProductRun.stopping=true;
+      pcProductRun.cancelRetryWait?.();
       stop.disabled=true;
       message.textContent='현재 요청과 저장을 마친 뒤 중지합니다.';
     }
