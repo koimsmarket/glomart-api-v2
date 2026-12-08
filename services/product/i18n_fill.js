@@ -12,6 +12,8 @@ const URL_LIMIT = 12000;
 const SEARCH_BUDGET_MS = 2500;
 const LOCK = [190873625, 8147];
 const COOLDOWN = KEY + '_cooldown';
+const PROGRESS = KEY + '_progress';
+const countCache = new WeakMap();
 const SOURCES = [
   { type: 'PRODUCT', table: 'gm_product', code: 'product_id', text: 'product_name', translation: 'gm_product_translation', key: 'product_id', join: 's.product_id', active: '' },
   { type: 'OPTION', table: 'gm_product_option', code: 'pi_ii_vi', text: 'option_display_name', translation: 'gm_option_translation', key: 'pi_vi', join: "s.product_id||'_'||s.vendor_item_id", active: "AND COALESCE(s.active_yn,'Y')='Y' AND s.vendor_item_id <> ''" }
@@ -161,43 +163,69 @@ const skipCodes = new Set([
   'PID_VID_NOT_PROVABLE', 'PID_VID_COLLISION', 'OPTION_NO_HANGUL'
 ]);
 
+async function recordProgress(db, activity, saved) {
+  try {
+    await db.query(`INSERT INTO gm_runtime_config AS c
+      (config_key,config_value,value_type,category,mode,enabled,description,updated_at)
+      VALUES ($1,($2::jsonb || jsonb_build_object('completed',$3::bigint))::text,
+        'JSON','TRANSLATION','FIXED',FALSE,'Product translation fill progress',clock_timestamp())
+      ON CONFLICT(config_key) DO UPDATE SET config_value=(
+        $2::jsonb || jsonb_build_object('completed',
+          COALESCE((c.config_value::jsonb->>'completed')::bigint,0)+$3::bigint)
+      )::text, updated_at=clock_timestamp()`, [PROGRESS, JSON.stringify(activity), saved]);
+  } catch (error) {
+    console.warn('[GM_PRODUCT_TRANSLATION_PROGRESS]', error.code || error.name);
+  }
+}
+
 async function fill(db, candidates, lang, deadline, nightly = false) {
   // Reuse the locked connection for the existing upload transaction.
   const scopedPool = { connect: async () => ({ query: db.query.bind(db), release() {} }) };
   let changed = 0;
   const pending = batches(candidates.filter(item => origin(item.source_text) !== lang), lang);
-  while (pending.length) {
-    const phrases = pending.shift();
-    const remaining = Math.min(deadline - Date.now(), nightly ? nightRemaining() : Infinity);
-    if (remaining < 250 || (nightly && !isNight())) break;
-    let output;
-    try {
-      output = await translate(phrases, lang, Math.min(nightly ? 8000 : 2000, remaining - 100));
-    } catch (error) {
-      if (error.status !== 400 || phrases.length < 2) throw error;
-      const half = Math.ceil(phrases.length / 2);
-      pending.unshift(phrases.slice(0, half), phrases.slice(half));
-      continue;
-    }
-    for (const [index, phrase] of phrases.entries()) {
-      const translated = output[index];
-      if (!translated || translated.length > 10000 || translated === phrase.text) continue;
-      for (const item of phrase.items) {
-        if (Date.now() >= deadline || (nightly && !isNight())) return changed;
-        try {
-          const result = await save(scopedPool, {
-            ...item,
-            known_mask: 0,
-            translations: [{ lang, text: translated, source: 'ON', engine: 'G' }]
-          }, { onlyMissing: true });
-          changed += result.changed;
-        } catch (error) {
-          if (!skipCodes.has(error.code)) throw error;
+  if (!pending.length || deadline - Date.now() < 350) return 0;
+  const activity = { lang, trigger: nightly ? 'NIGHT' : 'REALTIME' };
+  await recordProgress(db, { ...activity, state: 'RUNNING' }, 0);
+  let errorCode = null;
+  try {
+    while (pending.length) {
+      const phrases = pending.shift();
+      const remaining = Math.min(deadline - Date.now(), nightly ? nightRemaining() : Infinity);
+      if (remaining < 250 || (nightly && !isNight())) break;
+      let output;
+      try {
+        output = await translate(phrases, lang, Math.min(nightly ? 8000 : 2000, remaining - 100));
+      } catch (error) {
+        if (error.status !== 400 || phrases.length < 2) throw error;
+        const half = Math.ceil(phrases.length / 2);
+        pending.unshift(phrases.slice(0, half), phrases.slice(half));
+        continue;
+      }
+      for (const [index, phrase] of phrases.entries()) {
+        const translated = output[index];
+        if (!translated || translated.length > 10000 || translated === phrase.text) continue;
+        for (const item of phrase.items) {
+          if (Date.now() >= deadline || (nightly && !isNight())) return changed;
+          try {
+            const result = await save(scopedPool, {
+              ...item,
+              known_mask: 0,
+              translations: [{ lang, text: translated, source: 'ON', engine: 'G' }]
+            }, { onlyMissing: true });
+            changed += result.changed;
+          } catch (error) {
+            if (!skipCodes.has(error.code)) throw error;
+          }
         }
       }
     }
+    return changed;
+  } catch (error) {
+    errorCode = error.status ? 'HTTP_' + error.status : error.code || error.name;
+    throw error;
+  } finally {
+    await recordProgress(db, { ...activity, state: errorCode ? 'ERROR' : 'WAITING', error: errorCode, saved: changed }, changed);
   }
-  return changed;
 }
 
 function searchCandidates(items) {
@@ -258,26 +286,103 @@ async function attachSearch(pool, rows, items, langInput) {
   }
 }
 
+function normalizedName(source) {
+  return `btrim(regexp_replace(s.${source.text}, '[[:space:]]+', ' ', 'g'))`;
+}
+
+function missingName(source, lang) {
+  const original = 'p.original';
+  const originSql = source.type === 'OPTION'
+    ? `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' END`
+    : `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' WHEN ${original} ~ '^[ -~]+$' THEN 'en' END`;
+  return `char_length(${original}) BETWEEN 1 AND 4000 AND (${originSql}) <> ${lang.value}
+    AND (NULLIF(btrim(t."${lang.column}"),'') IS NULL
+      OR CASE (${originSql}) WHEN 'ko' THEN t.ko ELSE t.en END IS DISTINCT FROM ${original}
+      OR (t.translation_status='U' AND t.translation_source->>('__original_'||${lang.value}) IS DISTINCT FROM ${original}))`;
+}
+
 async function scan(db, source, lang, cursor) {
-  const normalized = `btrim(regexp_replace(s.${source.text}, '[[:space:]]+', ' ', 'g'))`;
-  const orig = source.type === 'OPTION'
-    ? `CASE WHEN original ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' END`
-    : `CASE WHEN original ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' WHEN original ~ '^[ -~]+$' THEN 'en' END`;
   const result = await db.query(`WITH page AS MATERIALIZED (
-    SELECT s.mall_code,s.${source.code} AS code,${normalized} AS original,${source.join} AS translation_code
+    SELECT s.mall_code,s.${source.code} AS code,${normalizedName(source)} AS original,${source.join} AS translation_code
     FROM public.${source.table} s
     WHERE s.mall_code=$1 AND s.${source.code}>$2 ${source.active}
     ORDER BY s.${source.code} LIMIT 256
   )
   SELECT p.mall_code,p.code,p.original AS source_text,
-    CASE WHEN char_length(p.original) BETWEEN 1 AND 4000 AND ( ${orig} ) <> $3
-      AND (NULLIF(btrim(t."${lang}"),'') IS NULL
-        OR CASE ( ${orig} ) WHEN 'ko' THEN t.ko ELSE t.en END IS DISTINCT FROM p.original
-        OR (t.translation_status='U' AND t.translation_source->>('__original_'||$3) IS DISTINCT FROM p.original))
-    THEN TRUE ELSE FALSE END AS missing
+    (${missingName(source, { column: lang, value: '$3' })}) AS missing
   FROM page p LEFT JOIN public.${source.translation} t ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
   ORDER BY p.code`, [cursor.mall, cursor.code, lang]);
   return result.rows;
+}
+
+async function countMissing(pool, cache) {
+  let db;
+  try {
+    db = await pool.connect();
+    await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await db.query("SET LOCAL statement_timeout = '8s'");
+    const countedAt = new Date().toISOString();
+    const counts = [];
+    for (const source of SOURCES) {
+      const columns = TARGETS.map((lang, i) => `COUNT(*) FILTER (WHERE
+        ${missingName(source, { column: lang, value: '$' + (i + 1) })}) AS "${lang}"`);
+      const result = await db.query(`SELECT ${columns.join(', ')}
+        FROM public.${source.table} s
+        CROSS JOIN LATERAL (SELECT ${normalizedName(source)} AS original) p
+        LEFT JOIN public.${source.translation} t ON t.mall_code=s.mall_code AND t.${source.key}=${source.join}
+        WHERE s.mall_code IN ('CPKR','ALKR') ${source.active}`, TARGETS);
+      counts.push(result.rows[0]);
+    }
+    await db.query('COMMIT');
+    cache.rows = TARGETS.map(lang => ({ lang, products: Number(counts[0][lang]), options: Number(counts[1][lang]) }));
+    cache.countedAt = countedAt;
+    cache.failed = false;
+  } catch (error) {
+    if (db) {
+      try { await db.query('ROLLBACK'); } catch (_) {}
+    }
+    cache.failed = true;
+    console.warn('[GM_PRODUCT_TRANSLATION_COUNTS]', error.code || error.name);
+  } finally {
+    if (db) db.release();
+    cache.pending = false;
+  }
+}
+
+async function status(pool) {
+  const result = await pool.query(
+    'SELECT config_key,config_value,updated_at,enabled FROM gm_runtime_config WHERE config_key=ANY($1::text[])',
+    [[KEY, COOLDOWN, PROGRESS]]
+  );
+  const rows = new Map(result.rows.map(row => [row.config_key, row]));
+  const setting = rows.get(KEY);
+  const mode = setting?.enabled && validMode(setting.config_value) ? setting.config_value : 'OFF';
+  const activity = rows.get(PROGRESS);
+  const progress = activity ? JSON.parse(activity.config_value) : {};
+  const cooldown = rows.get(COOLDOWN)?.updated_at || null;
+  const now = Date.now();
+  let state = 'WAITING';
+  if (mode === 'OFF') state = 'OFF';
+  else if (mode === 'NIGHT' && !isNight(now)) state = 'OUTSIDE_WINDOW';
+  else if (cooldown && new Date(cooldown).getTime() > now) state = 'COOLDOWN';
+  else if (progress.state === 'RUNNING' && now - new Date(activity.updated_at).getTime() < 30000) state = 'RUNNING';
+  else if (progress.state === 'ERROR') state = 'ERROR';
+
+  let cache = countCache.get(pool);
+  if (!cache) {
+    cache = { attempted: 0, pending: false, failed: false, rows: null };
+    countCache.set(pool, cache);
+  }
+  if (!cache.pending && now - cache.attempted >= 300000) {
+    cache.attempted = now;
+    cache.pending = true;
+    void countMissing(pool, cache);
+  }
+  return {
+    mode, state, progress, activityAt: activity?.updated_at || null, cooldown,
+    counts: cache.rows, countedAt: cache.countedAt || null,
+    counting: cache.pending, countFailed: cache.failed
+  };
 }
 
 function start(pool) {
@@ -313,4 +418,4 @@ function start(pool) {
   timer.unref();
 }
 
-module.exports = { KEY, COOLDOWN, validMode, attachSearch, start, batches, isNight, parseTags };
+module.exports = { KEY, COOLDOWN, PROGRESS, status, validMode, attachSearch, start, batches, isNight, parseTags };

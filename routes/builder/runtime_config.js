@@ -82,8 +82,17 @@ router.get('/api/gm/config',async(req,res)=>{
 });
 router.get('/api/gm/builder/config',async(req,res)=>{
   const db=dbFrom(req);
-  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE config_key<>$1 ORDER BY category,config_key`,[productFill.COOLDOWN]);ok(res,{items:r.rows});}
+  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE NOT (config_key=ANY($1::text[])) ORDER BY category,config_key`,[[productFill.COOLDOWN,productFill.PROGRESS]]);ok(res,{items:r.rows});}
   catch(e){fail(res,500,'builder config read failed',{detail:String(e&&e.message||e)});}
+});
+router.get('/api/gm/builder/config/product-translation-fill/status',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  try{
+    ok(res,await productFill.status(dbFrom(req)));
+  }catch(error){
+    console.warn('[GM_PRODUCT_TRANSLATION_STATUS]',error.code||error.name);
+    fail(res,500,'product translation status unavailable');
+  }
 });
 router.post('/api/gm/builder/config',async(req,res)=>{
   const db=dbFrom(req),b=req.body||{};
@@ -97,7 +106,7 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(!KEY_RE.test(key))return fail(res,400,'invalid config_key');
   if(!TYPES.has(type))return fail(res,400,'invalid value_type');
   if(!MODE_RE.test(mode))return fail(res,400,'invalid mode');
-  if(key===productFill.COOLDOWN)return fail(res,400,'internal translation cooldown');
+  if([productFill.COOLDOWN,productFill.PROGRESS].includes(key))return fail(res,400,'internal translation status');
   if(key===productFill.KEY){
     if(type!=='STRING'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!productFill.validMode(value))return fail(res,400,'invalid product translation fill mode');
   }

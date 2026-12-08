@@ -32,6 +32,68 @@ async function loadRuntimeConfig(){
     tb.innerHTML=items.filter(x=>!['translation_engine_policy','product_translation_fill'].includes(x.config_key)).map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
   }catch(e){tb.innerHTML=`<tr><td colspan="8">설정 조회 실패: ${cfgEsc(e&&e.message||e)}</td></tr>`;}
 }
+const productFillLangNames={
+  uz:'우즈베크어',ne:'네팔어',km:'캄보디아어',mn:'몽골어',
+  my:'미얀마어',kk:'카자흐어',si:'싱할라어',lo:'라오어'
+};
+const productFillStates={
+  OFF:'자동 채우기 꺼짐',OUTSIDE_WINDOW:'심야 시간 대기 · 한국시간 00:00~06:00',
+  COOLDOWN:'Google 요청 일시 대기',RUNNING:'번역 중',ERROR:'최근 번역 요청 실패',
+  WAITING:'번역 대상 대기'
+};
+let productFillStatusLoading=false;
+function productFillTime(value){
+  return new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'});
+}
+async function loadProductFillProgress(){
+  const card=document.getElementById('runtimeConfigCard');
+  const activity=document.getElementById('gmProductFillActivity');
+  if(!card||!activity||!card.getClientRects().length||document.hidden||productFillStatusLoading)return;
+  productFillStatusLoading=true;
+  try{
+    const response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/status`,{cache:'no-store'});
+    const data=await response.json();
+    if(!response.ok||!data.ok)throw Error('STATUS_UNAVAILABLE');
+    const progress=data.progress||{};
+    const lang=productFillLangNames[progress.lang]||'—';
+    const count=value=>Number(value||0).toLocaleString('ko-KR');
+    const run=progress.trigger==='NIGHT'?'심야':'실시간';
+    const current=data.state==='RUNNING'?(' · 현재 언어 '+lang+' · '+run):'';
+    activity.textContent=(productFillStates[data.state]||'상태 확인 중')+current+
+      ' · 누적 저장 완료 '+count(progress.completed)+'건';
+    const last=document.getElementById('gmProductFillLast');
+    if(data.state==='COOLDOWN'){
+      last.textContent='대기 종료 · '+productFillTime(data.cooldown)+(progress.error?' · '+progress.error:'');
+    }else if(data.state!=='RUNNING'&&data.activityAt){
+      last.textContent='최근 기록 · '+lang+' · '+run+' · '+count(progress.saved)+'건 저장 · '+
+        productFillTime(data.activityAt)+(progress.error?' · '+progress.error:'');
+    }else{
+      last.textContent='';
+    }
+    const countsStatus=document.getElementById('gmProductFillCountsStatus');
+    countsStatus.textContent=data.countedAt?'잔량 집계 시각(KST) · '+productFillTime(data.countedAt):'';
+    if(data.counting)countsStatus.textContent+=' · 미번역 잔량 집계 중';
+    else if(data.countFailed)countsStatus.textContent+=' · 최근 집계 실패, 다음 집계 대기';
+    const table=document.getElementById('gmProductFillCounts');
+    if(!Array.isArray(data.counts)){
+      table.innerHTML='<tr><td colspan="4">'+(data.countFailed?'집계 결과 없음':'집계 중')+'</td></tr>';
+      return;
+    }
+    const sum=data.counts.reduce((total,row)=>({
+      products:total.products+row.products,options:total.options+row.options
+    }),{products:0,options:0});
+    const rowHtml=(name,row)=>`<tr><th scope="row">${cfgEsc(name)}</th><td>${count(row.products)}</td><td>${count(row.options)}</td><td>${count(row.products+row.options)}</td></tr>`;
+    table.innerHTML=rowHtml('합계',sum)+data.counts.map(row=>rowHtml(productFillLangNames[row.lang]||row.lang,row)).join('');
+  }catch(error){
+    activity.textContent='진행 상태 조회 실패';
+  }finally{
+    productFillStatusLoading=false;
+  }
+}
+window.addEventListener('DOMContentLoaded',()=>{
+  loadProductFillProgress();
+  setInterval(loadProductFillProgress,5000);
+});
 async function saveProductTranslationFill(){
   const mode=document.getElementById('gmProductTranslationFill');
   const button=document.getElementById('gmProductTranslationFillSave');
@@ -53,6 +115,7 @@ async function saveProductTranslationFill(){
     const result=await response.json();
     if(!response.ok||!result.ok)throw Error(result.error||`HTTP ${response.status}`);
     status.textContent='저장 완료';
+    void loadProductFillProgress();
   }catch(error){
     status.textContent='저장 실패 · '+error.message;
   }finally{
