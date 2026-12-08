@@ -82,7 +82,7 @@ router.get('/api/gm/config',async(req,res)=>{
 });
 router.get('/api/gm/builder/config',async(req,res)=>{
   const db=dbFrom(req);
-  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE NOT (config_key=ANY($1::text[])) ORDER BY category,config_key`,[[productFill.COOLDOWN,productFill.PROGRESS]]);ok(res,{items:r.rows});}
+  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE NOT (config_key=ANY($1::text[])) ORDER BY category,config_key`,[[productFill.COOLDOWN,productFill.PROGRESS,productFill.MANUAL]]);ok(res,{items:r.rows});}
   catch(e){fail(res,500,'builder config read failed',{detail:String(e&&e.message||e)});}
 });
 router.get('/api/gm/builder/config/product-translation-fill/status',async(req,res)=>{
@@ -92,6 +92,23 @@ router.get('/api/gm/builder/config/product-translation-fill/status',async(req,re
   }catch(error){
     console.warn('[GM_PRODUCT_TRANSLATION_STATUS]',error.code||error.name);
     fail(res,500,'product translation status unavailable');
+  }
+});
+router.post('/api/gm/builder/config/product-translation-fill/start',async(req,res)=>{
+  try{
+    if(!await productFill.startManual(dbFrom(req)))return fail(res,409,'이미 수동 번역이 진행 중입니다.');
+    ok(res,{started:true});
+  }catch(error){
+    console.warn('[GM_PRODUCT_TRANSLATION_MANUAL_START]',error.code||error.name);
+    fail(res,500,'수동 번역을 시작하지 못했습니다.');
+  }
+});
+router.post('/api/gm/builder/config/product-translation-fill/stop',async(req,res)=>{
+  try{
+    ok(res,{stopping:await productFill.stopManual(dbFrom(req))});
+  }catch(error){
+    console.warn('[GM_PRODUCT_TRANSLATION_MANUAL_STOP]',error.code||error.name);
+    fail(res,500,'수동 번역 중지를 요청하지 못했습니다.');
   }
 });
 router.post('/api/gm/builder/config',async(req,res)=>{
@@ -106,7 +123,7 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(!KEY_RE.test(key))return fail(res,400,'invalid config_key');
   if(!TYPES.has(type))return fail(res,400,'invalid value_type');
   if(!MODE_RE.test(mode))return fail(res,400,'invalid mode');
-  if([productFill.COOLDOWN,productFill.PROGRESS].includes(key))return fail(res,400,'internal translation status');
+  if([productFill.COOLDOWN,productFill.PROGRESS,productFill.MANUAL].includes(key))return fail(res,400,'internal translation status');
   if(key===productFill.KEY){
     if(type!=='STRING'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!productFill.validMode(value))return fail(res,400,'invalid product translation fill mode');
   }

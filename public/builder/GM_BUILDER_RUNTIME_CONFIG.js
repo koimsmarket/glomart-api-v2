@@ -42,6 +42,37 @@ const productFillStates={
   WAITING:'번역 대상 대기',WAITING_SEARCH:'실시간 검색 요청 대기'
 };
 let productFillStatusLoading=false;
+let manualRequestPending=false;
+let manualTaskState=null;
+function updateManualButtons(){
+  const canStop=manualTaskState==='RUNNING';
+  const busy=canStop||manualTaskState==='STOPPING';
+  document.getElementById('gmProductFillManualStart').disabled=manualRequestPending||busy;
+  document.getElementById('gmProductFillManualStop').disabled=manualRequestPending||!canStop;
+}
+async function requestProductFillManual(action){
+  if(manualRequestPending)return;
+  const message=document.getElementById('gmProductFillManualMessage');
+  manualRequestPending=true;
+  updateManualButtons();
+  try{
+    const password=await window.GMBuilderAskAdminPassword();
+    if(!password)return;
+    const response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/${action}`,{
+      method:'POST',headers:{'x-gm-builder-admin-password':password}
+    });
+    const result=await response.json();
+    if(!response.ok||!result.ok)throw Error(result.error||`HTTP ${response.status}`);
+    manualTaskState=action==='start'?'RUNNING':result.stopping?'STOPPING':null;
+    message.textContent=action==='start'?'시작 요청 완료':result.stopping?'중지 요청 완료':'진행 중인 수동 작업 없음';
+    await loadProductFillProgress();
+  }catch(error){
+    message.textContent=error.message;
+  }finally{
+    manualRequestPending=false;
+    updateManualButtons();
+  }
+}
 function productFillTime(value){
   return new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'});
 }
@@ -57,7 +88,22 @@ async function loadProductFillProgress(){
     const progress=data.progress||{};
     const lang=productFillLangNames[progress.lang]||'—';
     const count=value=>Number(value||0).toLocaleString('ko-KR');
-    const run=progress.trigger==='NIGHT'?'심야':'실시간';
+    const run=progress.trigger==='MANUAL'?'수동':progress.trigger==='NIGHT'?'심야':'실시간';
+    const manual=data.manual||{};
+    manualTaskState=manual.state||null;
+    updateManualButtons();
+    const manualLabels={RUNNING:'수동 한 묶음 실행 중',STOPPING:'현재 요청 완료 후 중지',STOPPED:'수동 번역 중지',
+      DONE:'수동 실행 종료',FAILED:'수동 실행 실패'};
+    const manualReasons={NO_CANDIDATES:'확인 범위에 미번역 항목 없음',BUSY:'서버가 다른 번역 처리 중',
+      COOLDOWN:'Google 요청 일시 대기',DEADLINE:'수동 실행 시간 초과',WORKER_EXPIRED:'수동 작업 응답 만료'};
+    const manualDetails=manual.state==='RUNNING'&&progress.trigger==='MANUAL'&&progress.state==='RUNNING'
+      ?' · '+lang:'';
+    document.getElementById('gmProductFillManualState').textContent=manual.state
+      ?(manualLabels[manual.state]||manual.state)+manualDetails+
+        (['DONE','STOPPED','FAILED'].includes(manual.state)?' · 저장 '+count(manual.saved)+'건':'')+
+        (manual.reason?' · '+(manualReasons[manual.reason]||manual.reason):'')
+      :'';
+
     const current=data.state==='RUNNING'?(' · 현재 언어 '+lang+' · '+run):'';
     activity.textContent=(productFillStates[data.state]||'상태 확인 중')+current+
       ' · 누적 저장 완료 '+count(progress.completed)+'건';

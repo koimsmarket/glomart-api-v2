@@ -1,5 +1,6 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
 const { norm, origin } = require('./i18n_source_sync');
 const { save } = require('./i18n_upload');
 const display = require('./i18n_search_display');
@@ -13,6 +14,8 @@ const SEARCH_BUDGET_MS = 2500;
 const LOCK = [190873625, 8147];
 const COOLDOWN = KEY + '_cooldown';
 const PROGRESS = KEY + '_progress';
+const MANUAL = KEY + '_manual';
+const manualCursors = new WeakMap();
 const countCache = new WeakMap();
 const SOURCES = [
   { type: 'PRODUCT', table: 'gm_product', code: 'product_id', text: 'product_name', translation: 'gm_product_translation', key: 'product_id', join: 's.product_id', active: '' },
@@ -199,24 +202,25 @@ async function recordProgress(db, activity, saved, byType = { PRODUCT: 0, OPTION
   }
 }
 
-async function fill(db, candidates, lang, deadline, nightly = false, firstProduct = null) {
+async function fill(db, candidates, lang, deadline, nightly = false, firstProduct = null, shouldContinue = null) {
   // Reuse the locked connection for the existing upload transaction.
   const scopedPool = { connect: async () => ({ query: db.query.bind(db), release() {} }) };
   let changed = 0;
   const byType = { PRODUCT: 0, OPTION: 0 };
   const pending = batches(candidates.filter(item => origin(item.source_text) !== lang), lang);
   if (!pending.length || deadline - Date.now() < 350) return 0;
-  const activity = { lang, trigger: nightly ? 'NIGHT' : 'REALTIME', firstProduct };
+  const activity = { lang, trigger: shouldContinue ? 'MANUAL' : nightly ? 'NIGHT' : 'REALTIME', firstProduct };
   await recordProgress(db, { ...activity, state: 'RUNNING' }, 0);
   let errorCode = null;
   try {
     while (pending.length) {
+      if (shouldContinue && !await shouldContinue()) break;
       const phrases = pending.shift();
       const remaining = Math.min(deadline - Date.now(), nightly ? nightRemaining() : Infinity);
       if (remaining < 250 || (nightly && !isNight())) break;
       let output;
       try {
-        output = await translate(phrases, lang, Math.min(nightly ? 8000 : 2000, remaining - 100));
+        output = await translate(phrases, lang, Math.min(nightly || shouldContinue ? 8000 : 2000, remaining - 100));
       } catch (error) {
         if (error.status !== 400 || phrases.length < 2) throw error;
         const half = Math.ceil(phrases.length / 2);
@@ -436,7 +440,7 @@ async function estimateMissing(pool, cache, savedByTarget) {
 async function status(pool) {
   const result = await pool.query(
     'SELECT config_key,config_value,updated_at,enabled FROM gm_runtime_config WHERE config_key=ANY($1::text[])',
-    [[KEY, COOLDOWN, PROGRESS]]
+    [[KEY, COOLDOWN, PROGRESS, MANUAL]]
   );
   const rows = new Map(result.rows.map(row => [row.config_key, row]));
   const setting = rows.get(KEY);
@@ -477,7 +481,7 @@ async function status(pool) {
     };
   });
   return {
-    mode, state, progress, activityAt: activity?.updated_at || null, cooldown,
+    mode, state, progress, manual: manualStatus(rows.get(MANUAL)), activityAt: activity?.updated_at || null, cooldown,
     counts: counts || null, countedAt: cache.countedAt || null,
     counting: cache.pending, countFailed: cache.failed
   };
@@ -495,6 +499,112 @@ async function firstKoreanProduct(db, job, rows) {
     WHERE p.product_name ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]'
     ORDER BY ids.position,p.product_uid LIMIT 1`, [job.mall, ids]);
   return norm(result.rows[0]?.product_name) || null;
+}
+
+function manualStatus(row) {
+  if (!row) return null;
+  const task = JSON.parse(row.config_value);
+  if (['RUNNING', 'STOPPING'].includes(task.state) &&
+      Date.now() - new Date(row.updated_at).getTime() > 180000) {
+    return { state: 'FAILED', reason: 'WORKER_EXPIRED', saved: task.saved || 0 };
+  }
+  return { state: task.state, reason: task.reason, saved: task.saved || 0 };
+}
+
+async function stopManual(pool) {
+  const result = await pool.query(`UPDATE gm_runtime_config SET
+    config_value=(config_value::jsonb || '{"state":"STOPPING"}'::jsonb)::text
+    WHERE config_key=$1 AND config_value::jsonb->>'state'='RUNNING'
+    AND updated_at > now()-interval '3 minutes' RETURNING updated_at`, [MANUAL]);
+  return Boolean(result.rowCount);
+}
+
+async function runManual(pool, token) {
+  const deadline = Date.now() + 90000;
+  let saved = 0;
+  let state = 'DONE';
+  let reason = null;
+  async function active(db) {
+    const result = await db.query(`SELECT 1 FROM gm_runtime_config WHERE config_key=$1
+      AND config_value::jsonb->>'token'=$2 AND config_value::jsonb->>'state'='RUNNING'`, [MANUAL, token]);
+    return Boolean(result.rows.length);
+  }
+  try {
+    let entered = false;
+    const waitUntil = Date.now() + 10000;
+    while (!entered && Date.now() < waitUntil && await active(pool)) {
+      await locked(pool, async db => {
+        entered = true;
+        const languages = await englishNeeded(db) ? ['en', ...TARGETS] : TARGETS;
+        let cursor = manualCursors.get(pool) || { slot: 0, code: '', tie: '' };
+        const jobs = SOURCES.flatMap(source => ['CPKR', 'ALKR'].map(mall => ({ source, mall })));
+        for (let page = 0; page < 8 && Date.now() < deadline && await active(db); page++) {
+          const job = jobs[cursor.slot];
+          const rows = await scan(db, job.source, { ...cursor, mall: job.mall }, languages);
+          const last = rows[rows.length - 1];
+          const next = last
+            ? { slot: cursor.slot, code: last.code, tie: last.tie }
+            : { slot: (cursor.slot + 1) % jobs.length, code: '', tie: '' };
+          if (rows.some(row => languages.some(lang => row[lang] && row.source_text))) {
+            const first = await firstKoreanProduct(db, job, rows);
+            for (const lang of languages) {
+              if (!await active(db)) break;
+              if (Date.now() >= deadline) {
+                state = 'FAILED';
+                reason = 'DEADLINE';
+                return;
+              }
+              const candidates = rows.filter(row => row[lang]).map(row => ({
+                type: job.source.type, mall_code: row.mall_code, code: row.code, source_text: row.source_text
+              }));
+              saved += await fill(db, candidates, lang, Math.min(deadline, Date.now() + 10000),
+                false, first, () => active(db));
+            }
+            if (await active(db)) manualCursors.set(pool, next);
+            return;
+          }
+          cursor = next;
+          manualCursors.set(pool, cursor);
+        }
+        reason = 'NO_CANDIDATES';
+      });
+      if (!entered) {
+        const cooldown = await pool.query('SELECT 1 FROM gm_runtime_config WHERE config_key=$1 AND updated_at>now()', [COOLDOWN]);
+        if (cooldown.rows.length) { reason = 'COOLDOWN'; break; }
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }
+    if (!entered) {
+      state = 'FAILED';
+      reason ||= 'BUSY';
+    }
+  } catch (error) {
+    state = 'FAILED';
+    reason = error.status ? 'HTTP_' + error.status : error.code || error.name;
+    console.warn('[GM_PRODUCT_TRANSLATION_MANUAL]', reason);
+  } finally {
+    await pool.query(`UPDATE gm_runtime_config SET
+      config_value=(config_value::jsonb || jsonb_build_object(
+        'state',CASE WHEN config_value::jsonb->>'state'='STOPPING' THEN 'STOPPED' ELSE $3::text END,
+        'reason',CASE WHEN config_value::jsonb->>'state'='STOPPING' THEN NULL ELSE $4::text END,
+        'saved',$5::bigint))::text, updated_at=clock_timestamp()
+      WHERE config_key=$1 AND config_value::jsonb->>'token'=$2`, [MANUAL, token, state, reason, saved]);
+  }
+}
+
+async function startManual(pool) {
+  const token = randomUUID();
+  const task = JSON.stringify({ token, state: 'RUNNING', saved: 0 });
+  const result = await pool.query(`INSERT INTO gm_runtime_config AS c
+    (config_key,config_value,value_type,category,mode,enabled,description,updated_at)
+    VALUES ($1,$2,'JSON','TRANSLATION','FIXED',FALSE,'Manual product translation',clock_timestamp())
+    ON CONFLICT(config_key) DO UPDATE SET config_value=EXCLUDED.config_value,updated_at=EXCLUDED.updated_at
+    WHERE c.config_value::jsonb->>'state' NOT IN ('RUNNING','STOPPING')
+       OR c.updated_at <= now()-interval '3 minutes'
+    RETURNING updated_at`, [MANUAL, task]);
+  if (!result.rowCount) return false;
+  void runManual(pool, token).catch(error => console.warn('[GM_PRODUCT_TRANSLATION_MANUAL]', error.code || error.name));
+  return true;
 }
 
 function start(pool) {
@@ -564,4 +674,4 @@ function start(pool) {
   timer.unref();
 }
 
-module.exports = { KEY, COOLDOWN, PROGRESS, status, validMode, attachSearch, start, batches, isNight, parseTags, coarseCount, remainingEstimate, englishNeeded };
+module.exports = { KEY, COOLDOWN, PROGRESS, MANUAL, status, startManual, stopManual, validMode, attachSearch, start, batches, isNight, parseTags, coarseCount, remainingEstimate, englishNeeded };
