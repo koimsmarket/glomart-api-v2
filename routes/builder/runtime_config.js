@@ -119,6 +119,20 @@ router.post('/api/gm/builder/config/product-translation-fill/pc-save',async(req,
     fail(res,500,'PC 번역 저장 실패');
   }
 });
+for(const [action,method] of [['next','nextPc'],['save','savePc']]){
+  router.post('/api/gm/builder/config/smartfit-translation/pc-'+action,async(req,res)=>{
+    try{
+      const result=await require('../../services/smartfit/pc_translation')[method](dbFrom(req),req.body);
+      if(result.invalid)return fail(res,400,'INVALID_SMARTFIT_TRANSLATION');
+      ok(res,result);
+    }catch(error){
+      console.warn('[GM_SMARTFIT_PC_TRANSLATION]',action,error.code||error.name);
+      fail(res,500,error.code==='42P01'||error.code==='42703'
+        ?'SmartFit 151 번역 테이블 적용 상태를 확인하세요.'
+        :'SmartFit 번역 '+(action==='next'?'조회':'저장')+' 실패');
+    }
+  });
+}
 router.post('/api/gm/builder/config',async(req,res)=>{
   const db=dbFrom(req),b=req.body||{};
   const key=String(b.config_key||'').trim();

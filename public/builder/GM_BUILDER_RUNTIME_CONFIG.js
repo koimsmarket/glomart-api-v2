@@ -164,9 +164,9 @@ function parseProductTags(data, count) {
   return {batches:productBatches,translate};
 })();
 
-async function pcProductRequest(action,password,body,run,status){
+async function pcProductRequest(action,password,body,run,status,area='product-translation-fill'){
   const stage=action==='next'?'서버 번역 대상 조회':'서버 번역 결과 저장';
-  const url=`${API}/api/gm/builder/config/product-translation-fill/pc-${action}`;
+  const url=`${API}/api/gm/builder/config/${area}/pc-${action}`;
   for(let attempt=0;attempt<3;attempt++){
     let failure;
     let response;
@@ -285,7 +285,9 @@ async function runPcProductGroup(priority){
   const first=document.getElementById('gmProductFillFirstProduct');
   const startButtons=[
     document.getElementById('gmProductFillManualStart'),
-    document.getElementById('gmProductFillSecondaryStart')
+    document.getElementById('gmProductFillSecondaryStart'),
+    document.getElementById('gmSmartFitPcSpace'),
+    document.getElementById('gmSmartFitPcTemplate')
   ];
   const stop=document.getElementById('gmProductFillManualStop');
   const group=pcProductGroupNames[priority];
@@ -332,6 +334,152 @@ async function runPcProductGroup(priority){
     startButtons.forEach(button=>button.disabled=false);
     stop.disabled=true;
     void loadProductFillProgress();
+  }
+}
+
+const smartFitPcCursorKeys={space:'gm.smartfit.pc.space',template:'gm.smartfit.pc.template'};
+
+function readSmartFitPcCursor(kind){
+  try{
+    const value=sessionStorage.getItem(smartFitPcCursorKeys[kind]);
+    return /^[1-9]\d{0,18}$/.test(value||'')?value:'0';
+  }catch(_){return '0';}
+}
+function saveSmartFitPcCursor(kind,after){
+  try{
+    if(after)sessionStorage.setItem(smartFitPcCursorKeys[kind],after);
+    else sessionStorage.removeItem(smartFitPcCursorKeys[kind]);
+  }catch(_){}
+}
+
+async function translateSmartFitPcText(source,target,text,run){
+  const alias=lang=>({zh:'zh-CN',tw:'zh-TW'})[lang]||lang;
+  const prefix='https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl='+
+    encodeURIComponent(alias(source))+'&tl='+encodeURIComponent(alias(target))+'&q=';
+  const stage='Google 번역 · '+(productFillLangNames[target]||target);
+  const chunks=[];
+  let chunk='',length=prefix.length;
+  for(const char of text){
+    const size=encodeURIComponent(char).length;
+    if(length+size>12000){
+      // Prefer a word or line boundary while allowing long unbroken text.
+      const boundary=Math.max(chunk.lastIndexOf(' '),chunk.lastIndexOf('\n'));
+      const end=boundary>=chunk.length*0.7?boundary+1:chunk.length;
+      chunks.push(chunk.slice(0,end));
+      chunk=chunk.slice(end);
+      length=prefix.length+encodeURIComponent(chunk).length;
+    }
+    chunk+=char;
+    length+=size;
+  }
+  if(chunk)chunks.push(chunk);
+  const translated=[];
+  for(const part of chunks){
+    if(run.stopping)return '';
+    if(!part.trim()){
+      translated.push(part);
+      continue;
+    }
+    let response,data;
+    try{
+      response=await fetch(prefix+encodeURIComponent(part),{
+        method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
+      });
+      if(!response.ok)throw Error(stage+' · HTTP '+response.status);
+      data=await response.json();
+    }catch(error){
+      if(['TypeError','AbortError','TimeoutError'].includes(error.name))throw pcProductFetchError(error,stage);
+      if(error.name==='SyntaxError')throw Error(stage+' · 번역 응답 형식 오류',{cause:error});
+      throw error;
+    }
+    const value=Array.isArray(data?.[0])?data[0].map(entry=>entry?.[0]||'').join('').trim():'';
+    if(!value)return '';
+    translated.push((part.match(/^\s*/)?.[0]||'')+value+(part.match(/\s*$/)?.[0]||''));
+  }
+  return translated.join('');
+}
+
+async function requestSmartFitPcTranslation(kind){
+  const status=document.getElementById('gmSmartFitPcStatus');
+  if(kind==='stop'){
+    if(pcProductRun?.smartFit){
+      pcProductRun.stopping=true;
+      document.getElementById('gmSmartFitPcStop').disabled=true;
+      status.textContent='현재 요청을 마친 뒤 중지합니다.';
+    }
+    return;
+  }
+  if(pcProductRun||!Object.hasOwn(smartFitPcCursorKeys,kind))return;
+  try{
+    if(navigator.locks?.request){
+      await navigator.locks.request(pcProductRunLock,{ifAvailable:true},lock=>{
+        if(!lock){status.textContent='다른 빌더 탭에서 번역 작업 중입니다.';return;}
+        return runSmartFitPcTranslation(kind,status);
+      });
+    }else{
+      await runSmartFitPcTranslation(kind,status);
+    }
+  }catch(error){
+    status.textContent='PC 번역 시작 실패 · '+error.message;
+  }
+}
+
+async function runSmartFitPcTranslation(kind,status){
+  if(pcProductRun)return;
+  const run={smartFit:true,stopping:false,saved:0,skipped:0};
+  pcProductRun=run;
+  const starts=['gmSmartFitPcSpace','gmSmartFitPcTemplate','gmProductFillManualStart','gmProductFillSecondaryStart']
+    .map(id=>document.getElementById(id));
+  const stop=document.getElementById('gmSmartFitPcStop');
+  const label=kind==='space'?'공간':'템플릿';
+  const area='smartfit-translation';
+  starts.forEach(button=>button.disabled=true);
+  try{
+    const password=await window.GMBuilderAskAdminPassword();
+    if(!password)return;
+    stop.disabled=false;
+    let after=readSmartFitPcCursor(kind);
+    while(!run.stopping){
+      status.textContent=`${label} 미번역 조회 중 · 저장 ${run.saved}건`;
+      const page=await pcProductRequest('next',password,{kind,after},run,status,area);
+      for(const item of page.items){
+        if(run.stopping)break;
+        const languages=new Set(Object.values(item.fields).flatMap(field=>field.missing));
+        for(const lang of languages){
+          if(run.stopping)break;
+          status.textContent=`${label} · ${item.title} · ${productFillLangNames[lang]||lang} · 저장 ${run.saved}건`;
+          const fields={};
+          for(const [name,field] of Object.entries(item.fields)){
+            if(run.stopping)break;
+            if(!field.missing.includes(lang))continue;
+            if(field.text.length>4000){run.skipped++;continue;}
+            const text=await translateSmartFitPcText(item.sourceLang,lang,field.text,run);
+            if(text.trim()&&text.trim()!==field.text.trim())fields[name]={source:field.text,text};
+            else if(!run.stopping)run.skipped++;
+          }
+          if(Object.keys(fields).length){
+            const result=await pcProductRequest('save',password,{
+              kind,id:item.id,sourceLang:item.sourceLang,lang,fields
+            },run,status,area);
+            run.saved+=Number(result.saved||0);
+            run.skipped+=Number(result.skipped||0);
+          }
+        }
+        if(!run.stopping)saveSmartFitPcCursor(kind,item.id);
+      }
+      if(run.stopping)break;
+      if(page.done){saveSmartFitPcCursor(kind,null);break;}
+      if(page.after===after)throw Error('SmartFit 번역 조회 위치가 진행되지 않았습니다.');
+      after=page.after;
+      saveSmartFitPcCursor(kind,after);
+    }
+    status.textContent=`${label} ${run.stopping?'번역 중지':'순회 완료'} · 저장 ${run.saved}건 · 미저장 ${run.skipped}건`;
+  }catch(error){
+    status.textContent=`${label} 번역 중단 · 저장 ${run.saved}건 · ${error.message}`;
+  }finally{
+    pcProductRun=null;
+    stop.disabled=true;
+    starts.forEach(button=>button.disabled=false);
   }
 }
 
