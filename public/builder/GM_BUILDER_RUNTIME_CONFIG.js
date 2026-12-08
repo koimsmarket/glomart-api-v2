@@ -28,7 +28,30 @@ const productFillLangNames={
 };
 let productFillStatusLoading=false;
 let pcProductRun=null;
-let pcProductCursor=null;
+const pcProductCursorKey='gm.product-translation.cursor.v1';
+function readPcProductCursor(){
+  try{
+    const value=JSON.parse(sessionStorage.getItem(pcProductCursorKey));
+    return value&&Number.isInteger(value.slot)&&value.slot>=0&&value.slot<4&&
+      typeof value.code==='string'&&typeof value.tie==='string'?value:null;
+  }catch(_){return null;}
+}
+let pcProductCursor=readPcProductCursor();
+function checkpointPcProductCursor(cursor){
+  pcProductCursor=cursor;
+  try{
+    if(cursor)sessionStorage.setItem(pcProductCursorKey,JSON.stringify(cursor));
+    else sessionStorage.removeItem(pcProductCursorKey);
+  }catch(_){}
+}
+
+function pcProductFetchError(error,stage){
+  const detail=error.name==='TimeoutError'||error.name==='AbortError'
+    ?'응답 시간 초과'
+    :navigator.onLine===false?'PC 네트워크 연결 끊김':'브라우저가 응답을 받지 못했습니다';
+  const failure=Error(stage+' · '+detail,{cause:error});
+  return failure;
+}
 
 const productPcTranslation=(()=>{
   const LIMIT=4000,URL_LIMIT=12000;
@@ -112,27 +135,71 @@ function parseProductTags(data, count) {
 
 
   async function translate(phrases,lang){
-    const response=await fetch(googleUrl(tagText(phrases),lang),{
-      method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
-    });
+    let response;
+    const stage='Google 번역 · '+(productFillLangNames[lang]||lang);
+    try{
+      response=await fetch(googleUrl(tagText(phrases),lang),{
+        method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
+      });
+    }catch(error){
+      throw pcProductFetchError(error,stage);
+    }
     if(!response.ok){
-      const error=Error('Google HTTP '+response.status);
+      const error=Error(stage+' · HTTP '+response.status);
       error.status=response.status;
       throw error;
     }
-    return parseProductTags(await response.json(),phrases.length);
+    try{
+      return parseProductTags(await response.json(),phrases.length);
+    }catch(error){
+      if(error.name==='TypeError'||error.name==='AbortError'||error.name==='TimeoutError'){
+        throw pcProductFetchError(error,stage);
+      }
+      throw Error(stage+' · 번역 응답 형식 오류',{cause:error});
+    }
   }
   return {batches:productBatches,translate};
 })();
 
-async function pcProductRequest(action,password,body){
-  const response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/pc-${action}`,{
-    method:'POST',headers:{'x-gm-builder-admin-password':password,'Content-Type':'application/json'},
-    body:JSON.stringify(body),signal:AbortSignal.timeout(45000)
-  });
-  const result=await response.json();
-  if(!response.ok||!result.ok)throw Error(result.error||`HTTP ${response.status}`);
-  return result;
+async function pcProductRequest(action,password,body,run,status){
+  const stage=action==='next'?'서버 번역 대상 조회':'서버 번역 결과 저장';
+  const url=`${API}/api/gm/builder/config/product-translation-fill/pc-${action}`;
+  for(let attempt=0;attempt<3;attempt++){
+    let failure;
+    let response;
+    try{
+      response=await fetch(url,{
+        method:'POST',headers:{'x-gm-builder-admin-password':password,'Content-Type':'application/json'},
+        body:JSON.stringify(body),signal:AbortSignal.timeout(45000)
+      });
+    }catch(error){
+      failure=pcProductFetchError(error,stage);
+    }
+    if(response){
+      if([502,503,504].includes(response.status)){
+        failure=Error(stage+' · HTTP '+response.status);
+      }else{
+        let result;
+        try{
+          result=await response.json();
+        }catch(error){
+          if(error.name==='TypeError'||error.name==='AbortError'||error.name==='TimeoutError'){
+            failure=pcProductFetchError(error,stage);
+          }else{
+            throw Error(stage+' · 서버 응답 형식 오류 (HTTP '+response.status+')',{cause:error});
+          }
+        }
+        if(!failure){
+          if(!response.ok||!result?.ok)throw Error(stage+' · HTTP '+response.status+(result?.error?' · '+result.error:''));
+          return result;
+        }
+      }
+    }
+    if(attempt===2||run.stopping)throw failure;
+    status.textContent=stage+` · 통신 재시도 ${attempt+1}/2 · 저장 ${run.saved}건`;
+    await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
+    if(run.stopping)throw failure;
+  }
 }
 
 async function translatePcProductBatch(batch,password,run,status){
@@ -169,7 +236,7 @@ async function translatePcProductBatch(batch,password,run,status){
         }));
       });
       if(items.length){
-        const result=await pcProductRequest('save',password,{lang,items,firstProduct:batch.firstProduct});
+        const result=await pcProductRequest('save',password,{lang,items,firstProduct:batch.firstProduct},run,status);
         run.saved+=Number(result.saved||0);
         run.skipped+=Number(result.skipped||0);
       }
@@ -202,13 +269,13 @@ async function requestProductFillManual(action){
     stop.disabled=false;
     while(!run.stopping){
       status.textContent=`다음 미번역 대상 조회 중 · ${run.batches}묶음 처리 · 저장 ${run.saved}건`;
-      const batch=await pcProductRequest('next',password,{cursor:pcProductCursor});
+      const batch=await pcProductRequest('next',password,{cursor:pcProductCursor},run,status);
       if(run.stopping)break;
       if(typeof batch.done!=='boolean'||!Array.isArray(batch.items)||(!batch.done&&!batch.cursor)){
         throw Error('전체 번역용 서버 응답을 확인할 수 없습니다.');
       }
       if(batch.done){
-        pcProductCursor=null;
+        checkpointPcProductCursor(null);
         break;
       }
       if(batch.items.length){
@@ -217,14 +284,14 @@ async function requestProductFillManual(action){
         if(run.stopping)break;
         run.batches++;
       }
-      pcProductCursor=batch.cursor;
+      checkpointPcProductCursor(batch.cursor);
     }
     const summary=` · ${run.batches}묶음 처리 · 저장 ${run.saved}건`+
       (run.unconfirmed?` · 번역 미확인 ${run.unconfirmed}건`:'')+
       (run.skipped?` · 저장 제외 ${run.skipped}건`:'');
     status.textContent=(run.stopping?'PC 번역 중지':'PC 전체 순회 완료')+summary;
   }catch(error){
-    status.textContent='PC 번역 중단 · 저장 '+run.saved+'건 · '+error.message;
+    status.textContent=(run.stopping?'PC 번역 중지':'PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
   }finally{
     pcProductRun=null;
     message.textContent='';
