@@ -94,21 +94,29 @@ router.get('/api/gm/builder/config/product-translation-fill/status',async(req,re
     fail(res,500,'product translation status unavailable');
   }
 });
-router.post('/api/gm/builder/config/product-translation-fill/start',async(req,res)=>{
+for(const action of ['start','stop']){
+  router.post('/api/gm/builder/config/product-translation-fill/'+action,(_req,res)=>{
+    fail(res,410,'PC_TRANSLATION_REQUIRED');
+  });
+}
+router.post('/api/gm/builder/config/product-translation-fill/pc-next',async(req,res)=>{
   try{
-    if(!await productFill.startManual(dbFrom(req)))return fail(res,409,'이미 수동 번역이 진행 중입니다.');
-    ok(res,{started:true});
+    const result=await productFill.nextPc(dbFrom(req),req.body?.cursor);
+    if(result.invalid)return fail(res,400,'INVALID_PC_CURSOR');
+    ok(res,result);
   }catch(error){
-    console.warn('[GM_PRODUCT_TRANSLATION_MANUAL_START]',error.code||error.name);
-    fail(res,500,'수동 번역을 시작하지 못했습니다.');
+    console.warn('[GM_PRODUCT_TRANSLATION_PC_NEXT]',error.code||error.name);
+    fail(res,500,'PC 번역 대상 조회 실패');
   }
 });
-router.post('/api/gm/builder/config/product-translation-fill/stop',async(req,res)=>{
+router.post('/api/gm/builder/config/product-translation-fill/pc-save',async(req,res)=>{
   try{
-    ok(res,{stopping:await productFill.stopManual(dbFrom(req))});
+    const result=await productFill.savePc(dbFrom(req),req.body);
+    if(result.invalid)return fail(res,400,'INVALID_PC_TRANSLATION');
+    ok(res,result);
   }catch(error){
-    console.warn('[GM_PRODUCT_TRANSLATION_MANUAL_STOP]',error.code||error.name);
-    fail(res,500,'수동 번역 중지를 요청하지 못했습니다.');
+    console.warn('[GM_PRODUCT_TRANSLATION_PC_SAVE]',error.code||error.name);
+    fail(res,500,'PC 번역 저장 실패');
   }
 });
 router.post('/api/gm/builder/config',async(req,res)=>{
@@ -124,9 +132,7 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(!TYPES.has(type))return fail(res,400,'invalid value_type');
   if(!MODE_RE.test(mode))return fail(res,400,'invalid mode');
   if([productFill.COOLDOWN,productFill.PROGRESS,productFill.MANUAL].includes(key))return fail(res,400,'internal translation status');
-  if(key===productFill.KEY){
-    if(type!=='STRING'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!productFill.validMode(value))return fail(res,400,'invalid product translation fill mode');
-  }
+  if(key===productFill.KEY)return fail(res,410,'PC_TRANSLATION_REQUIRED');
   if(key==='translation_engine_policy'){
     let p;try{p=JSON.parse(value);}catch(_e){return fail(res,400,'invalid translation engine policy JSON');}
     if(type!=='JSON'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!p||typeof p.google!=='boolean'||typeof p.android!=='boolean'||!['off','m2m100','small100'].includes(p.model))return fail(res,400,'invalid translation engine policy');

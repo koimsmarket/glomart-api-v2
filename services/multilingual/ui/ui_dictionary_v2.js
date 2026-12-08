@@ -5,23 +5,9 @@
 // -> accumulate source/use counters -> fill missing 24 translations. Never auto-remove.
 
 const LANGS=['kr','en','zh','vi','ja','tw','th','uz','ne','km','id','tl','mn','my','kk','si','ru','bn','ur','lo','hi','tr','fa','es','fr'];
-const TARGET={tw:'zh-TW'};
 const FOREIGN=LANGS.filter(x=>x!=='kr');
 const MAX_SOURCE_LOCATORS=120;
-const TRANSLATING=new Map();
-const TRANSLATE_QUEUE=[];
-const QUEUED=new Set();
-let TRANSLATE_ACTIVE=0;
-const TRANSLATE_CONCURRENCY=2;
-const IDLE_WAITERS=[];
-function whenIdle(){
- if(!TRANSLATE_ACTIVE&&!TRANSLATE_QUEUE.length)return Promise.resolve();
- return new Promise(resolve=>IDLE_WAITERS.push(resolve));
-}
-function notifyIdle(){
- if(TRANSLATE_ACTIVE||TRANSLATE_QUEUE.length)return;
- while(IDLE_WAITERS.length)IDLE_WAITERS.shift()();
-}
+function whenIdle(){return Promise.resolve();}
 
 function s(v){return String(v==null?'':v).replace(/\s+/g,' ').trim();}
 function hasKo(v){return /[가-힣]/.test(String(v||''));}
@@ -216,114 +202,14 @@ function mergeSourceMap(current,row,increment){
   return map;
 }
 
-function protect(text){
-  const tokens=[];
-  const safe=String(text||'').replace(/(%[dsm]|https?:\/\/[^\s)\]}>,”"']+|\{\$[^}]+\}|<\/?[A-Za-z][^>]*>)/g,m=>{const k='ZZGMKEEP'+tokens.length+'ZZ';tokens.push(m);return k;});
-  return {safe,restore(out){let x=String(out==null?'':out);for(let i=0;i<tokens.length;i++)x=x.replace(new RegExp('ZZGMKEEP\\s*'+i+'ZZ','g'),tokens[i]);return x;}};
+function upstreamStatus(){
+  return {state:'PC_TRANSLATION_REQUIRED',last_http:null,last_error:'',last_lang:'',last_at:null,
+    blocked_until:null,rate_limited:false,success:0,failed:0};
 }
-// V031: serialize upstream calls and expose non-sensitive response diagnostics.
-// The public GTX endpoint may reject usage; do not report its rejection as success.
-let upstreamTail=Promise.resolve();
-let upstreamNextAt=0;
-let upstreamBlockedUntil=0;
-const upstreamState={state:'IDLE',last_http:null,last_error:'',last_lang:'',last_at:null,blocked_until:null,success:0,failed:0};
-const RATE_COOLDOWN_MS=5*60*1000;
-function upstreamStatus(){return {...upstreamState,blocked_until:upstreamBlockedUntil?new Date(upstreamBlockedUntil).toISOString():null,rate_limited:Date.now()<upstreamBlockedUntil};}
-function upstreamRateLimited(){return Date.now()<upstreamBlockedUntil;}
-function upstreamError(e){return String(e&&e.message||e||'UNKNOWN').slice(0,180);}
-function upstreamStep(fn){
- const next=upstreamTail.catch(()=>{}).then(async()=>{
-  if(upstreamRateLimited())throw Error('translate_rate_limit_cooldown');
-  const wait=Math.max(0,upstreamNextAt-Date.now());if(wait)await new Promise(resolve=>setTimeout(resolve,wait));
-  upstreamNextAt=Date.now()+350;
-  return fn();
- });
- upstreamTail=next.catch(()=>{});return next;
-}
-async function translateOne(text,lang){
-  return upstreamStep(async()=>{
-    const p=protect(text),target=TARGET[lang]||lang;
-    const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),12000);
-    upstreamState.last_lang=lang;upstreamState.last_at=new Date().toISOString();
-    try{
-      const url='https://translate.googleapis.com/translate_a/single?client=gtx&sl=ko&tl='+encodeURIComponent(target)+'&dt=t&q='+encodeURIComponent(p.safe);
-      const r=await fetch(url,{headers:{accept:'application/json'},signal:ctrl.signal});
-      upstreamState.last_http=r.status;
-      if(!r.ok){
-        if(r.status===429||r.status===403){
-          const ra=Number(r.headers.get('retry-after'));
-          upstreamBlockedUntil=Date.now()+(Number.isFinite(ra)&&ra>0?Math.min(ra*1000,3600000):RATE_COOLDOWN_MS);
-          upstreamState.state='RATE_LIMITED';
-          console.warn('[GM_UI_TRANSLATE_UPSTREAM_LIMIT]',JSON.stringify({lang,http:r.status,blocked_until:new Date(upstreamBlockedUntil).toISOString()}));
-        }
-        throw new Error('translate_http_'+r.status);
-      }
-      const ct=String(r.headers.get('content-type')||'');
-      if(ct&&!/json|javascript|text\/plain/i.test(ct))throw Error('translate_unexpected_content_type');
-      const j=await r.json();if(!j||!Array.isArray(j[0]))throw Error('translate_invalid_json_shape');
-      let out='';for(const z of j[0])if(z&&z[0])out+=z[0];
-      out=s(p.restore(out));if(!out)throw Error('translate_empty_result');
-      const srcSlots=(String(text).match(/%[dsm]/g)||[]).join('|');
-      const outSlots=(String(out).match(/%[dsm]/g)||[]).join('|');
-      if(srcSlots!==outSlots)throw new Error('slot_mismatch_'+lang+'_'+srcSlots+'_'+outSlots);
-      upstreamState.success++;upstreamState.last_error='';upstreamState.state='OK';return out;
-    }catch(e){
-      const reason=e&&e.name==='AbortError'?'translate_timeout':upstreamError(e);
-      upstreamState.failed++;upstreamState.last_error=reason;
-      if(!upstreamRateLimited())upstreamState.state='ERROR';
-      console.warn('[GM_UI_TRANSLATE_UPSTREAM_FAIL]',JSON.stringify({lang,http:upstreamState.last_http,error:reason,rate_limited:upstreamRateLimited()}));
-      throw Error(reason);
-    }finally{clearTimeout(timer);}
-  });
-}
-async function fillTranslations(db,gmCode){
-  // V036: server must never invoke the unofficial Google translate endpoint.
-  return {ok:false,error:'CLIENT_TRANSLATION_REQUIRED',missing:FOREIGN};
-  gmCode=s(gmCode).toUpperCase();if(!gmCode)return {ok:false};
-  const q=await db.query(`SELECT * FROM gm_ui_dictionary WHERE gm_code=$1`,[gmCode]);
-  const row=q.rows[0];if(!row)return {ok:false,reason:'NOT_FOUND'};
-  const kr=s(row.kr);if(!kr)return {ok:false,reason:'EMPTY_KR'};
-  const need=FOREIGN.filter(l=>!s(row[l]));
-  if(!need.length){await db.query(`UPDATE gm_ui_dictionary SET translation_status='READY' WHERE gm_code=$1`,[gmCode]);return {ok:true,ready:true,translated:0};}
-  await db.query(`UPDATE gm_ui_dictionary SET translation_status='TRANSLATING' WHERE gm_code=$1`,[gmCode]);
-  const done={};let failed=[];
-  for(const l of need){
-    if(upstreamRateLimited()){failed.push({lang:l,error:'translate_rate_limit_cooldown'});break;}
-    try{const v=await translateOne(kr,l);if(v)done[l]=v;}
-    catch(e){failed.push({lang:l,error:upstreamError(e)});if(upstreamRateLimited())break;}
-  }
-  const keys=Object.keys(done);
-  if(keys.length){
-    const sets=[],vals=[gmCode];keys.forEach((l,i)=>{sets.push(`${l}=$${i+2}`);vals.push(done[l]);});
-    sets.push(`updated_at=now()`);
-    await db.query(`UPDATE gm_ui_dictionary SET ${sets.join(',')} WHERE gm_code=$1`,vals);
-  }
-  const check=(await db.query(`SELECT ${FOREIGN.join(',')} FROM gm_ui_dictionary WHERE gm_code=$1`,[gmCode])).rows[0]||{};
-  const missing=FOREIGN.filter(l=>!s(check[l]));
-  await db.query(`UPDATE gm_ui_dictionary SET translation_status=$2 WHERE gm_code=$1`,[gmCode,missing.length?'PARTIAL':'READY']);
-  if(keys.length){try{require('./ui_dictionary_auto_publish').queue(db);}catch(e){console.warn('[GM_UI_PACK_QUEUE_ERROR]',String(e&&e.message||e));}}
-  const saved=keys.filter(l=>s(check[l])===s(done[l]));
-  if(saved.length!==keys.length)console.error('[GM_UI_TRANSLATE_DB_VERIFY_FAIL]',JSON.stringify({gmCode,attempted:keys.length,saved:saved.length}));
-  if(saved.length)console.log('[GM_UI_TRANSLATE_DB_SAVED]',JSON.stringify({gmCode,saved:saved.length,remaining:missing.length}));
-  return {ok:true,translated:saved.length,missing,failed,rateLimited:upstreamRateLimited(),upstream:upstreamStatus()};
-}
-function pumpTranslationQueue(){
-  while(TRANSLATE_ACTIVE<TRANSLATE_CONCURRENCY && TRANSLATE_QUEUE.length){
-    const job=TRANSLATE_QUEUE.shift(),code=job.code,db=job.db;
-    QUEUED.delete(code);TRANSLATE_ACTIVE++;
-    const p=Promise.resolve().then(()=>fillTranslations(db,code)).catch(e=>{try{console.warn('[GM_UI_DICTIONARY_V2_TRANSLATE_FAIL]',code,String(e&&e.message||e));}catch(_e){}}).finally(()=>{TRANSLATING.delete(code);TRANSLATE_ACTIVE--;pumpTranslationQueue();notifyIdle();});
-    TRANSLATING.set(code,p);
-  }
-}
-function queueTranslations(db,codes){
-  // V036: no implicit server-origin Google translation requests.
-  return;
-  for(const raw of codes||[]){
-    const code=s(raw).toUpperCase();if(!code||TRANSLATING.has(code)||QUEUED.has(code))continue;
-    QUEUED.add(code);TRANSLATE_QUEUE.push({db,code});
-  }
-  pumpTranslationQueue();
-}
+function upstreamRateLimited(){return false;}
+async function fillTranslations(){return {ok:false,error:'CLIENT_TRANSLATION_REQUIRED',missing:FOREIGN};}
+function queueTranslations(){}
+
 async function nextCode(client){
   await client.query(`SELECT pg_advisory_xact_lock(hashtext('gm_ui_dictionary_code')::bigint)`);
   const r=await client.query(`SELECT COALESCE(MAX(NULLIF(regexp_replace(gm_code,'\\D','','g'),'')::bigint),0)+1 AS n FROM gm_ui_dictionary WHERE gm_code ~ '^GM_[0-9]+$'`);
@@ -393,5 +279,5 @@ async function retryPending(db,limit=20){
   }return out;
 }
 
-function isIdle(){return TRANSLATE_ACTIVE===0&&TRANSLATE_QUEUE.length===0;}
+function isIdle(){return true;}
 module.exports={LANGS,FOREIGN,normalizeTemplate,dynamicNonUiReason,observe,captureMany,queueTranslations,fillTranslations,retryPending,sourceKey,whenIdle,isIdle,upstreamStatus,upstreamRateLimited};

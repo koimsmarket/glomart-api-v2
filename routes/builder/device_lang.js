@@ -102,20 +102,8 @@ router.get('/api/gm/builder/country-stat',async(req,res)=>{
   }catch(e){fail(res,500,'country stat list failed',{detail:String(e&&e.message||e)});}
 });
 
-router.post('/api/gm/builder/device-lang/:lang/generate',async(req,res)=>{
-  const db=dbFrom(req),lang=normLang(req.params.lang);
-  if(!lang||BUILTIN.has(lang))return fail(res,400,'extension language only');
-  try{
-    const lock=await db.query(`UPDATE gm_device_language SET status='GENERATING',updated_at=now() WHERE lang_code=$1 AND status IN ('NEW','FAILED','GENERATED') RETURNING lang_code`,[lang]);
-    if(!lock.rows.length)return fail(res,409,'language is not ready for generation');
-    try{
-      const result=await generator.generate(db,lang);
-      ok(res,{lang_code:lang,status:'GENERATED',result});
-    }catch(e){
-      await db.query(`UPDATE gm_device_language SET status='FAILED',updated_at=now() WHERE lang_code=$1`,[lang]).catch(()=>{});
-      fail(res,500,'generation failed',{detail:String(e&&e.message||e)});
-    }
-  }catch(e){fail(res,500,'generation start failed',{detail:String(e&&e.message||e)});}
+router.post('/api/gm/builder/device-lang/:lang/generate',(_req,res)=>{
+  fail(res,410,'PC_TRANSLATION_REQUIRED');
 });
 
 router.get('/api/gm/builder/device-lang/:lang/export',async(req,res)=>{
