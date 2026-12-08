@@ -1,12 +1,14 @@
 'use strict';
 
-const { norm, origin } = require('./i18n_source_sync');
+const { LANGS, norm, origin } = require('./i18n_source_sync');
 const { save } = require('./i18n_upload');
 const display = require('./i18n_search_display');
 
 const KEY = 'product_translation_fill';
 const MODES = ['AUTO', 'REALTIME', 'NIGHT', 'OFF'];
 const TARGETS = ['uz', 'ne', 'km', 'mn', 'my', 'kk', 'si', 'lo'];
+const PRIMARY_TARGETS = ['en', ...TARGETS];
+const SECONDARY_TARGETS = LANGS.filter(lang => lang !== 'ko' && !PRIMARY_TARGETS.includes(lang));
 const COOLDOWN = KEY + '_cooldown';
 const PROGRESS = KEY + '_progress';
 const MANUAL = KEY + '_manual';
@@ -18,19 +20,6 @@ const SOURCES = [
 
 function validMode(mode) {
   return MODES.includes(mode);
-}
-
-async function englishNeeded(db) {
-  const result = await db.query(
-    'SELECT config_value FROM gm_runtime_config WHERE config_key=$1 AND enabled=TRUE',
-    ['translation_engine_policy']
-  );
-  try {
-    const policy = JSON.parse(result.rows[0]?.config_value || '{}');
-    return ['hi', 'ur', 'ne'].some(lang => policy.indic_languages?.[lang] === 'indictrans2');
-  } catch (_) {
-    return false;
-  }
 }
 
 const skipCodes = new Set([
@@ -240,35 +229,43 @@ async function firstKoreanProduct(db, job, rows) {
 const jobs = SOURCES.flatMap(source => ['CPKR','ALKR'].map(mall => ({ source, mall })));
 
 async function nextPc(pool, input) {
+  const priority = input?.priority ?? 1;
   const slot = input?.slot ?? 0;
   const code = input?.code ?? '';
   const tie = input?.tie ?? '';
-  if (!Number.isInteger(slot) || slot < 0 || slot >= jobs.length ||
+  if (![1,2].includes(priority) || !Number.isInteger(slot) || slot < 0 || slot >= jobs.length ||
       typeof code !== 'string' || code.length > 255 || typeof tie !== 'string' || tie.length > 255) {
     return { invalid: true };
   }
-  const languages = await englishNeeded(pool) ? ['en', ...TARGETS] : TARGETS;
-  let cursor = { slot, code, tie };
-  for (let page = 0; page < 8 && cursor.slot < jobs.length; page++) {
-    const job = jobs[cursor.slot];
-    const rows = await scan(pool, job.source, { ...cursor, mall: job.mall }, languages);
+  const languages = priority === 1 ? PRIMARY_TARGETS : SECONDARY_TARGETS;
+  let cursor = { priority, slot, code, tie };
+  for (let page = 0; page < 8 && cursor; page++) {
+    const current = cursor;
+    const job = jobs[current.slot];
+    const rows = await scan(pool, job.source, { ...current, mall: job.mall }, languages);
     const last = rows[rows.length - 1];
-    cursor = last ? { slot: cursor.slot, code: last.code, tie: last.tie } :
-      { slot: cursor.slot + 1, code: '', tie: '' };
+    if (last) {
+      cursor = { ...current, code: last.code, tie: last.tie };
+    } else if (current.slot + 1 < jobs.length) {
+      cursor = { priority: current.priority, slot: current.slot + 1, code: '', tie: '' };
+    } else {
+      cursor = null;
+    }
     const items = rows.filter(row => row.source_text && languages.some(lang => row[lang])).map(row => ({
       type: job.source.type, mall_code: row.mall_code, code: row.code, source_text: row.source_text,
       missing: languages.filter(lang => row[lang])
     }));
     if (items.length) {
-      return { done: false, items, languages, cursor, firstProduct: await firstKoreanProduct(pool, job, rows) };
+      return { done: false, priority: current.priority, items, languages, cursor,
+        firstProduct: await firstKoreanProduct(pool, job, rows) };
     }
   }
-  return { done: cursor.slot === jobs.length, items: [], cursor: cursor.slot === jobs.length ? null : cursor };
+  return { done: cursor === null, items: [], cursor };
 }
 
 async function savePc(pool, input) {
   const { lang, items, firstProduct } = input || {};
-  if (!['en', ...TARGETS].includes(lang) || !Array.isArray(items) || !items.length || items.length > 100 ||
+  if (!LANGS.includes(lang) || lang === 'ko' || !Array.isArray(items) || !items.length || items.length > 100 ||
       items.some(item => !item || !['PRODUCT','OPTION'].includes(item.type) ||
         !['CPKR','ALKR'].includes(item.mall_code) || typeof item.code !== 'string' ||
         typeof item.source_text !== 'string' || item.source_text.length > 4000 ||

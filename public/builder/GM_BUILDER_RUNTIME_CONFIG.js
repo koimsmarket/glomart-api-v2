@@ -24,24 +24,27 @@ async function loadRuntimeConfig(){
 }
 const productFillLangNames={
   en:'영어',uz:'우즈베크어',ne:'네팔어',km:'캄보디아어',mn:'몽골어',
-  my:'미얀마어',kk:'카자흐어',si:'싱할라어',lo:'라오어'
+  my:'미얀마어',kk:'카자흐어',si:'싱할라어',lo:'라오어',zh:'중국어 간체',tw:'중국어 번체',
+  vi:'베트남어',ja:'일본어',th:'태국어',id:'인도네시아어',tl:'타갈로그어',ru:'러시아어',
+  bn:'벵골어',ur:'우르두어',hi:'힌디어',tr:'튀르키예어',fa:'페르시아어',es:'스페인어',fr:'프랑스어'
 };
 let productFillStatusLoading=false;
 let pcProductRun=null;
-const pcProductCursorKey='gm.product-translation.cursor.v1';
-function readPcProductCursor(){
+const pcProductRunLock='gm.product-translation.run';
+const pcProductGroupNames={1:'영어 + 8개 언어',2:'나머지 언어'};
+function pcProductCursorKey(priority){return 'gm.product-translation.cursor.v2.'+priority;}
+function readPcProductCursor(priority){
   try{
-    const value=JSON.parse(sessionStorage.getItem(pcProductCursorKey));
-    return value&&Number.isInteger(value.slot)&&value.slot>=0&&value.slot<4&&
-      typeof value.code==='string'&&typeof value.tie==='string'?value:null;
-  }catch(_){return null;}
+    const value=JSON.parse(sessionStorage.getItem(pcProductCursorKey(priority)));
+    if(value&&value.priority===priority&&Number.isInteger(value.slot)&&value.slot>=0&&value.slot<4&&
+      typeof value.code==='string'&&typeof value.tie==='string')return value;
+  }catch(_){}
+  return {priority,slot:0,code:'',tie:''};
 }
-let pcProductCursor=readPcProductCursor();
-function checkpointPcProductCursor(cursor){
-  pcProductCursor=cursor;
+function checkpointPcProductCursor(priority,cursor){
   try{
-    if(cursor)sessionStorage.setItem(pcProductCursorKey,JSON.stringify(cursor));
-    else sessionStorage.removeItem(pcProductCursorKey);
+    if(cursor)sessionStorage.setItem(pcProductCursorKey(priority),JSON.stringify(cursor));
+    else sessionStorage.removeItem(pcProductCursorKey(priority));
   }catch(_){}
 }
 
@@ -64,7 +67,7 @@ const tagText = phrases => phrases.map((phrase, i) => `[${1001 + i}] ${phrase.te
 
 function googleUrl(text, lang) {
   return 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' +
-    encodeURIComponent(lang) + '&dt=t&q=' + encodeURIComponent(text);
+    encodeURIComponent(({zh:'zh-CN',tw:'zh-TW'})[lang]||lang) + '&dt=t&q=' + encodeURIComponent(text);
 }
 
 function productBatches(candidates, lang) {
@@ -211,7 +214,7 @@ async function translatePcProductBatch(batch,password,run,status){
       count+phrases.reduce((size,phrase)=>size+phrase.items.length,0),0);
     while(pending.length&&!run.stopping){
       const phrases=pending.shift();
-      status.textContent=`PC 번역 중 · ${run.batches+1}번째 묶음 · ${productFillLangNames[lang]||lang} · 저장 ${run.saved}건`;
+      status.textContent=`PC 번역 중 · ${batch.priority||1}순위 · ${run.batches+1}번째 묶음 · ${productFillLangNames[lang]||lang} · 저장 ${run.saved}건`;
       let texts;
       try{
         texts=await productPcTranslation.translate(phrases,lang);
@@ -247,8 +250,6 @@ async function translatePcProductBatch(batch,password,run,status){
 async function requestProductFillManual(action){
   const message=document.getElementById('gmProductFillManualMessage');
   const status=document.getElementById('gmProductFillManualState');
-  const first=document.getElementById('gmProductFillFirstProduct');
-  const start=document.getElementById('gmProductFillManualStart');
   const stop=document.getElementById('gmProductFillManualStop');
   if(action==='stop'){
     if(pcProductRun){
@@ -258,24 +259,56 @@ async function requestProductFillManual(action){
     }
     return;
   }
+  if(pcProductRun||![1,2].includes(action))return;
+  const locks=navigator.locks;
+  if(locks?.request){
+    try{
+      await locks.request(pcProductRunLock,{ifAvailable:true},lock=>{
+        if(!lock){
+          status.textContent='다른 빌더 탭에서 상품 번역 중입니다.';
+          return;
+        }
+        return runPcProductGroup(action);
+      });
+    }catch(error){
+      status.textContent='PC 번역 시작 실패 · '+error.message;
+    }
+    return;
+  }
+  await runPcProductGroup(action);
+}
+
+async function runPcProductGroup(priority){
   if(pcProductRun)return;
+  const message=document.getElementById('gmProductFillManualMessage');
+  const status=document.getElementById('gmProductFillManualState');
+  const first=document.getElementById('gmProductFillFirstProduct');
+  const startButtons=[
+    document.getElementById('gmProductFillManualStart'),
+    document.getElementById('gmProductFillSecondaryStart')
+  ];
+  const stop=document.getElementById('gmProductFillManualStop');
+  const group=pcProductGroupNames[priority];
+  let cursor=readPcProductCursor(priority);
   const run={stopping:false,saved:0,skipped:0,unconfirmed:0,batches:0};
   pcProductRun=run;
-  start.disabled=true;
+  startButtons.forEach(button=>button.disabled=true);
   message.textContent='';
   try{
     const password=await window.GMBuilderAskAdminPassword();
     if(!password)return;
     stop.disabled=false;
     while(!run.stopping){
-      status.textContent=`다음 미번역 대상 조회 중 · ${run.batches}묶음 처리 · 저장 ${run.saved}건`;
-      const batch=await pcProductRequest('next',password,{cursor:pcProductCursor},run,status);
+      status.textContent=`${group} · 다음 묶음 조회 중 · ${run.batches}묶음 처리 · 저장 ${run.saved}건`;
+      const batch=await pcProductRequest('next',password,{cursor},run,status);
       if(run.stopping)break;
-      if(typeof batch.done!=='boolean'||!Array.isArray(batch.items)||(!batch.done&&!batch.cursor)){
-        throw Error('전체 번역용 서버 응답을 확인할 수 없습니다.');
+      if(typeof batch.done!=='boolean'||!Array.isArray(batch.items)||
+          (!batch.done&&batch.cursor?.priority!==priority)||
+          (batch.items.length&&batch.priority!==priority)){
+        throw Error('선택한 언어 그룹의 서버 응답을 확인할 수 없습니다.');
       }
       if(batch.done){
-        checkpointPcProductCursor(null);
+        checkpointPcProductCursor(priority,null);
         break;
       }
       if(batch.items.length){
@@ -284,18 +317,19 @@ async function requestProductFillManual(action){
         if(run.stopping)break;
         run.batches++;
       }
-      checkpointPcProductCursor(batch.cursor);
+      cursor=batch.cursor;
+      checkpointPcProductCursor(priority,cursor);
     }
     const summary=` · ${run.batches}묶음 처리 · 저장 ${run.saved}건`+
       (run.unconfirmed?` · 번역 미확인 ${run.unconfirmed}건`:'')+
       (run.skipped?` · 저장 제외 ${run.skipped}건`:'');
-    status.textContent=(run.stopping?'PC 번역 중지':'PC 전체 순회 완료')+summary;
+    status.textContent=group+(run.stopping?' · PC 번역 중지':' · 전체 순회 완료')+summary;
   }catch(error){
-    status.textContent=(run.stopping?'PC 번역 중지':'PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
+    status.textContent=group+(run.stopping?' · PC 번역 중지':' · PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
   }finally{
     pcProductRun=null;
     message.textContent='';
-    start.disabled=false;
+    startButtons.forEach(button=>button.disabled=false);
     stop.disabled=true;
     void loadProductFillProgress();
   }
@@ -325,7 +359,7 @@ async function loadProductFillProgress(){
     const countsStatus=document.getElementById('gmProductFillCountsStatus');
     const rows=data.counts;
     countsStatus.textContent=data.counting?'잔량 구간 확인 중':data.countFailed?'잔량 추정 불가':
-      '표본 기준 추정치 · 저장 완료 1,000건마다 차감'+
+      '1순위 8개 언어 표본 기준 추정치 · 저장 완료 1,000건마다 차감'+
       (data.countedAt?' · 기준 '+productFillTime(data.countedAt)+' (KST)':'');
     const table=document.getElementById('gmProductFillCounts');
     if(!Array.isArray(rows)){
