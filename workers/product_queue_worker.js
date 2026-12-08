@@ -101,19 +101,32 @@ async function fetchQueueRows(pool, limit){
   }
 }
 
-async function markDone(pool, row, result){
-  const clearPayload = result.saved > 0 && !result.errors?.length &&
+function removeCompletedQueueRow(pool, row){
+  return pool.query(
+    "DELETE FROM gm_product_upsert_queue WHERE queue_id=$1 AND status='processing'",
+    [row.queue_id]
+  );
+}
+
+function canRemoveCompletedQueueRow(result){
+  return result.saved > 0 && !result.errors?.length &&
     result.audit?.option_balance_ok !== false && !result.translation_failed;
+}
+
+async function markDone(pool, row, result){
+  if(canRemoveCompletedQueueRow(result)){
+    await removeCompletedQueueRow(pool, row);
+    return;
+  }
   await pool.query(`
     UPDATE gm_product_upsert_queue
     SET status=CASE WHEN COALESCE(($2::jsonb->>'translation_failed')::int,0)>0
         THEN 'translation_pending' ELSE 'done' END,
         processed_at=CASE WHEN COALESCE(($2::jsonb->>'translation_failed')::int,0)>0
           THEN NULL ELSE now() END,
-        locked_at=NULL,error_message=NULL, result_json=$2::jsonb,
-        items_json=CASE WHEN $3 THEN '[]'::jsonb ELSE items_json END
+        locked_at=NULL,error_message=NULL, result_json=$2::jsonb
     WHERE queue_id=$1
-  `, [row.queue_id, JSON.stringify(result), clearPayload]);
+  `, [row.queue_id, JSON.stringify(result || {})]);
 }
 
 async function markFailed(pool, row, err, maxRetry){
@@ -222,14 +235,17 @@ async function retryBundleTranslations(pool,row,maxRetry){
   result.translation_pending=retried.pending;
   const retryCount=Number(row.retry_count||0)+1;
   const status=retried.failed===0?'done':retryCount>=maxRetry?'failed':'translation_pending';
+  if(status==='done' && canRemoveCompletedQueueRow(result)){
+    await removeCompletedQueueRow(pool, row);
+    console.log('[GM_QUEUE_TRANSLATION_RETRY]',{queue_id:row.queue_id,status,received:retried.received,saved:retried.saved,pending:retried.failed});
+    return;
+  }
   await pool.query(`UPDATE gm_product_upsert_queue
     SET status=$2,retry_count=$3,result_json=$4::jsonb,
         error_message=CASE WHEN $2='failed' THEN $5 ELSE NULL END,
-        locked_at=NULL,processed_at=CASE WHEN $2 IN ('done','failed') THEN now() ELSE NULL END,
-        items_json=CASE WHEN $6 THEN '[]'::jsonb ELSE items_json END
+        locked_at=NULL,processed_at=CASE WHEN $2 IN ('done','failed') THEN now() ELSE NULL END
     WHERE queue_id=$1`,[row.queue_id,status,retryCount,JSON.stringify(result),
-     'translation_upsert_incomplete: '+retried.failed,
-     status==='done' && result.saved>0 && !result.errors?.length && result.audit?.option_balance_ok!==false]);
+     'translation_upsert_incomplete: '+retried.failed]);
   console.log('[GM_QUEUE_TRANSLATION_RETRY]',{queue_id:row.queue_id,status,received:retried.received,saved:retried.saved,pending:retried.failed});
 }
 
