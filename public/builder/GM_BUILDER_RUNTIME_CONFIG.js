@@ -891,15 +891,57 @@ window.updateBuilderVersion=updateBuilderVersion;
 window.addRuntimeConfig=addRuntimeConfig;
 window.saveGpayRewardPolicy=saveGpayRewardPolicy;
 
+// GM_TRANSLATE_V068: Builder language-engine routing policy only.
+// NO server-side translation dispatcher is modified in this version.
+const GM_ENGINE_8_FIXED = Object.freeze({
+  ne:'indictrans2', km:'small100', kk:'small100', si:'small100', lo:'small100',
+  uz:'hplt', mn:'argos', my:'mytranslation300m'
+});
+function gmBuilderLangEngineRows(){
+ const names={ne:'네팔어',km:'캄보디아어',kk:'카자흐어',si:'싱할라어',lo:'라오어',uz:'우즈베크어',mn:'몽골어',my:'미얀마어'};
+ const labels={indictrans2:'IndicTrans2',small100:'SMaLL-100',hplt:'HPLT v2 / CTranslate2',argos:'Argos / CTranslate2',mytranslation300m:'MyTranslation 300M'};
+ return Object.keys(GM_ENGINE_8_FIXED).map(c=>'<div style="display:flex;gap:12px;justify-content:space-between;padding:6px 0;border-bottom:1px solid #eee"><span>'+names[c]+'</span><strong>'+labels[GM_ENGINE_8_FIXED[c]]+'</strong></div>').join('');
+}
 function paintTranslationEnginePolicy(items,tb){
  const key='translation_engine_policy';let p={google:true,android:true,model:'off'};
- try{const x=items.find(r=>r.config_key===key);if(x)p=JSON.parse(x.config_value);}catch(e){return;}
+ try{const x=items.find(r=>r.config_key===key);if(x)p=Object.assign(p,JSON.parse(x.config_value)||{});}catch(e){return;}
  let el=document.getElementById('gmTranslationPolicyPanel');if(!el){el=document.createElement('div');el.id='gmTranslationPolicyPanel';const table=tb.closest('table');const scroll=table.parentNode;scroll.parentNode.insertBefore(el,scroll);}
- el.innerHTML='<h3>Glomart / Guppy 공통 번역 엔진</h3><label>Google <select id="gmEngineGoogle"><option value="true">ON</option><option value="false">OFF</option></select></label> <label>Android <select id="gmEngineAndroid"><option value="true">ON</option><option value="false">OFF</option></select></label> <label>추가 모델 <select id="gmEngineModel"><option value="off">사용 안 함</option><option value="m2m100">M2M-100</option><option value="small100">SMaLL-100</option></select></label> <div id="gmIndicPolicyRows" style="margin:12px 0;padding:12px;border:1px solid #ddd;border-radius:8px"><strong>언어별 오프라인 모델</strong><p style="margin:6px 0">힌디어 · 우르두어 · 네팔어에만 적용합니다. 모델 파일 다운로드와 실제 번역 가능 여부는 별개입니다.</p>'+['hi','ur','ne'].map(function(c){return '<label style="display:block;margin:8px 0">'+({hi:'힌디어',ur:'우르두어',ne:'네팔어'}[c])+' <select id="gmIndicLang_'+c+'">' + (c==='ne'?'<option value="m2m100">M2M-100</option><option value="small100">SMaLL-100</option><option value="indictrans2">IndicTrans2 (실험)</option>':'<option value="apack">A-pack (기본)</option><option value="indictrans2">IndicTrans2 (실험)</option>')+'</select></label>'}).join('')+'</div> <button onclick="saveTranslationEnginePolicy(this)">저장</button> <span id="gmEnginePolicyStatus"></span><p>추가 모델은 실제 단말 실행기가 준비된 경우에만 사용합니다.</p>';
- document.getElementById('gmEngineGoogle').value=String(p.google);document.getElementById('gmEngineAndroid').value=String(p.android);document.getElementById('gmEngineModel').value=p.model;['hi','ur','ne'].forEach(function(c){document.getElementById('gmIndicLang_'+c).value=(c==='ne'?(['m2m100','small100','indictrans2'].indexOf(p.indic_languages&&p.indic_languages.ne)>=0?p.indic_languages.ne:(p.model==='small100'?'small100':'m2m100')):(p.indic_languages&&p.indic_languages[c]==='indictrans2'?'indictrans2':'apack'));});
+ // Retain the retrieved policy so saving preserves unrelated existing fields.
+ el.gmStoredEnginePolicy=p;
+ el.innerHTML='<h3>Glomart / Guppy 공통 번역 엔진</h3>'+
+  '<label>Google <select id="gmEngineGoogle"><option value="true">ON</option><option value="false">OFF</option></select></label> '+
+  '<label>Android <select id="gmEngineAndroid"><option value="true">ON</option><option value="false">OFF</option></select></label>'+
+  '<div style="margin:12px 0;padding:12px;border:1px solid #ddd;border-radius:8px">'+
+  '<strong>힌디어·우르두어 — 언어별 개별 선택</strong><p style="margin:6px 0">두 언어는 각각 A-pack 또는 IndicTrans2 중 하나를 선택합니다.</p>'+
+  ['hi','ur'].map(c=>'<label style="display:block;margin:8px 0">'+({hi:'힌디어',ur:'우르두어'}[c])+' <select id="gmIndicLang_'+c+'"><option value="apack">A-pack (기본)</option><option value="indictrans2">IndicTrans2</option></select></label>').join('')+'</div>'+
+  '<div style="margin:12px 0;padding:12px;border:1px solid #ddd;border-radius:8px"><strong>8개 언어 — 전용 엔진 고정 배정</strong>'+gmBuilderLangEngineRows()+'</div>'+
+  '<p><strong>그 외 Guppy 언어</strong>: 해당 언어 A-pack 언어팩 (기본). 실제 기기에서 지원하지 않는 언어는 자동 준비 완료로 표시하지 않습니다.</p>'+
+  '<p>기존 M2M-100 선택은 제거했습니다. 전용 엔진은 Google Play 선택 설치 + 별도 모델팩 설치가 필요할 수 있습니다.</p>'+
+  '<p style="color:#a15f08">주의: 현재는 빌더 설정값 저장 단계입니다. 우즈베크어·몽골어·미얀마어의 실제 모델 추론과 서버 실행기 연결은 아직 완료되지 않았습니다.</p>'+
+  '<button onclick="saveTranslationEnginePolicy(this)">저장</button> <span id="gmEnginePolicyStatus"></span>';
+ document.getElementById('gmEngineGoogle').value=String(p.google);
+ document.getElementById('gmEngineAndroid').value=String(p.android);
+ ['hi','ur'].forEach(c=>{const v=(p.indic_languages&&p.indic_languages[c])||(p.language_engines&&p.language_engines[c]);document.getElementById('gmIndicLang_'+c).value=(v==='indictrans2'?'indictrans2':'apack');});
 }
 async function saveTranslationEnginePolicy(btn){
- const status=document.getElementById('gmEnginePolicyStatus');const password=await window.GMBuilderAskAdminPassword();if(!password)return;btn.disabled=true;
- try{const p={google:document.getElementById('gmEngineGoogle').value==='true',android:document.getElementById('gmEngineAndroid').value==='true',model:document.getElementById('gmEngineModel').value,indic_languages:{hi:document.getElementById('gmIndicLang_hi').value,ur:document.getElementById('gmIndicLang_ur').value,ne:document.getElementById('gmIndicLang_ne').value}};
- const r=await fetch(`${API}/api/gm/builder/config`,{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify({config_key:'translation_engine_policy',config_value:JSON.stringify(p),value_type:'JSON',category:'TRANSLATION',mode:'FIXED',enabled:true,description:'Glomart/Guppy 번역 엔진 통합 설정'})});const j=await r.json();if(!r.ok||!j.ok)throw Error(j.error||`HTTP ${r.status}`);status.textContent='저장 완료 · 앱 재진입 후 확인';}catch(e){status.textContent='저장 실패: '+String(e.message||e);}finally{btn.disabled=false;}
+ const status=document.getElementById('gmEnginePolicyStatus');
+ const password=await window.GMBuilderAskAdminPassword();if(!password)return;btn.disabled=true;
+ try{
+  const panel=document.getElementById('gmTranslationPolicyPanel');
+  const old=(panel&&panel.gmStoredEnginePolicy)||{};
+  const hi=document.getElementById('gmIndicLang_hi').value;
+  const ur=document.getElementById('gmIndicLang_ur').value;
+  const p=Object.assign({},old,{
+    google:document.getElementById('gmEngineGoogle').value==='true',
+    android:document.getElementById('gmEngineAndroid').value==='true',
+    model:'off', // legacy global additional-model switch: removes M2M-100 selection
+    default_engine:'apack',
+    language_engines:Object.assign({},old.language_engines||{},GM_ENGINE_8_FIXED,{hi,ur}),
+    indic_languages:Object.assign({},old.indic_languages||{},{hi,ur,ne:'indictrans2'})
+  });
+  const r=await fetch(`${API}/api/gm/builder/config`,{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify({config_key:'translation_engine_policy',config_value:JSON.stringify(p),value_type:'JSON',category:'TRANSLATION',mode:'FIXED',enabled:true,description:'Glomart/Guppy 언어별 번역 엔진 설정'})});
+  const j=await r.json();if(!r.ok||!j.ok)throw Error(j.error||`HTTP ${r.status}`);
+  if(panel)panel.gmStoredEnginePolicy=p;
+  status.textContent='설정 저장 완료 · 실제 실행기 연결/언어팩 검증은 별도';
+ }catch(e){status.textContent='저장 실패: '+String(e.message||e);}finally{btn.disabled=false;}
 }
