@@ -241,8 +241,11 @@ async function nextPc(pool, input) {
       typeof code !== 'string' || code.length > 255 || typeof tie !== 'string' || tie.length > 255) {
     return { invalid: true };
   }
-  const languages = priority === 1 ? PRIMARY_TARGETS : SECONDARY_TARGETS;
-  let cursor = { priority, slot, code, tie };
+  const targets = priority === 1 ? PRIMARY_TARGETS : SECONDARY_TARGETS;
+  const lang = input?.lang;
+  if (lang !== undefined && !targets.includes(lang)) return { invalid: true };
+  const languages = lang === undefined ? targets : [lang];
+  let cursor = lang === undefined ? { priority, slot, code, tie } : { priority, lang, slot, code, tie };
   for (let page = 0; page < 8 && cursor; page++) {
     const current = cursor;
     const job = jobs[current.slot];
@@ -251,7 +254,7 @@ async function nextPc(pool, input) {
     if (last) {
       cursor = { ...current, code: last.code, tie: last.tie };
     } else if (current.slot + 1 < jobs.length) {
-      cursor = { priority: current.priority, slot: current.slot + 1, code: '', tie: '' };
+      cursor = { ...current, slot: current.slot + 1, code: '', tie: '' };
     } else {
       cursor = null;
     }
