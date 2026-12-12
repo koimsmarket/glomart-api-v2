@@ -55,42 +55,43 @@ function normalizedName(source) {
   return `btrim(regexp_replace(s.${source.text}, '[[:space:]]+', ' ', 'g'))`;
 }
 
-function eligibleName(source, lang) {
-  const original = 'p.original';
-  const originSql = source.type === 'OPTION'
-    ? `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' END`
-    : `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' WHEN ${original} ~ '^[ -~]+$' THEN 'en' END`;
-  return `char_length(${original}) BETWEEN 1 AND 4000 AND (${originSql}) <> ${lang.value}`;
+const FILTERS=['missing','refresh','offline'];
+
+function eligible(source,original,lang){
+  const sourceLang=origin(original);
+  return original.length>0&&original.length<=4000&&sourceLang&&sourceLang!==lang&&
+    (source.type!=='OPTION'||sourceLang==='ko');
 }
 
-function missingName(source, lang) {
-  const original = 'p.original';
-  const originSql = source.type === 'OPTION'
-    ? `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' END`
-    : `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' WHEN ${original} ~ '^[ -~]+$' THEN 'en' END`;
-  return `${eligibleName(source,lang)}
-    AND (NULLIF(btrim(t."${lang.column}"),'') IS NULL
-      OR CASE (${originSql}) WHEN 'ko' THEN t.ko ELSE t.en END IS DISTINCT FROM ${original}
-      OR (t.translation_status='U' AND t.translation_source->>('__original_'||${lang.value}) IS DISTINCT FROM ${original}))`;
+function classify(row,original,lang){
+  if(!norm(row?.[lang]))return 'missing';
+  const sourceLang=origin(original);
+  const meta=row.translation_source||{};
+  const stamp=norm(meta['__original_'+lang]);
+  if(norm(row[sourceLang])!==original||(row.source_lang&&row.source_lang!==sourceLang)||
+      (stamp?stamp!==original:row.translation_status==='U'))return 'refresh';
+  const provenance=norm(meta[lang]).toUpperCase();
+  if(provenance==='OFF'||(!provenance&&row.translation_engines?.[lang]==='A'))return 'offline';
+  return 'current';
 }
 
-async function scan(db, source, cursor, lang) {
+async function scan(db,source,cursor,lang){
   const product=source.type==='PRODUCT';
   const tie=product?'s.product_uid':'s.'+source.code;
-  const cursorFilter=product?`(s.${source.code},${tie}) > ($2,$3)`:`s.${source.code}>$2 AND $3::text=''`;
-  const order=`s.${source.code}${product?', '+tie:''}`;
-  const flags=missingName(source,{column:lang,value:'$4'});
-  const {rows}=await db.query(`
-    SELECT s.mall_code,s.${source.code} AS code,s.product_id,${tie} AS tie,p.original AS source_text
+  const where=product?`(s.${source.code},${tie}) > ($2,$3)`:`s.${source.code}>$2 AND $3::text=''`;
+  const {rows}=await db.query(`WITH page AS MATERIALIZED (
+    SELECT s.mall_code,s.${source.code} AS code,s.product_id,${tie} AS tie,
+      s.${source.text} AS source_text,${source.join} AS translation_code
     FROM public.${source.table} s
-    CROSS JOIN LATERAL (SELECT ${normalizedName(source)} AS original) p
-    LEFT JOIN LATERAL (
-      SELECT ko,en,${lang==='en'?'':'"'+lang+'",'}translation_status,translation_source
-      FROM public.${source.translation} t
-      WHERE t.mall_code=s.mall_code AND t.${source.key}=${source.join} LIMIT 1
-    ) t ON true
-    WHERE s.mall_code=$1 AND ${cursorFilter} ${source.active} AND ${flags}
-    ORDER BY ${order} LIMIT 100`,[cursor.mall,cursor.code,product?cursor.tie:'',lang]);
+    WHERE s.mall_code=$1 AND ${where} ${source.active}
+    ORDER BY s.${source.code}${product?', '+tie:''} LIMIT 100
+  )
+  SELECT p.*,t.ko,t.en,${lang==='en'?'':'t."'+lang+'",'}t.source_lang,
+    t.translation_status,t.translation_source,t.translation_engines
+  FROM page p LEFT JOIN LATERAL (
+    SELECT ko,en,${lang==='en'?'':'"'+lang+'",'}source_lang,translation_status,translation_source,translation_engines
+    FROM public.${source.translation} t WHERE t.mall_code=p.mall_code AND t.${source.key}=p.translation_code LIMIT 1
+  ) t ON true ORDER BY p.code,p.tie`,[cursor.mall,cursor.code,product?cursor.tie:'']);
   return rows;
 }
 
@@ -101,28 +102,18 @@ async function countPage(pool, source, mall, size) {
     await db.query("SET LOCAL statement_timeout = '2500ms'");
     const product = source.type === 'PRODUCT';
     const targetColumns=ESTIMATE_TARGETS.map(lang=>`"${lang}"`).join(',');
-    const columns=ESTIMATE_TARGETS.flatMap((lang,i)=>{
-      const ref={column:lang,value:'$'+(i+3)};
-      return [
-        `COUNT(*) FILTER (WHERE ${missingName(source,ref)}) AS "${lang}"`,
-        `COUNT(*) FILTER (WHERE ${eligibleName(source,ref)}) AS "total_${lang}"`
-      ];
-    });
     const {rows}=await db.query(`WITH page AS MATERIALIZED (
-      SELECT s.mall_code, ${normalizedName(source)} AS original, ${source.join} AS translation_code
-      FROM public.${source.table} s
-      WHERE s.mall_code=$1 ${source.active}
+      SELECT s.mall_code,s.${source.text} AS original,${source.join} AS translation_code
+      FROM public.${source.table} s WHERE s.mall_code=$1 ${source.active}
       ORDER BY s.${source.code}${product?',s.product_uid':''} LIMIT $2
     )
-    SELECT COUNT(*) AS scanned,${columns.join(', ')}
+    SELECT p.original,t.*
     FROM page p LEFT JOIN LATERAL (
-      SELECT ko,${targetColumns},translation_status,translation_source
-      FROM public.${source.translation} t
-      WHERE t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
-      LIMIT 1
-    ) t ON true`,[mall,size,...ESTIMATE_TARGETS]);
+      SELECT ko,${targetColumns},source_lang,translation_status,translation_source,translation_engines
+      FROM public.${source.translation} t WHERE t.mall_code=p.mall_code AND t.${source.key}=p.translation_code LIMIT 1
+    ) t ON true`,[mall,size]);
     let scale=1;
-    if(Number(rows[0].scanned)===size){
+    if(rows.length===size){
       const plan=await db.query(`EXPLAIN (FORMAT JSON) SELECT 1 FROM public.${source.table} s
         WHERE s.mall_code=$1 ${source.active}`,[mall]);
       const total=Number(plan.rows[0]?.['QUERY PLAN']?.[0]?.Plan?.['Plan Rows']);
@@ -130,7 +121,7 @@ async function countPage(pool, source, mall, size) {
       scale=Math.max(1,total/size);
     }
     await db.query('COMMIT');
-    return {counts:rows[0],scale};
+    return {rows,scale};
   }catch(error){
     try{await db.query('ROLLBACK');}catch(_){}
     throw error;
@@ -139,23 +130,31 @@ async function countPage(pool, source, mall, size) {
 
 async function estimateMissing(pool,cache){
   const counts=ESTIMATE_TARGETS.map(lang=>({lang,priority:PRIMARY_TARGETS.includes(lang)?1:2,
-    products:0,options:0,translatedProducts:0,translatedOptions:0}));
+    products:0,options:0,translatedProducts:0,translatedOptions:0,
+    refreshProducts:0,refreshOptions:0,offlineProducts:0,offlineOptions:0}));
   const coverage={products:0,options:0};
   for(const source of SOURCES){
     const product=source.type==='PRODUCT';
     const missing=product?'products':'options';
-    const translated=product?'translatedProducts':'translatedOptions';
+    const suffix=product?'Products':'Options';
     for(const mall of ['CPKR','ALKR']){
       try{
         let sample;
         try{sample=await countPage(pool,source,mall,256);}
         catch(error){if(error.code!=='57014')throw error;sample=await countPage(pool,source,mall,64);}
         coverage[missing]++;
-        for(const row of counts){
-          const absent=Number(sample.counts[row.lang]);
-          const eligible=Number(sample.counts['total_'+row.lang]);
-          row[missing]+=absent*sample.scale;
-          row[translated]+=(eligible-absent)*sample.scale;
+        for(const sampleRow of sample.rows){
+          const original=norm(sampleRow.original);
+          for(const row of counts){
+            if(!eligible(source,original,row.lang))continue;
+            const kind=classify(sampleRow,original,row.lang);
+            if(kind==='missing')row[missing]+=sample.scale;
+            else if(kind==='refresh')row['refresh'+suffix]+=sample.scale;
+            else{
+              row['translated'+suffix]+=sample.scale;
+              if(kind==='offline')row['offline'+suffix]+=sample.scale;
+            }
+          }
         }
       }catch(error){
         console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]',mall,source.type,error.code||error.name);
@@ -168,8 +167,8 @@ async function estimateMissing(pool,cache){
     const prior=new Map((cache.rows||[]).map(row=>[row.lang,row]));
     cache.rows=counts.map(row=>{
       const old=prior.get(row.lang);
-      for(const [field,related] of [['products','translatedProducts'],['options','translatedOptions']]){
-        for(const key of [field,related]){
+      for(const [field,suffix] of [['products','Products'],['options','Options']]){
+        for(const key of [field,'translated'+suffix,'refresh'+suffix,'offline'+suffix]){
           row[key]=coverage[field]===2?Math.round(row[key]):old?.[key]??null;
         }
       }
@@ -213,20 +212,6 @@ async function status(pool) {
   };
 }
 
-async function firstKoreanProduct(db, job, rows) {
-  if (job.source.type === 'PRODUCT') {
-    return rows.find(row => origin(row.source_text || '') === 'ko')?.source_text || null;
-  }
-  const ids = [...new Set(rows.map(row => row.product_id).filter(Boolean))];
-  if (!ids.length) return null;
-  const result = await db.query(`SELECT p.product_name
-    FROM unnest($2::text[]) WITH ORDINALITY AS ids(product_id,position)
-    JOIN public.gm_product p ON p.mall_code=$1 AND p.product_id=ids.product_id
-    WHERE p.product_name ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]'
-    ORDER BY ids.position,p.product_uid LIMIT 1`, [job.mall, ids]);
-  return norm(result.rows[0]?.product_name) || null;
-}
-
 const jobs = SOURCES.flatMap(source => ['CPKR','ALKR'].map(mall => ({ source, mall })));
 
 async function nextPc(pool, input) {
@@ -243,32 +228,35 @@ async function nextPc(pool, input) {
   if (lang !== undefined && !targets.includes(lang)) return { invalid: true };
   const targetIndex=input?.targetIndex??0;
   if(!Number.isInteger(targetIndex)||targetIndex<0||targetIndex>=(lang?1:targets.length))return {invalid:true};
-  let cursor={priority,lang,slot,code,tie,targetIndex};
-  for(let page=0;page<jobs.length;page++){
-    const current=cursor;
-    const target=lang||targets[current.targetIndex];
-    const job=jobs[current.slot];
-    const rows=await scan(pool,job.source,{...current,mall:job.mall},target);
+  const requested=input?.filters??['missing'];
+  if(!Array.isArray(requested)||!requested.length||requested.some(f=>!FILTERS.includes(f)))return {invalid:true};
+  const filters=FILTERS.filter(f=>requested.includes(f));
+  const phase=input?.phase??0;
+  if(!Number.isInteger(phase)||phase<0||phase>=filters.length)return {invalid:true};
+  const target=lang||targets[targetIndex];
+  const cursor={priority,lang,slot,code,tie,targetIndex,target,filters,phase};
+  const job=jobs[slot];
+  const rows=await scan(pool,job.source,{...cursor,mall:job.mall},target);
+  if(rows.length){
     const last=rows.at(-1);
-    if(last){
-      return {done:false,priority,items:rows.map(row=>({
-        type:job.source.type,mall_code:row.mall_code,code:row.code,source_text:row.source_text,missing:[target]
-      })),languages:[target],cursor:{...current,target,code:last.code,tie:last.tie},
-      firstProduct:await firstKoreanProduct(pool,job,rows)||rows[0].source_text};
-    }
-    if(current.slot+1<jobs.length){
-      cursor={...current,slot:current.slot+1,code:'',tie:''};
-    }else if(!lang&&current.targetIndex+1<targets.length){
-      return {done:false,items:[],cursor:{...current,targetIndex:current.targetIndex+1,target:targets[current.targetIndex+1],slot:0,code:'',tie:''}};
-    }else{
-      return {done:true,items:[],cursor:null};
-    }
+    const selected=rows.map(row=>({...row,source_text:norm(row.source_text)})).filter(row=>
+      eligible(job.source,row.source_text,target)&&classify(row,row.source_text,target)===filters[phase]);
+    return {done:false,priority,items:selected.map(row=>({
+      type:job.source.type,mall_code:row.mall_code,code:row.code,source_text:row.source_text,missing:[target]
+    })),languages:[target],filter:filters[phase],scanned:rows.length,
+    cursor:{...cursor,code:last.code,tie:last.tie},firstProduct:selected[0]?.source_text||null};
   }
-  return {done:false,items:[],cursor};
+  const restart={...cursor,slot:0,code:'',tie:''};
+  if(slot+1<jobs.length)return {done:false,items:[],cursor:{...cursor,slot:slot+1,code:'',tie:''}};
+  if(phase+1<filters.length)return {done:false,items:[],cursor:{...restart,phase:phase+1}};
+  if(!lang&&targetIndex+1<targets.length)return {done:false,items:[],
+    cursor:{...restart,phase:0,targetIndex:targetIndex+1,target:targets[targetIndex+1]}};
+  return {done:true,items:[],cursor:null};
 }
 
 async function savePc(pool, input) {
-  const { lang, items, firstProduct } = input || {};
+  const { lang, items, firstProduct, filter } = input || {};
+  if(filter!==undefined&&!FILTERS.includes(filter))return {invalid:true};
   if (!LANGS.includes(lang) || lang === 'ko' || !Array.isArray(items) || !items.length || items.length > 100 ||
       items.some(item => !item || !['PRODUCT','OPTION'].includes(item.type) ||
         !['CPKR','ALKR'].includes(item.mall_code) || typeof item.code !== 'string' ||
@@ -283,7 +271,10 @@ async function savePc(pool, input) {
       try {
         const result = await save(pool, {
           ...item, known_mask: 0, translations: [{ lang, text: item.text, source: 'ON', engine: 'G' }]
-        }, { onlyMissing: true });
+        }, filter===undefined?{onlyMissing:true}:{
+          onlyMissing:filter==='missing',
+          acceptExisting:(row,original)=>classify(row,original,lang)===filter
+        });
         saved += result.changed;
         byType[item.type] += result.changed;
         if (!result.changed) skipped++;

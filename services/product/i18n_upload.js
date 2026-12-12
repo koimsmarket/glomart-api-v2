@@ -4,7 +4,7 @@ const {LANGS,norm,origin,resolveOption,sourceChanged:hasSourceChanged,resetRow}=
 const TARGETS={PRODUCT:{table:'gm_product_translation',key:'product_id'},OPTION:{table:'gm_option_translation',key:'pi_vi'}};
 const reMall=/^[A-Z0-9_]{2,16}$/;
 function invalid(code){const e=new Error(code);e.code=code;return e;}
-async function save(pool,input,{onlyMissing=false,client=null}={}){
+async function save(pool,input,{onlyMissing=false,client=null,acceptExisting=null}={}){
  if(!client&&(!pool||typeof pool.connect!=='function'))throw invalid('TRANSACTION_POOL_REQUIRED');
  const x=input||{},t=TARGETS[x.type],mall=String(x.mall_code||''),code=String(x.code||'');
  if(!t||!reMall.test(mall)||!code||code.length>255)throw invalid('INVALID_ITEM');
@@ -46,6 +46,13 @@ async function save(pool,input,{onlyMissing=false,client=null}={}){
   if(!sourceLang||entries.some(e=>e.lang===sourceLang))throw invalid('SOURCE_LANGUAGE_CANNOT_BE_TRANSLATED');
   // Translation service alone initializes translation rows. The first INSERT
   // already contains a genuine translated value: no committed source-only row.
+  if(acceptExisting){
+   const existing=await db.query(`SELECT * FROM public.${t.table} WHERE mall_code=$1 AND ${t.key}=$2 FOR UPDATE`,[mall,actual]);
+   if(!acceptExisting(existing.rows[0]||null,requestOriginal)){
+    if(!client)await db.query('COMMIT');
+    return {ok:true,changed:0,skipped:entries.length};
+   }
+  }
   const first=entries[0];
   const firstMeta=JSON.stringify({[first.lang]:first.source,['__original_'+first.lang]:currentOriginal});
   const inserted=await db.query(`INSERT INTO public.${t.table}
