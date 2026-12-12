@@ -1,0 +1,9 @@
+{
+  "version": "V053",
+  "type": "device_local_advisory",
+  "policy": {
+    "minAdditionalRamMiB": 512,
+    "minFreeStorageMiB": 64
+  },
+  "note": "Browser decision + Android final safety gate. No device telemetry is transmitted to backend."
+}
