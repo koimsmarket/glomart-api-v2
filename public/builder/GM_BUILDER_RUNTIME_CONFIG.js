@@ -243,6 +243,7 @@ async function retrySinglePcOperation(operation,run,status){
       return await operation();
     }catch(error){
       if(run.stopping)break;
+      if(error.status===400)throw error;
       const key=error.message;
       const count=(failures.get(key)||0)+1;
       if(count>=3)throw Error(key+' · 동일 오류 3회 발생',{cause:error});
@@ -292,8 +293,13 @@ async function translatePcProductBatch(batch,password,run,status){
         if(run.stopping)break;
         if(texts[index]&&texts[index]!==phrase.text)continue;
         const fallback=()=>productPcTranslation.translate([phrase],lang,undefined,{plain:true});
-        const response=run.lang?await retrySinglePcOperation(fallback,run,status):await fallback();
-        texts[index]=response?.[0]||'';
+        try{
+          const response=run.lang?await retrySinglePcOperation(fallback,run,status):await fallback();
+          texts[index]=response?.[0]||'';
+        }catch(error){
+          if(error.status!==400)throw error;
+          texts[index]='';
+        }
       }
       const items=phrases.flatMap((phrase,index)=>{
         const text=texts[index];
@@ -390,7 +396,7 @@ async function runPcProductGroup(priority,lang,controls){
     while(!run.stopping){
       const names=Object.keys(productFillLangNames).slice(priority===1?0:9,priority===1?9:24);
       const target=lang||cursor.target||names[0];
-      status.textContent=`${productFillLangNames[target]||group} · 미번역 조회 중 · 저장 ${run.saved}건 · 제외 ${run.skipped}건`;
+      status.textContent=`${productFillLangNames[target]||group} · 미번역 조회 중 · 저장 ${run.saved}건 · 미확인 ${run.unconfirmed}건 · 저장 제외 ${run.skipped}건`;
       const next=()=>pcProductRequest('next',password,{cursor},run,status);
       const batch=lang?await retrySinglePcOperation(next,run,status):await next();
       if(run.stopping)break;
@@ -409,10 +415,6 @@ async function runPcProductGroup(priority,lang,controls){
         const before=run.saved;
         await translatePcProductBatch(batch,password,run,status);
         if(run.stopping)break;
-        if(run.unconfirmed||run.rejected){
-          const label=productFillLangNames[batch.languages[0]]||group;
-          throw Error(`${label} · 번역 미확인 ${run.unconfirmed}건 · DB 저장 거절 ${run.rejected}건 · 재시작 시 현재 구간부터 재확인`);
-        }
         if(run.saved>before)run.batches++;
       }
       cursor=batch.cursor;
@@ -420,8 +422,9 @@ async function runPcProductGroup(priority,lang,controls){
     }
     const summary=` · ${run.batches}저장 묶음 · 저장 ${run.saved}건`+
       (run.unconfirmed?` · 번역 미확인 ${run.unconfirmed}건`:'')+
-      (run.skipped?` · 저장 제외 ${run.skipped}건`:'');
-    status.textContent=group+(run.stopping?' · PC 번역 중지':' · 전체 순회 완료')+summary;
+      (run.skipped?` · 저장 제외 ${run.skipped}건`:'')+
+      (run.rejected?`(DB 거절 ${run.rejected}건)`:'');
+    status.textContent=group+(run.stopping?' · PC 번역 중지':run.unconfirmed||run.rejected?' · 순회 종료, 미번역 남음':' · 전체 순회 완료')+summary;
   }catch(error){
     status.textContent=group+(run.stopping?' · PC 번역 중지':' · PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
   }finally{
