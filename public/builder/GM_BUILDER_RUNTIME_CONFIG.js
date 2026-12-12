@@ -387,7 +387,7 @@ async function runPcProductGroup(priority,lang,controls){
   let cursor=readPcProductCursor(priority,lang);
   if((cursor.filters||[]).join(',')!==filters.join(','))cursor={priority,lang,filters,slot:0,code:'',tie:''};
   const filterLabel={missing:'미번역',refresh:'번역 갱신',offline:'오프라인 교체'};
-  let scanned=0;
+  let found=0;
   const run={lang,stopping:false,saved:0,skipped:0,rejected:0,unconfirmed:0,batches:0};
   if(lang)pcProductLanguageRuns.set(lang,run);
   else pcProductRun=run;
@@ -401,7 +401,7 @@ async function runPcProductGroup(priority,lang,controls){
     while(!run.stopping){
       const names=Object.keys(productFillLangNames).slice(priority===1?0:9,priority===1?9:24);
       const target=lang||cursor.target||names[0];
-      status.textContent=`${productFillLangNames[target]||group} · ${filterLabel[filters[cursor.phase??0]]} 조회 중 · 원본 확인 ${scanned.toLocaleString()}건 · 저장 ${run.saved}건 · 미확인 ${run.unconfirmed}건 · 저장 제외 ${run.skipped}건`;
+      status.textContent=`${productFillLangNames[target]||group} · ${filterLabel[filters[cursor.phase??0]]} 조회 중 · 대상 발견 ${found.toLocaleString()}건 · 저장 ${run.saved}건 · 미확인 ${run.unconfirmed}건 · 저장 제외 ${run.skipped}건`;
       const next=()=>pcProductRequest('next',password,{cursor},run,status);
       const batch=lang?await retrySinglePcOperation(next,run,status):await next();
       if(run.stopping)break;
@@ -415,7 +415,7 @@ async function runPcProductGroup(priority,lang,controls){
         checkpointPcProductCursor(priority,null,lang);
         break;
       }
-      scanned+=Number(batch.scanned||0);
+      found+=Number(batch.found??batch.items.length);
       if(batch.items.length){
         first.textContent=batch.firstProduct?'현재 번역 대상 · '+batch.firstProduct:'';
         const before=run.saved;

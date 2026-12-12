@@ -75,23 +75,38 @@ function classify(row,original,lang){
   return 'current';
 }
 
-async function scan(db,source,cursor,lang){
+async function scan(db,source,cursor,lang,filter){
   const product=source.type==='PRODUCT';
   const tie=product?'s.product_uid':'s.'+source.code;
   const where=product?`(s.${source.code},${tie}) > ($2,$3)`:`s.${source.code}>$2 AND $3::text=''`;
-  const {rows}=await db.query(`WITH page AS MATERIALIZED (
-    SELECT s.mall_code,s.${source.code} AS code,s.product_id,${tie} AS tie,
-      s.${source.text} AS source_text,${source.join} AS translation_code
+  const original=normalizedName(source);
+  const translated=`NULLIF(btrim(t."${lang}"),'')`;
+  const sourceLang=product
+    ? "CASE WHEN p.original ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' WHEN p.original ~ '^[ -~]+$' THEN 'en' END"
+    : "CASE WHEN p.original ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' END";
+  let predicate=`${translated} IS NULL`;
+  if(filter!=='missing'){
+    const storedStamp=`NULLIF(btrim(t.translation_source->>('__original_'||$4::text)),'')`;
+    const stale=`(COALESCE(btrim(CASE WHEN l.source_lang='ko' THEN t.ko ELSE t.en END),'')<>p.original
+       OR (COALESCE(t.source_lang,'')<>'' AND t.source_lang<>l.source_lang)
+       OR CASE WHEN ${storedStamp} IS NULL THEN COALESCE(t.translation_status='U',false)
+         ELSE ${storedStamp}<>p.original END)`;
+    const provenance=`COALESCE(upper(btrim(t.translation_source->>$4::text)),'')`;
+    predicate=filter==='refresh'?`${translated} IS NOT NULL AND ${stale}`:
+      `${translated} IS NOT NULL AND NOT ${stale}
+        AND (${provenance}='OFF' OR (${provenance}='' AND t.translation_engines->>$4::text='A'))`;
+  }
+  const {rows}=await db.query(`
+    SELECT s.mall_code,s.${source.code} AS code,${tie} AS tie,p.original AS source_text
     FROM public.${source.table} s
-    WHERE s.mall_code=$1 AND ${where} ${source.active}
-    ORDER BY s.${source.code}${product?', '+tie:''} LIMIT 100
-  )
-  SELECT p.*,t.ko,t.en,${lang==='en'?'':'t."'+lang+'",'}t.source_lang,
-    t.translation_status,t.translation_source,t.translation_engines
-  FROM page p LEFT JOIN LATERAL (
-    SELECT ko,en,${lang==='en'?'':'"'+lang+'",'}source_lang,translation_status,translation_source,translation_engines
-    FROM public.${source.translation} t WHERE t.mall_code=p.mall_code AND t.${source.key}=p.translation_code LIMIT 1
-  ) t ON true ORDER BY p.code,p.tie`,[cursor.mall,cursor.code,product?cursor.tie:'']);
+    LEFT JOIN public.${source.translation} t
+      ON t.mall_code=s.mall_code AND t.${source.key}=${source.join}
+    CROSS JOIN LATERAL (SELECT ${original} AS original) p
+    CROSS JOIN LATERAL (SELECT ${sourceLang} AS source_lang) l
+    WHERE s.mall_code=$1 AND ${where} ${source.active} AND ${predicate}
+      AND char_length(p.original) BETWEEN 1 AND 4000 AND l.source_lang<>$4::text
+    ORDER BY s.${source.code}${product?', '+tie:''} LIMIT 100`,
+  [cursor.mall,cursor.code,product?cursor.tie:'',lang]);
   return rows;
 }
 
@@ -236,15 +251,13 @@ async function nextPc(pool, input) {
   const target=lang||targets[targetIndex];
   const cursor={priority,lang,slot,code,tie,targetIndex,target,filters,phase};
   const job=jobs[slot];
-  const rows=await scan(pool,job.source,{...cursor,mall:job.mall},target);
+  const rows=await scan(pool,job.source,{...cursor,mall:job.mall},target,filters[phase]);
   if(rows.length){
     const last=rows.at(-1);
-    const selected=rows.map(row=>({...row,source_text:norm(row.source_text)})).filter(row=>
-      eligible(job.source,row.source_text,target)&&classify(row,row.source_text,target)===filters[phase]);
-    return {done:false,priority,items:selected.map(row=>({
+    return {done:false,priority,items:rows.map(row=>({
       type:job.source.type,mall_code:row.mall_code,code:row.code,source_text:row.source_text,missing:[target]
-    })),languages:[target],filter:filters[phase],scanned:rows.length,
-    cursor:{...cursor,code:last.code,tie:last.tie},firstProduct:selected[0]?.source_text||null};
+    })),languages:[target],filter:filters[phase],found:rows.length,
+    cursor:{...cursor,code:last.code,tie:last.tie},firstProduct:rows[0]?.source_text||null};
   }
   const restart={...cursor,slot:0,code:'',tie:''};
   if(slot+1<jobs.length)return {done:false,items:[],cursor:{...cursor,slot:slot+1,code:'',tie:''}};
