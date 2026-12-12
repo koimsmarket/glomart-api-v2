@@ -2,6 +2,7 @@
 
 const { LANGS, norm, origin } = require('./i18n_source_sync');
 const { save } = require('./i18n_upload');
+const missingScan = require('./i18n_missing_scan');
 const display = require('./i18n_search_display');
 
 const KEY = 'product_translation_fill';
@@ -221,13 +222,13 @@ async function status(pool) {
     }).finally(()=>{cache.pending=false;});
   }
   return {
-    mode: 'PC', progress, activityAt: activity?.updated_at || null,
+    mode: 'PC', scan: await missingScan.status(pool, jobs), progress, activityAt: activity?.updated_at || null,
     counts: cache.rows || null, countedAtByType: cache.countedAtByType || {},
     counting: cache.pending, countFailed: cache.failed, countCoverage: cache.coverage || null
   };
 }
 
-const jobs = SOURCES.flatMap(source => ['CPKR','ALKR'].map(mall => ({ source, mall })));
+const jobs = ['CPKR','ALKR'].flatMap(mall => SOURCES.map(source => ({ source, mall })));
 
 async function nextPc(pool, input) {
   const priority = input?.priority ?? 1;
@@ -250,17 +251,40 @@ async function nextPc(pool, input) {
   if(!Number.isInteger(phase)||phase<0||phase>=filters.length)return {invalid:true};
   const target=lang||targets[targetIndex];
   const cursor={priority,lang,slot,code,tie,targetIndex,target,filters,phase};
+  const position=input?.missingPosition;
+  let cutoff=input?.missingCutoff;
+  if(position!==undefined && (!Array.isArray(position)||position.length!==4||
+    position.some(value=>typeof value!=='string'||value.length>255)||
+    !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$/.test(position[0])))return {invalid:true};
+  const now=(await pool.query("SELECT clock_timestamp()::timestamp::text AS cutoff")).rows[0].cutoff;
+  if(cutoff!==undefined && (typeof cutoff!=='string'||cutoff>now||
+    !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?$/.test(cutoff)))return {invalid:true};
+  cutoff??=now;
+  cursor.missingCutoff=cutoff;
   const job=jobs[slot];
-  const rows=await scan(pool,job.source,{...cursor,mall:job.mall},target,filters[phase]);
-  if(rows.length){
-    const last=rows.at(-1);
-    return {done:false,priority,items:rows.map(row=>({
-      type:job.source.type,mall_code:row.mall_code,code:row.code,source_text:row.source_text,missing:[target]
-    })),languages:[target],filter:filters[phase],found:rows.length,
-    cursor:{...cursor,code:last.code,tie:last.tie},firstProduct:rows[0]?.source_text||null};
+  const filter=filters[phase];
+  if(filter==='missing'){
+    const {rows,done}=await missingScan.nextMissing(pool,jobs,ESTIMATE_TARGETS,target,position,cutoff);
+    if(!done){
+      const last=rows.at(-1);
+      if(last)cursor.missingPosition=[last.registered_at,last.type,last.mall_code,last.source_id];
+      else if(position)cursor.missingPosition=position;
+      return {done:false,priority,items:rows.map(row=>({...row,missing:[target]})),
+        languages:[target],filter,found:rows.length,cursor,firstProduct:rows[0]?.source_text||null,
+        scanning:!rows.length};
+    }
+  }else{
+    const rows=await scan(pool,job.source,{...cursor,mall:job.mall},target,filter);
+    if(rows.length){
+      const last=rows.at(-1);
+      return {done:false,priority,items:rows.map(row=>({
+        type:job.source.type,mall_code:row.mall_code,code:row.code,source_text:row.source_text,missing:[target]
+      })),languages:[target],filter,found:rows.length,
+      cursor:{...cursor,code:last.code,tie:last.tie},firstProduct:rows[0]?.source_text||null};
+    }
+    if(slot+1<jobs.length)return {done:false,items:[],cursor:{...cursor,slot:slot+1,code:'',tie:''}};
   }
   const restart={...cursor,slot:0,code:'',tie:''};
-  if(slot+1<jobs.length)return {done:false,items:[],cursor:{...cursor,slot:slot+1,code:'',tie:''}};
   if(phase+1<filters.length)return {done:false,items:[],cursor:{...restart,phase:phase+1}};
   if(!lang&&targetIndex+1<targets.length)return {done:false,items:[],
     cursor:{...restart,phase:0,targetIndex:targetIndex+1,target:targets[targetIndex+1]}};

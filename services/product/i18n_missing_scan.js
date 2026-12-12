@@ -1,0 +1,158 @@
+'use strict';
+
+const totalRefresh = new WeakMap();
+const { norm, origin } = require('./i18n_source_sync');
+
+async function scanPage(pool, jobs, languages, cutoff) {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const lock = await db.query('SELECT pg_try_advisory_xact_lock(153, 1) AS won');
+    if (!lock.rows[0].won) {
+      await db.query('COMMIT');
+      return false;
+    }
+    const states = await db.query('SELECT *, last_created::text AS last_created_text, covered_until::text AS covered_until_text FROM public.gm_builder_missing_scan');
+    const job = jobs.find(({source,mall}) => !states.rows.some(row =>
+      row.kind === source.type && row.mall_code === mall && row.covered_until_text !== '-infinity' && row.covered_until_text >= cutoff));
+    if (!job) {
+      await db.query('COMMIT');
+      return true;
+    }
+    const {source,mall} = job;
+    const product = source.type === 'PRODUCT';
+    const identity = product ? 'product_uid' : 'pi_ii_vi';
+    const state = states.rows.find(row => row.kind === source.type && row.mall_code === mall);
+    const {rows} = await db.query(`
+      WITH page AS MATERIALIZED (
+        SELECT s.${identity} AS source_id,s.${source.code} AS code,
+          ${source.join} AS translation_code,s.${source.text} AS original,
+          s.created_at,${product ? 'true' : "coalesce(s.active_yn,'Y')='Y' AND s.vendor_item_id<>''"} AS eligible
+        FROM public.${source.table} s
+        WHERE s.mall_code=$1 AND (s.created_at,s.${identity})>($2::timestamp,$3::text)
+          AND s.created_at<=$4::timestamp
+        ORDER BY s.created_at,s.${identity} LIMIT 256
+      )
+      SELECT p.*,p.created_at::text AS registered_at,to_jsonb(t) AS translations
+      FROM page p LEFT JOIN public.${source.translation} t
+        ON t.mall_code=$1 AND t.${source.key}=p.translation_code
+      ORDER BY p.created_at,p.source_id`,
+    [mall,state?.last_created_text ?? '-infinity',state?.last_id ?? '',cutoff]);
+    const pending = [];
+    for (const row of rows) {
+      const original = norm(row.original);
+      const sourceLang = origin(original);
+      if (!row.eligible || !sourceLang || original.length > 4000 || (!product && sourceLang !== 'ko')) continue;
+      const langs = languages.filter(lang => lang !== sourceLang && !norm(row.translations?.[lang]));
+      if (langs.length) pending.push({...row, original, langs, translations:undefined});
+    }
+    if (pending.length) {
+      await db.query(`
+        WITH inserted AS (
+          INSERT INTO public.gm_builder_missing
+            (kind,mall_code,source_id,code,translation_code,registered_at,original,langs)
+          SELECT $1,$2,p.source_id,p.code,p.translation_code,p.registered_at,p.original,p.langs
+          FROM jsonb_to_recordset($3::jsonb) p(source_id text,code text,translation_code text,
+            registered_at timestamp,original text,langs text[])
+          ON CONFLICT DO NOTHING RETURNING langs
+        )
+        INSERT INTO public.gm_builder_missing_counts AS c(lang,found,pending)
+        SELECT lang,count(*),count(*) FROM inserted CROSS JOIN LATERAL unnest(langs) AS u(lang)
+        GROUP BY lang ORDER BY lang
+        ON CONFLICT(lang) DO UPDATE SET found=c.found+EXCLUDED.found,pending=c.pending+EXCLUDED.pending`,
+      [source.type,mall,JSON.stringify(pending)]);
+    }
+    const last = rows.at(-1);
+    await db.query(`
+      INSERT INTO public.gm_builder_missing_scan AS s(kind,mall_code,last_created,last_id,covered_until,scanned)
+      VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT(kind,mall_code) DO UPDATE SET last_created=EXCLUDED.last_created,
+        last_id=EXCLUDED.last_id,covered_until=EXCLUDED.covered_until,scanned=s.scanned+EXCLUDED.scanned`,
+    [source.type,mall,last?.registered_at ?? state?.last_created_text ?? '-infinity',
+      last?.source_id ?? state?.last_id ?? '',rows.length<256 ? cutoff : (state?.covered_until_text ?? '-infinity'),rows.length]);
+    await db.query('COMMIT');
+    return false;
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally {
+    db.release();
+  }
+}
+
+async function nextMissing(pool, jobs, languages, lang, position, cutoff) {
+  const query = () => pool.query(`
+    WITH job_order AS (
+      SELECT * FROM unnest($7::text[], $8::text[]) WITH ORDINALITY AS j(kind,mall_code,rank)
+    ), scan_boundary AS (
+      SELECT min(j.rank) AS first_incomplete
+      FROM job_order j LEFT JOIN public.gm_builder_missing_scan s USING (kind,mall_code)
+      WHERE s.covered_until IS NULL OR s.covered_until < $2::timestamp
+    ), resume AS (
+      SELECT coalesce((SELECT rank FROM job_order WHERE kind=$4 AND mall_code=$5),0) AS rank
+    )
+    SELECT q.kind AS type,q.mall_code,q.source_id,q.code,q.original AS source_text,
+      q.registered_at::text AS registered_at
+    FROM public.gm_builder_missing q
+    JOIN job_order j USING (kind,mall_code)
+    CROSS JOIN scan_boundary b CROSS JOIN resume r
+    WHERE q.langs @> ARRAY[$1::text] AND q.registered_at <= $2::timestamp
+      AND (b.first_incomplete IS NULL OR j.rank <= b.first_incomplete)
+      AND (j.rank,q.registered_at,q.source_id)>(r.rank,$3::timestamp,$6::text)
+    ORDER BY j.rank,q.registered_at,q.source_id LIMIT 100`,
+  [lang,cutoff,...(position ?? ['-infinity','','','']),
+    jobs.map(job=>job.source.type),jobs.map(job=>job.mall)]);
+  let {rows} = await query();
+  let done = false;
+  if (!rows.length) {
+    done = await scanPage(pool,jobs,languages,cutoff);
+    ({rows} = await query());
+  }
+  return {rows,done:done && rows.length===0};
+}
+
+async function refreshTotals(pool, jobs) {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    await db.query("SET LOCAL statement_timeout = '4000ms'");
+    const totals = [];
+    for (const {source,mall} of jobs) {
+      const {rows}=await db.query(
+        `SELECT count(*) AS total FROM public.${source.table} WHERE mall_code=$1`,[mall]);
+      totals.push({kind:source.type,mall,total:rows[0].total});
+    }
+    for (const {kind,mall,total} of totals) {
+      await db.query(`
+        INSERT INTO public.gm_builder_missing_scan AS s(kind,mall_code,total,total_at)
+        VALUES ($1,$2,$3,now())
+        ON CONFLICT(kind,mall_code) DO UPDATE SET total=EXCLUDED.total,total_at=EXCLUDED.total_at`,
+      [kind,mall,total]);
+    }
+    await db.query('COMMIT');
+  } catch (error) {
+    await db.query('ROLLBACK');
+    throw error;
+  } finally {
+    db.release();
+  }
+}
+
+async function status(pool, jobs) {
+  const {rows} = await pool.query(`
+    SELECT (SELECT coalesce(sum(scanned),0) FROM public.gm_builder_missing_scan)::text AS scanned,
+      (SELECT CASE WHEN count(total)=4 THEN sum(total)::text END FROM public.gm_builder_missing_scan) AS total,
+      (SELECT max(total_at) FROM public.gm_builder_missing_scan) AS total_at,
+      (SELECT coalesce(jsonb_object_agg(lang,jsonb_build_object('found',found,'pending',pending)),'{}')
+       FROM public.gm_builder_missing_counts) AS languages`);
+  const last = Math.max(totalRefresh.get(pool) ?? 0, new Date(rows[0].total_at ?? 0).getTime());
+  if (Date.now()-last >= 300000) {
+    totalRefresh.set(pool,Date.now());
+    void refreshTotals(pool,jobs).catch(error => {
+      console.warn('[GM_BUILDER_SCAN_TOTAL]',error.code||error.name);
+    });
+  }
+  return rows[0];
+}
+
+module.exports = { nextMissing, status };
