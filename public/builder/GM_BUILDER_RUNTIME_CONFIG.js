@@ -33,7 +33,7 @@ let pcProductRun=null;
 const pcProductRunLock='gm.product-translation.run';
 const pcProductGroupNames={1:'영어 + 8개 언어',2:'나머지 언어'};
 function pcProductCursorKey(priority,lang){
-  return 'gm.product-translation.cursor.v2.'+priority+(lang?'.'+lang:'');
+  return 'gm.product-translation.cursor.v3.'+priority+(lang?'.'+lang:'');
 }
 function readPcProductCursor(priority,lang){
   try{
@@ -139,11 +139,11 @@ function parseProductTags(data, count) {
 }
 
 
-  async function translate(phrases,lang,source){
+  async function translate(phrases,lang,source,{plain=false}={}){
     let response;
     const stage='Google 번역 · '+(productFillLangNames[lang]||lang);
     try{
-      response=await fetch(googleUrl(tagText(phrases),lang,source),{
+      response=await fetch(googleUrl(plain?phrases[0].text:tagText(phrases),lang,source),{
         method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
       });
     }catch(error){
@@ -155,7 +155,9 @@ function parseProductTags(data, count) {
       throw error;
     }
     try{
-      return parseProductTags(await response.json(),phrases.length);
+      const data=await response.json();
+      if(plain)return [Array.isArray(data?.[0])?norm(data[0].map(part=>part?.[0]||'').join('')):''];
+      return parseProductTags(data,phrases.length);
     }catch(error){
       if(error.name==='TypeError'||error.name==='AbortError'||error.name==='TimeoutError'){
         throw pcProductFetchError(error,stage);
@@ -286,6 +288,13 @@ async function translatePcProductBatch(batch,password,run,status){
         pending.unshift(phrases.slice(0,middle),phrases.slice(middle));
         continue;
       }
+      for(const [index,phrase] of phrases.entries()){
+        if(run.stopping)break;
+        if(texts[index]&&texts[index]!==phrase.text)continue;
+        const fallback=()=>productPcTranslation.translate([phrase],lang,undefined,{plain:true});
+        const response=run.lang?await retrySinglePcOperation(fallback,run,status):await fallback();
+        texts[index]=response?.[0]||'';
+      }
       const items=phrases.flatMap((phrase,index)=>{
         const text=texts[index];
         if(!text||text===phrase.text){
@@ -302,6 +311,7 @@ async function translatePcProductBatch(batch,password,run,status){
         if(!result)break;
         run.saved+=Number(result.saved||0);
         run.skipped+=Number(result.skipped||0);
+        run.rejected+=Number(result.rejected||0);
       }
     }
   }
@@ -367,7 +377,7 @@ async function runPcProductGroup(priority,lang,controls){
   ];
   const group=lang?productFillLangNames[lang]:pcProductGroupNames[priority];
   let cursor=readPcProductCursor(priority,lang);
-  const run={lang,stopping:false,saved:0,skipped:0,unconfirmed:0,batches:0};
+  const run={lang,stopping:false,saved:0,skipped:0,rejected:0,unconfirmed:0,batches:0};
   if(lang)pcProductLanguageRuns.set(lang,run);
   else pcProductRun=run;
   if(controls)controls.updateAllButtons();
@@ -378,13 +388,15 @@ async function runPcProductGroup(priority,lang,controls){
     if(!password||run.stopping)return;
     stop.disabled=false;
     while(!run.stopping){
-      status.textContent=`${group} · 다음 묶음 조회 중 · ${run.batches}묶음 처리 · 저장 ${run.saved}건`;
+      const names=Object.keys(productFillLangNames).slice(priority===1?0:9,priority===1?9:24);
+      const target=lang||cursor.target||names[0];
+      status.textContent=`${productFillLangNames[target]||group} · 미번역 조회 중 · 저장 ${run.saved}건 · 제외 ${run.skipped}건`;
       const next=()=>pcProductRequest('next',password,{cursor},run,status);
       const batch=lang?await retrySinglePcOperation(next,run,status):await next();
       if(run.stopping)break;
       if(typeof batch.done!=='boolean'||!Array.isArray(batch.items)||
           (!batch.done&&(batch.cursor?.priority!==priority||batch.cursor?.lang!==lang))||
-          (lang&&batch.items.length&&(batch.languages?.length!==1||batch.languages[0]!==lang))||
+          (batch.items.length&&batch.languages?.length!==1)||
           (batch.items.length&&batch.priority!==priority)){
         throw Error('선택한 언어 그룹의 서버 응답을 확인할 수 없습니다.');
       }
@@ -393,15 +405,20 @@ async function runPcProductGroup(priority,lang,controls){
         break;
       }
       if(batch.items.length){
-        first.textContent=batch.firstProduct?'현재 묶음 첫 상품 · '+batch.firstProduct:'';
+        first.textContent=batch.firstProduct?'현재 번역 대상 · '+batch.firstProduct:'';
+        const before=run.saved;
         await translatePcProductBatch(batch,password,run,status);
         if(run.stopping)break;
-        run.batches++;
+        if(run.unconfirmed||run.rejected){
+          const label=productFillLangNames[batch.languages[0]]||group;
+          throw Error(`${label} · 번역 미확인 ${run.unconfirmed}건 · DB 저장 거절 ${run.rejected}건 · 재시작 시 현재 구간부터 재확인`);
+        }
+        if(run.saved>before)run.batches++;
       }
       cursor=batch.cursor;
       checkpointPcProductCursor(priority,cursor,lang);
     }
-    const summary=` · ${run.batches}묶음 처리 · 저장 ${run.saved}건`+
+    const summary=` · ${run.batches}저장 묶음 · 저장 ${run.saved}건`+
       (run.unconfirmed?` · 번역 미확인 ${run.unconfirmed}건`:'')+
       (run.skipped?` · 저장 제외 ${run.skipped}건`:'');
     status.textContent=group+(run.stopping?' · PC 번역 중지':' · 전체 순회 완료')+summary;

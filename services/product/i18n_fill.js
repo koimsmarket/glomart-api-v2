@@ -74,26 +74,24 @@ function missingName(source, lang) {
       OR (t.translation_status='U' AND t.translation_source->>('__original_'||${lang.value}) IS DISTINCT FROM ${original}))`;
 }
 
-async function scan(db, source, cursor, languages) {
-  const product = source.type === 'PRODUCT';
-  const tie = product ? 's.product_uid' : 's.' + source.code;
-  const cursorFilter = product
-    ? `(s.${source.code}, ${tie}) > ($2, $3)`
-    : `s.${source.code}>$2 AND $3::text=''`;
-  const flags = languages.map((lang, i) => `(${missingName(source,
-    { column: lang, value: '$' + (i + 4) })}) AS "${lang}"`);
-  const order = product ? 'code, tie' : 'code';
-  const result = await db.query(`WITH page AS MATERIALIZED (
-    SELECT s.mall_code, s.${source.code} AS code, s.product_id, ${tie} AS tie, ${normalizedName(source)} AS original,
-      ${source.join} AS translation_code
+async function scan(db, source, cursor, lang) {
+  const product=source.type==='PRODUCT';
+  const tie=product?'s.product_uid':'s.'+source.code;
+  const cursorFilter=product?`(s.${source.code},${tie}) > ($2,$3)`:`s.${source.code}>$2 AND $3::text=''`;
+  const order=`s.${source.code}${product?', '+tie:''}`;
+  const flags=missingName(source,{column:lang,value:'$4'});
+  const {rows}=await db.query(`
+    SELECT s.mall_code,s.${source.code} AS code,s.product_id,${tie} AS tie,p.original AS source_text
     FROM public.${source.table} s
-    WHERE s.mall_code=$1 AND ${cursorFilter} ${source.active}
-    ORDER BY ${order} LIMIT 100
-  )
-  SELECT p.mall_code,p.code,p.product_id,p.tie,p.original AS source_text,${flags.join(', ')}
-  FROM page p LEFT JOIN public.${source.translation} t ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
-  ORDER BY ${order}`, [cursor.mall, cursor.code, product ? cursor.tie : '', ...languages]);
-  return result.rows;
+    CROSS JOIN LATERAL (SELECT ${normalizedName(source)} AS original) p
+    LEFT JOIN LATERAL (
+      SELECT ko,en,${lang==='en'?'':'"'+lang+'",'}translation_status,translation_source
+      FROM public.${source.translation} t
+      WHERE t.mall_code=s.mall_code AND t.${source.key}=${source.join} LIMIT 1
+    ) t ON true
+    WHERE s.mall_code=$1 AND ${cursorFilter} ${source.active} AND ${flags}
+    ORDER BY ${order} LIMIT 100`,[cursor.mall,cursor.code,product?cursor.tie:'',lang]);
+  return rows;
 }
 
 async function countPage(pool, source, mall, size) {
@@ -243,30 +241,30 @@ async function nextPc(pool, input) {
   const targets = priority === 1 ? PRIMARY_TARGETS : SECONDARY_TARGETS;
   const lang = input?.lang;
   if (lang !== undefined && !targets.includes(lang)) return { invalid: true };
-  const languages = lang === undefined ? targets : [lang];
-  let cursor = lang === undefined ? { priority, slot, code, tie } : { priority, lang, slot, code, tie };
-  for (let page = 0; page < 8 && cursor; page++) {
-    const current = cursor;
-    const job = jobs[current.slot];
-    const rows = await scan(pool, job.source, { ...current, mall: job.mall }, languages);
-    const last = rows[rows.length - 1];
-    if (last) {
-      cursor = { ...current, code: last.code, tie: last.tie };
-    } else if (current.slot + 1 < jobs.length) {
-      cursor = { ...current, slot: current.slot + 1, code: '', tie: '' };
-    } else {
-      cursor = null;
+  const targetIndex=input?.targetIndex??0;
+  if(!Number.isInteger(targetIndex)||targetIndex<0||targetIndex>=(lang?1:targets.length))return {invalid:true};
+  let cursor={priority,lang,slot,code,tie,targetIndex};
+  for(let page=0;page<jobs.length;page++){
+    const current=cursor;
+    const target=lang||targets[current.targetIndex];
+    const job=jobs[current.slot];
+    const rows=await scan(pool,job.source,{...current,mall:job.mall},target);
+    const last=rows.at(-1);
+    if(last){
+      return {done:false,priority,items:rows.map(row=>({
+        type:job.source.type,mall_code:row.mall_code,code:row.code,source_text:row.source_text,missing:[target]
+      })),languages:[target],cursor:{...current,target,code:last.code,tie:last.tie},
+      firstProduct:await firstKoreanProduct(pool,job,rows)||rows[0].source_text};
     }
-    const items = rows.filter(row => row.source_text && languages.some(lang => row[lang])).map(row => ({
-      type: job.source.type, mall_code: row.mall_code, code: row.code, source_text: row.source_text,
-      missing: languages.filter(lang => row[lang])
-    }));
-    if (items.length) {
-      return { done: false, priority: current.priority, items, languages, cursor,
-        firstProduct: await firstKoreanProduct(pool, job, rows) };
+    if(current.slot+1<jobs.length){
+      cursor={...current,slot:current.slot+1,code:'',tie:''};
+    }else if(!lang&&current.targetIndex+1<targets.length){
+      return {done:false,items:[],cursor:{...current,targetIndex:current.targetIndex+1,target:targets[current.targetIndex+1],slot:0,code:'',tie:''}};
+    }else{
+      return {done:true,items:[],cursor:null};
     }
   }
-  return { done: cursor === null, items: [], cursor };
+  return {done:false,items:[],cursor};
 }
 
 async function savePc(pool, input) {
@@ -279,7 +277,7 @@ async function savePc(pool, input) {
     return { invalid: true };
   }
   const byType = { PRODUCT: 0, OPTION: 0 };
-  let saved = 0, skipped = 0;
+  let saved = 0, skipped = 0, rejected = 0;
   try {
     for (const item of items) {
       try {
@@ -292,6 +290,7 @@ async function savePc(pool, input) {
       } catch (error) {
         if (!skipCodes.has(error.code)) throw error;
         skipped++;
+        rejected++;
       }
     }
   } finally {
@@ -299,7 +298,7 @@ async function savePc(pool, input) {
       lang, trigger: 'PC', state: 'WAITING', saved, firstProduct: norm(firstProduct).slice(0, 4000)
     }, saved, byType);
   }
-  return { saved, skipped };
+  return { saved, skipped, rejected };
 }
 
 module.exports = {
