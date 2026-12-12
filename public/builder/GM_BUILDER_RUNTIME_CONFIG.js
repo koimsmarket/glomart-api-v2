@@ -587,31 +587,19 @@ async function loadProductFillProgress(){
       '최근 저장 묶음 첫 상품 · '+progress.firstProduct:'';
     const countsStatus=document.getElementById('gmProductFillCountsStatus');
     const rows=data.counts;
-    countsStatus.textContent=data.counting?'잔량 구간 확인 중':data.countFailed?'잔량 추정 불가':
-      '24개 언어 표본 기준 추정치 · 저장 완료 1,000건마다 차감'+
-      (data.countedAt?' · 기준 '+productFillTime(data.countedAt)+' (KST)':'');
+    const times=data.countedAtByType||{};
+    const dates=[['상품명',times.products],['옵션명',times.options]]
+      .filter(([,at])=>at).map(([label,at])=>label+' '+productFillTime(at));
+    countsStatus.textContent='표본 추정치'+(dates.length?' · 기준 '+dates.join(' / ')+' (KST)':'')+
+      (data.counting?' · 집계 중':data.countFailed?' · 일부 또는 전체 집계 실패, 이전 수치가 있으면 표시':'');
     const table=document.getElementById('gmProductFillCounts');
-    if(!Array.isArray(rows)){
-      table.innerHTML='<tr><td colspan="4">'+(data.countFailed?'추정치 없음':'표본 확인 중')+'</td></tr>';
-      return;
-    }
-    const coverage=data.countCoverage;
-    if(coverage&&(coverage.products<2||coverage.options<2))countsStatus.textContent+=' · 일부 표본 미확인';
-    const groups=[
-      ['영어 + 8개 언어',rows.filter(row=>!row.priority||row.priority===1)],
-      ['나머지 15개 언어',rows.filter(row=>row.priority===2)]
-    ];
-    const total=(items,field)=>items.some(row=>row[field]!==null)
-      ?items.reduce((sum,row)=>sum+(row[field]||0),0):null;
-    const estimate=value=>value===null?'—':value>0?count(value)+'+':'0';
-    const rowHtml=(name,row,scope='row')=>{
-      const remaining=row.products===null&&row.options===null?null:(row.products||0)+(row.options||0);
-      return `<tr><th scope="${scope}">${cfgEsc(name)}</th><td>${estimate(row.products)}</td><td>${estimate(row.options)}</td><td>${estimate(remaining)}</td></tr>`;
-    };
-    table.innerHTML=groups.filter(([,items])=>items.length).map(([name,items])=>
-      rowHtml(name+' 소계',{products:total(items,'products'),options:total(items,'options')})+
-      items.map(row=>rowHtml(productFillLangNames[row.lang]||row.lang,row)).join('')
-    ).join('');
+    const byLang=new Map((Array.isArray(rows)?rows:[]).map(row=>[row.lang,row]));
+    const keys=['translatedProducts','products','translatedOptions','options'];
+    table.innerHTML=Object.entries(productFillLangNames).map(([lang,name])=>{
+      const row=byLang.get(lang);
+      return `<tr><th scope="row">${cfgEsc(name)}</th>`+
+        keys.map(key=>`<td>${Number.isFinite(row?.[key])?count(row[key]):'—'}</td>`).join('')+'</tr>';
+    }).join('');
   }catch(error){
     activity.textContent='진행 상태 조회 실패';
   }finally{

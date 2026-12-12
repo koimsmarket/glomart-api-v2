@@ -55,12 +55,20 @@ function normalizedName(source) {
   return `btrim(regexp_replace(s.${source.text}, '[[:space:]]+', ' ', 'g'))`;
 }
 
+function eligibleName(source, lang) {
+  const original = 'p.original';
+  const originSql = source.type === 'OPTION'
+    ? `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' END`
+    : `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' WHEN ${original} ~ '^[ -~]+$' THEN 'en' END`;
+  return `char_length(${original}) BETWEEN 1 AND 4000 AND (${originSql}) <> ${lang.value}`;
+}
+
 function missingName(source, lang) {
   const original = 'p.original';
   const originSql = source.type === 'OPTION'
     ? `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' END`
     : `CASE WHEN ${original} ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN 'ko' WHEN ${original} ~ '^[ -~]+$' THEN 'en' END`;
-  return `char_length(${original}) BETWEEN 1 AND 4000 AND (${originSql}) <> ${lang.value}
+  return `${eligibleName(source,lang)}
     AND (NULLIF(btrim(t."${lang.column}"),'') IS NULL
       OR CASE (${originSql}) WHEN 'ko' THEN t.ko ELSE t.en END IS DISTINCT FROM ${original}
       OR (t.translation_status='U' AND t.translation_source->>('__original_'||${lang.value}) IS DISTINCT FROM ${original}))`;
@@ -88,93 +96,94 @@ async function scan(db, source, cursor, languages) {
   return result.rows;
 }
 
-async function countPage(pool, source, mall, after, size) {
+async function countPage(pool, source, mall, size) {
   const db = await pool.connect();
   try {
     await db.query('BEGIN READ ONLY');
-    await db.query("SET LOCAL statement_timeout = '750ms'");
+    await db.query("SET LOCAL statement_timeout = '2500ms'");
     const product = source.type === 'PRODUCT';
-    const columns = ESTIMATE_TARGETS.map((lang, i) => `COUNT(*) FILTER (WHERE
-      ${missingName(source, { column: lang, value: '$' + (i + 5) })}) AS "${lang}"`);
-    const tie = product ? 's.product_uid' : 's.' + source.code;
-    const cursorFilter = product
-      ? `(s.${source.code}, ${tie}) > ($2, $4)`
-      : `s.${source.code}>$2 AND $4::text=''`;
-    const result = await db.query(`WITH page AS MATERIALIZED (
-      SELECT s.mall_code, s.${source.code} AS code, ${tie} AS tie, ${normalizedName(source)} AS original,
-        ${source.join} AS translation_code
+    const targetColumns=ESTIMATE_TARGETS.map(lang=>`"${lang}"`).join(',');
+    const columns=ESTIMATE_TARGETS.flatMap((lang,i)=>{
+      const ref={column:lang,value:'$'+(i+3)};
+      return [
+        `COUNT(*) FILTER (WHERE ${missingName(source,ref)}) AS "${lang}"`,
+        `COUNT(*) FILTER (WHERE ${eligibleName(source,ref)}) AS "total_${lang}"`
+      ];
+    });
+    const {rows}=await db.query(`WITH page AS MATERIALIZED (
+      SELECT s.mall_code, ${normalizedName(source)} AS original, ${source.join} AS translation_code
       FROM public.${source.table} s
-      WHERE s.mall_code=$1 AND ${cursorFilter} ${source.active}
-      ORDER BY code${product ? ', tie' : ''} LIMIT $3
+      WHERE s.mall_code=$1 ${source.active}
+      ORDER BY s.${source.code}${product?',s.product_uid':''} LIMIT $2
     )
-    SELECT COUNT(*) AS scanned,
-      (SELECT code FROM page ORDER BY code DESC,tie DESC LIMIT 1) AS last_code,
-      (SELECT tie FROM page ORDER BY code DESC,tie DESC LIMIT 1) AS last_tie,
-      ${columns.join(', ')}
-    FROM page p LEFT JOIN public.${source.translation} t
-      ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code`,
-    [mall, after.code, size, product ? after.tie : '', ...ESTIMATE_TARGETS]);
+    SELECT COUNT(*) AS scanned,${columns.join(', ')}
+    FROM page p LEFT JOIN LATERAL (
+      SELECT ko,${targetColumns},translation_status,translation_source
+      FROM public.${source.translation} t
+      WHERE t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
+      LIMIT 1
+    ) t ON true`,[mall,size,...ESTIMATE_TARGETS]);
+    let scale=1;
+    if(Number(rows[0].scanned)===size){
+      const plan=await db.query(`EXPLAIN (FORMAT JSON) SELECT 1 FROM public.${source.table} s
+        WHERE s.mall_code=$1 ${source.active}`,[mall]);
+      const total=Number(plan.rows[0]?.['QUERY PLAN']?.[0]?.Plan?.['Plan Rows']);
+      if(!Number.isFinite(total))throw Error('PRODUCT_ESTIMATE_PLAN_UNAVAILABLE');
+      scale=Math.max(1,total/size);
+    }
     await db.query('COMMIT');
-    return result.rows[0];
-  } catch (error) {
-    try { await db.query('ROLLBACK'); } catch (_) {}
+    return {counts:rows[0],scale};
+  }catch(error){
+    try{await db.query('ROLLBACK');}catch(_){}
     throw error;
-  } finally {
-    db.release();
-  }
+  }finally{db.release();}
 }
 
-function coarseCount(value) {
-  const unit = value >= 100000 ? 100000 : value >= 10000 ? 10000 : value >= 1000 ? 1000 : 1;
-  return Math.floor(value / unit) * unit;
-}
-
-function remainingEstimate(value, saved, baseline) {
-  const reduction = Math.floor(Math.max(0, (saved || 0) - (baseline || 0)) / 1000) * 1000;
-  return Math.max(0, value - reduction);
-}
-
-async function estimateMissing(pool, cache, savedByTarget) {
-  const counts = new Map(ESTIMATE_TARGETS.map(lang => [lang, { lang, products: 0, options: 0 }]));
-  const deadline = Date.now() + 5000;
-  const coverage = { products: 0, options: 0 };
-  try {
-    for (const source of SOURCES) {
-      const field = source.type === 'PRODUCT' ? 'products' : 'options';
-      for (const mall of ['CPKR', 'ALKR']) {
-        if (Date.now() >= deadline) break;
-        try {
-          const page = await countPage(pool, source, mall, { code: '', tie: '' }, 2048);
-          const scanned = Number(page.scanned);
-          let scale = 1;
-          if (scanned === 2048 && Date.now() < deadline) {
-            // Planner statistics provide catalog size estimates without scanning the table.
-            const plan = await pool.query(`EXPLAIN (FORMAT JSON) SELECT 1 FROM public.${source.table} s
-              WHERE s.mall_code=$1 ${source.active}`, [mall]);
-            const total = Number(plan.rows[0]?.['QUERY PLAN']?.[0]?.Plan?.['Plan Rows']);
-            if (Number.isFinite(total)) scale = Math.max(1, total / scanned);
-          }
-          coverage[field]++;
-          for (const lang of ESTIMATE_TARGETS) counts.get(lang)[field] += Number(page[lang]) * scale;
-        } catch (error) {
-          console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]', mall, source.type, error.code || error.name);
+async function estimateMissing(pool,cache){
+  const counts=ESTIMATE_TARGETS.map(lang=>({lang,priority:PRIMARY_TARGETS.includes(lang)?1:2,
+    products:0,options:0,translatedProducts:0,translatedOptions:0}));
+  const coverage={products:0,options:0};
+  for(const source of SOURCES){
+    const product=source.type==='PRODUCT';
+    const missing=product?'products':'options';
+    const translated=product?'translatedProducts':'translatedOptions';
+    for(const mall of ['CPKR','ALKR']){
+      try{
+        let sample;
+        try{sample=await countPage(pool,source,mall,256);}
+        catch(error){if(error.code!=='57014')throw error;sample=await countPage(pool,source,mall,64);}
+        coverage[missing]++;
+        for(const row of counts){
+          const absent=Number(sample.counts[row.lang]);
+          const eligible=Number(sample.counts['total_'+row.lang]);
+          row[missing]+=absent*sample.scale;
+          row[translated]+=(eligible-absent)*sample.scale;
         }
+      }catch(error){
+        console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]',mall,source.type,error.code||error.name);
       }
     }
-    if (coverage.products || coverage.options) {
-      cache.rows = [...counts.values()].map(row => ({
-        lang: row.lang, priority: PRIMARY_TARGETS.includes(row.lang) ? 1 : 2,
-        products: coverage.products ? coarseCount(row.products) : null,
-        options: coverage.options ? coarseCount(row.options) : null
-      }));
-      cache.coverage = coverage;
-      cache.baseline = savedByTarget;
-      cache.countedAt = new Date().toISOString();
-    }
-    cache.failed = !coverage.products && !coverage.options;
-  } finally {
-    cache.pending = false;
   }
+  // Never present a partial marketplace count as the combined total.
+  cache.failed=coverage.products<2||coverage.options<2;
+  if(coverage.products===2||coverage.options===2){
+    const prior=new Map((cache.rows||[]).map(row=>[row.lang,row]));
+    cache.rows=counts.map(row=>{
+      const old=prior.get(row.lang);
+      for(const [field,related] of [['products','translatedProducts'],['options','translatedOptions']]){
+        for(const key of [field,related]){
+          row[key]=coverage[field]===2?Math.round(row[key]):old?.[key]??null;
+        }
+      }
+      return row;
+    });
+    const at=new Date().toISOString();
+    cache.countedAtByType={
+      products:coverage.products===2?at:cache.countedAtByType?.products??null,
+      options:coverage.options===2?at:cache.countedAtByType?.options??null
+    };
+  }
+  cache.coverage=coverage;
 }
 
 async function status(pool) {
@@ -191,27 +200,17 @@ async function status(pool) {
     cache = { attempted: 0, pending: false, failed: false, rows: null };
     countCache.set(pool, cache);
   }
-  const saved = progress.savedByTarget || {};
-  if (!cache.rows && !cache.pending && now - cache.attempted >= 300000) {
+  if (!cache.pending && now - cache.attempted >= 300000) {
     cache.attempted = now;
     cache.pending = true;
-    void estimateMissing(pool, cache, saved).catch(error => {
+    void estimateMissing(pool, cache).catch(error => {
       cache.failed = true;
       console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]', error.code || error.name);
-    });
+    }).finally(()=>{cache.pending=false;});
   }
-  const counts = cache.rows?.map(row => {
-    const productKey = row.lang + ':PRODUCT';
-    const optionKey = row.lang + ':OPTION';
-    return {
-      lang: row.lang, priority: row.priority,
-      products: row.products === null ? null : remainingEstimate(row.products, saved[productKey], cache.baseline[productKey]),
-      options: row.options === null ? null : remainingEstimate(row.options, saved[optionKey], cache.baseline[optionKey])
-    };
-  });
   return {
     mode: 'PC', progress, activityAt: activity?.updated_at || null,
-    counts: counts || null, countedAt: cache.countedAt || null,
+    counts: cache.rows || null, countedAtByType: cache.countedAtByType || {},
     counting: cache.pending, countFailed: cache.failed, countCoverage: cache.coverage || null
   };
 }
