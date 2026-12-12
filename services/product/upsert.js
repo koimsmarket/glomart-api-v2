@@ -8,7 +8,7 @@ const keyword=require('./keyword');
 const {normalizeMallCategoryJson,pickMallCategoryLeaf}=require('./search_category');
 const {normalizeOptionJson,makeProductOptionLinkJson,upsertProductOptions,reconcileCoupangProductUrl}=require('./option');
 const {recordCoupangIids}=require('./iid_history');
-const {resetProductName,withSourceTransaction}=require('./i18n_source_sync');
+const {resetProductName,withSourceTransaction,norm:sourceNorm}=require('./i18n_source_sync');
 const {normalizeThumbJson,normalizeDetailJson,detailSignalStats,applyDetailPatch}=require('./detail');
 const {cleanText,toInt,resolveUnitPriceSource,normalizeProductPayload,pickPrice,pickNormalPrice,pickFinalSupplyPrice,pickDiscountPrice,pickDeliveryFee,pickDeliveryText,pickDeliveryType,pickReviewCount,pickMallSalesCount,pickRatingScore,cleanDupMallProductName,pickProductUrl,buildProductUrlFromId,pickThumbUrl,pickSupplierName,pickSupplierId,isStandardCoupangSupplier,pickAny,sourceMallFrom,sourceUidFrom,safeJsonString,compactError,pickTaxType,ensureProductLightJsonColumns,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,pickReturnShippingFee,normalizeUrl}=shared;
 
@@ -364,6 +364,11 @@ async function upsertProduct(pool, raw, parent={}){
         const before=await db.query('SELECT product_name FROM public.gm_product WHERE product_uid=$1 FOR UPDATE',[id.uid]);
         const result=await db.query(sql,vals);
         await resetProductName(db,result.rows[0],before.rows[0]);
+        const saved=result.rows[0];
+        if(parent.recordDynamicSource&&saved?.inserted&&saved.product_id&&saved.product_name){
+          await parent.recordDynamicSource(db,{type:'PRODUCT',code:saved.product_id,
+            source_text:sourceNorm(saved.product_name)});
+        }
         return result;
       });
     }else r=await pool.query(sql, vals);
@@ -391,6 +396,7 @@ async function upsertProduct(pool, raw, parent={}){
   try{
     option_result = await upsertProductOptions(pool, id, optionJson, p, parent);
   }catch(e){
+    if(e.code==='GM_DYNAMIC_SOURCE_WRITE')throw e;
     option_result = { received:optionCount, inserted:0, updated:0, skipped:optionCount, nonactive:0, balance_ok:false, errors:[compactError(e)], error:compactError(e) };
     console.error('[GM_PRODUCT_OPTION_UPSERT_ERROR]', Object.assign({ uid:id.uid, mall_code:id.mallCode, product_id:id.productId, option_count:optionCount }, compactError(e)));
   }

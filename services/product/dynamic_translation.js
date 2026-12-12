@@ -1,0 +1,251 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+const { LANGS, norm, origin, resolveOption } = require('./i18n_source_sync');
+const { save } = require('./i18n_upload');
+
+const primary = new Set(['en','uz','ne','km','mn','my','kk','si','lo']);
+const fixedPivot = new Set(['uz','ne','mn','my']);
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+let cleanupAfter=0;
+const waiters=new Set();
+
+function wakeWorkers(){
+  for(const wake of waiters)wake();
+}
+
+function waitForWork(ms,signal){
+  if(signal?.aborted)return Promise.resolve();
+  return new Promise(resolve=>{
+    const timer=setTimeout(wake,ms);
+    function wake(){
+      clearTimeout(timer);
+      waiters.delete(wake);
+      signal?.removeEventListener('abort',wake);
+      resolve();
+    }
+    waiters.add(wake);
+    signal?.addEventListener('abort',wake,{once:true});
+  });
+}
+
+async function maintainWorker(pool,body,release=false){
+  const {workerId}=body||{};
+  if(!uuid.test(workerId))return {invalid:true};
+  const sql=release
+    ?`UPDATE gm_dynamic_translation_job SET state='waiting',available_at=now(),
+       worker_id=NULL,lease_token=NULL,lease_until=NULL,updated_at=now()
+       WHERE worker_id=$1 AND state='leased'`
+    :`UPDATE gm_dynamic_translation_job SET lease_until=now()+interval '8 seconds'
+       WHERE worker_id=$1 AND state='leased' AND lease_until>now()`;
+  const result=await pool.query(sql,[workerId]);
+  if(release&&result.rowCount)wakeWorkers();
+  return {count:result.rowCount};
+}
+const maxActive = Math.max(1, Math.min(100, Number.parseInt(process.env.GM_DYNAMIC_MAX_ACTIVE, 10) || 10));
+
+function searchId(value) {
+  const id = String(value || '').trim().replace(/_C\d{1,4}$/i, '').replace(/_CPKR$/i, '');
+  return /^[a-z0-9_.:-]{1,160}$/i.test(id) ? id : '';
+}
+
+function usesPivot(lang, policy) {
+  return fixedPivot.has(lang) || (['hi','ur'].includes(lang) &&
+    (policy.indic_languages?.[lang] || policy.language_engines?.[lang]) === 'indictrans2');
+}
+
+async function noteInserted(pool, requestId, items) {
+  const id=searchId(requestId);
+  if (!id || !items.length) return;
+  await pool.query(`INSERT INTO gm_dynamic_search_source(search_id,type,mall_code,code,source_text,parent_code)
+    SELECT $1,type,'CPKR',code,source_text,parent_code
+    FROM jsonb_to_recordset($2::jsonb) AS x(type text,code text,source_text text,parent_code text)
+    WHERE length(source_text) BETWEEN 1 AND 4000
+    ON CONFLICT DO NOTHING`, [id, JSON.stringify(items)]);
+}
+
+async function getPolicy(pool) {
+  const {rows}=await pool.query("SELECT config_value FROM gm_runtime_config WHERE config_key='translation_engine_policy'");
+  return JSON.parse(rows[0]?.config_value || '{}');
+}
+
+async function request(pool, body) {
+  const {lang, reason, items}=body || {};
+  const id=searchId(body?.searchId);
+  if (!id || !LANGS.includes(lang) || lang==='ko' || !['429','offline'].includes(reason) ||
+      !Array.isArray(items) || !items.length || items.length>100 ||
+      items.some(x=>!x||!['PRODUCT','OPTION'].includes(x.type)||typeof x.code!=='string'||x.code.length>160||
+        typeof x.source_text!=='string'||!x.source_text||x.source_text.length>4000)) return {invalid:true};
+  const policy=await getPolicy(pool);
+  if (reason==='offline' && !(policy.google===false && (policy.android||policy.model&&policy.model!=='off'))) return {invalid:true};
+  const pivot=usesPivot(lang,policy);
+  const {rows}=await pool.query(`WITH requested AS (
+    SELECT DISTINCT s.type,s.mall_code,s.code,s.source_text
+    FROM gm_dynamic_search_source s
+    JOIN jsonb_to_recordset($2::jsonb) AS x(type text,code text,source_text text)
+      ON x.type=s.type AND x.code=s.code AND x.source_text=s.source_text
+    WHERE s.search_id=$1 AND s.created_at>now()-interval '15 minutes'
+  ), related AS (
+    SELECT * FROM requested
+    UNION
+    SELECT s.type,s.mall_code,s.code,s.source_text FROM gm_dynamic_search_source s
+    JOIN jsonb_to_recordset($2::jsonb) AS x(type text,code text,source_text text)
+      ON x.type='PRODUCT' AND x.code=s.parent_code
+    WHERE s.search_id=$1 AND s.type='OPTION' AND s.created_at>now()-interval '15 minutes'
+  ), candidates AS (
+    SELECT *, $3::text lang, $4::smallint priority, $5::boolean AND source_text ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' pivot
+    FROM related
+    UNION ALL
+    SELECT *, 'en', 0, false FROM related
+    WHERE $5 AND source_text ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]'
+  ), queued AS (
+    INSERT INTO gm_dynamic_translation_job(type,mall_code,code,source_text,lang,priority,pivot)
+    SELECT type,mall_code,code,source_text,lang,priority,pivot FROM candidates
+    ON CONFLICT (type,mall_code,code,(md5(source_text)),lang) DO NOTHING
+  )
+  SELECT r.type,r.code,j.state,j.result
+  FROM requested r LEFT JOIN gm_dynamic_translation_job j ON j.type=r.type AND j.mall_code=r.mall_code
+    AND j.code=r.code AND j.source_text=r.source_text AND j.lang=$3`, [id,JSON.stringify(items.map(x=>({...x,source_text:norm(x.source_text)}))),lang,primary.has(lang)?1:2,pivot]);
+  if(rows.some(row=>row.state==null))wakeWorkers();
+  return {accepted:rows};
+}
+
+// Check the current source and its translation before spending a PC request.
+async function stored(pool, job) {
+  const option=job.type==='OPTION';
+  const mapping=option?await resolveOption(pool,job.mall_code,job.code):null;
+  if(option&&!mapping.ok)return {obsolete:true};
+  const translationCode=option?mapping.pi_vi:job.code;
+  const sourceTable=option?'gm_product_option':'gm_product';
+  const sourceKey=option?'pi_ii_vi':'product_id';
+  const sourceField=option?'option_display_name':'product_name';
+  const translationTable=option?'gm_option_translation':'gm_product_translation';
+  const translationKey=option?'pi_vi':'product_id';
+  const {rows}=await pool.query(`SELECT s.${sourceField} AS original, to_jsonb(t) AS translated
+    FROM public.${sourceTable} s LEFT JOIN public.${translationTable} t
+       ON t.mall_code=s.mall_code AND t.${translationKey}=$3
+    WHERE s.mall_code=$1 AND s.${sourceKey}=$2 LIMIT 2`,[job.mall_code,job.code,translationCode]);
+  const source=origin(job.source_text);
+  if(rows.length!==1 || !source || source===job.lang || norm(rows[0].original)!==job.source_text)return {obsolete:true};
+  const row=rows[0].translated;
+  const text=norm(row?.[job.lang]);
+  const stamp=row?.translation_source?.['__original_'+job.lang];
+  return {source,text:text && text!==job.source_text && norm(row?.[source])===job.source_text &&
+    (stamp?norm(stamp)===job.source_text:row?.translation_status!=='U') &&
+    (job.lang==='en'||row?.translation_source?.[job.lang]!=='OFF')?text:''};
+}
+
+async function claimOnce(pool, body) {
+  const {workerId, count}=body || {};
+  if(!uuid.test(workerId)||!Number.isInteger(count)||count<1||count>30)return {invalid:true};
+  if(Date.now()>=cleanupAfter){
+    cleanupAfter=Date.now()+60000;
+    void pool.query(`WITH expired AS (
+      SELECT ctid FROM gm_dynamic_search_source WHERE created_at<now()-interval '1 hour' LIMIT 5000
+    ), old_jobs AS (
+      SELECT id FROM gm_dynamic_translation_job WHERE state IN ('done','failed') AND updated_at<now()-interval '1 day' LIMIT 5000
+    ), removed AS (
+      DELETE FROM gm_dynamic_search_source WHERE ctid IN(SELECT ctid FROM expired)
+    )
+    DELETE FROM gm_dynamic_translation_job WHERE id IN(SELECT id FROM old_jobs)
+      AND state IN ('done','failed') AND updated_at<now()-interval '1 day'`).catch(error=>console.warn('[GM_DYNAMIC_CLEANUP]',error.code||error.name));
+  }
+  const client=await pool.connect();
+  let jobs;
+  const token=randomUUID();
+  try{
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('gm_dynamic_translation_claim'))");
+    const {rows}=await client.query(`WITH capacity AS (
+      SELECT LEAST($2, $3-count(*)::int, $2-(count(*) FILTER(WHERE worker_id=$1))::int) AS capacity
+      FROM gm_dynamic_translation_job WHERE state='leased' AND lease_until>now()
+    ), picked AS (
+      SELECT j.id,p.result AS pivot_text,p.state AS pivot_state
+      FROM gm_dynamic_translation_job j
+      LEFT JOIN gm_dynamic_translation_job p ON j.pivot AND p.lang='en' AND p.type=j.type
+        AND p.mall_code=j.mall_code AND p.code=j.code AND p.source_text=j.source_text
+      WHERE ((j.state='waiting' AND (j.available_at<=now() OR j.worker_id IS DISTINCT FROM $1::uuid))
+          OR (j.state='leased' AND j.lease_until<=now()))
+        AND (NOT j.pivot OR p.state IN ('done','failed'))
+      ORDER BY j.priority,j.available_at,j.id
+      LIMIT (SELECT GREATEST(capacity,0) FROM capacity) FOR UPDATE OF j SKIP LOCKED
+    )
+    UPDATE gm_dynamic_translation_job j SET state='leased', worker_id=$1, lease_token=$4,
+      lease_until=now()+interval '8 seconds',updated_at=now()
+    FROM picked WHERE j.id=picked.id RETURNING j.*,picked.pivot_text,picked.pivot_state`,[workerId,count,maxActive,token]);
+    jobs=rows;
+    await client.query('COMMIT');
+  }catch(error){await client.query('ROLLBACK');throw error;}
+  finally{client.release();}
+  const tasks=[];
+  for (const job of jobs) {
+    const known=await stored(pool,job);
+    if(known.text||known.obsolete||job.pivot_state==='failed'){
+      await settle(pool,{workerId,token,id:job.id,internal:true,
+        text:known.text,error:known.text?'':known.obsolete?'SOURCE_CHANGED':'PIVOT_FAILED'});
+    }else{
+      tasks.push({id:job.id,token,lang:job.lang,sourceLang:job.pivot?'en':known.source,text:job.pivot?job.pivot_text:job.source_text});
+    }
+  }
+  return {tasks};
+}
+
+async function claim(pool,body,signal){
+  const deadline=Date.now()+12000;
+  while(!signal?.aborted){
+    const result=await claimOnce(pool,body);
+    if(signal?.aborted){
+      if(result.tasks?.length)await maintainWorker(pool,body,true);
+      break;
+    }
+    if(result.invalid||result.tasks.length||Date.now()>=deadline)return result;
+    await waitForWork(1000,signal);
+  }
+  return {tasks:[]};
+}
+
+async function settle(pool, body) {
+  const {workerId,token,id,internal}=body;
+  if(!uuid.test(workerId)||!uuid.test(token)||!/^\d{1,18}$/.test(String(id)))return {invalid:true};
+  const text=norm(body.text);
+  if(text.length>10000||(!text&&!body.error))return {invalid:true};
+  const client=await pool.connect();
+  try{
+    await client.query('BEGIN');
+    const lock=await client.query(`SELECT * FROM gm_dynamic_translation_job WHERE id=$1 AND worker_id=$2
+      AND lease_token=$3 AND state='leased' AND lease_until>now() FOR UPDATE`,[id,workerId,token]);
+    const job=lock.rows[0];
+    if(!job){await client.query('COMMIT');return {expired:true};}
+    if(text){
+      // Translation and job completion commit together on the lease's connection.
+      if(!internal){
+        const known=await stored(client,job);
+        if(known.obsolete){
+          await client.query("UPDATE gm_dynamic_translation_job SET state='failed',last_error='SOURCE_CHANGED',updated_at=now() WHERE id=$1",[id]);
+          await client.query('COMMIT');
+          return {obsolete:true};
+        }
+        await save(pool,{type:job.type,mall_code:job.mall_code,code:job.code,source_text:job.source_text,
+          translations:[{lang:job.lang,text,source:'ON',engine:'G'}]},{client});
+      }
+      const result=internal?text:(await stored(client,job)).text;
+      if(!result)throw Error('TRANSLATION_NOT_STORED');
+      await client.query("UPDATE gm_dynamic_translation_job SET state='done', result=$2,updated_at=now() WHERE id=$1",[id,result]);
+    }else{
+      const error=String(body.error).slice(0,200);
+      await client.query(`UPDATE gm_dynamic_translation_job SET
+        state=CASE WHEN $3 OR (last_error=$2 AND error_count>=2) THEN 'failed' ELSE 'waiting' END,
+        error_count=CASE WHEN last_error=$2 THEN error_count+1 ELSE 1 END,last_error=$2,
+        available_at=now()+interval '60 seconds',updated_at=now()
+        WHERE id=$1`,[id,error,!!internal]);
+    }
+    await client.query('COMMIT');
+    wakeWorkers();
+    return {completed:true};
+  }catch(error){await client.query('ROLLBACK');throw error;}
+  finally{client.release();}
+}
+
+module.exports={noteInserted,request,claim,settle,usesPivot,searchId,
+  heartbeat:(pool,body)=>maintainWorker(pool,body),
+  release:(pool,body)=>maintainWorker(pool,body,true)};

@@ -275,4 +275,22 @@ router.post('/api/gm/builder/config/version-control/:name',async(req,res)=>{
   }catch(e){fail(res,500,'version control update failed',{detail:String(e&&e.message||e)});}
 });
 router.post('/api/gm/builder/config/gm-v2/next',(_req,res)=>fail(res,410,'Use version-control/gm_v2 with administrator reauthentication'));
+// Builder requests are authenticated by the existing admin session middleware.
+for(const action of ['claim','settle','heartbeat','release']){
+  router.post('/api/gm/builder/config/product-translation-dynamic/'+action,async(req,res)=>{
+    try{
+      const pool=dbFrom(req);
+      const controller=new AbortController();
+      if(action==='claim')res.once('close',()=>controller.abort());
+      const result=await require('../../services/product/dynamic_translation')[action](pool,
+        {...req.body,internal:false},controller.signal);
+      if(controller.signal.aborted)return;
+      if(result.invalid)return fail(res,400,'INVALID_DYNAMIC_WORK');
+      return ok(res,result);
+    }catch(error){
+      console.warn('[GM_DYNAMIC_BUILDER]',error.code||error.name);
+      return fail(res,503,'DYNAMIC_UNAVAILABLE');
+    }
+  });
+}
 module.exports=router;

@@ -67,15 +67,15 @@ const DIGIT_BASES = [0x30,0xFF10,0x0966,0x0660,0x06F0,0x09E6,0x0E50,0x17E0,0x104
 const tagPattern = () => new RegExp(`[\\[［【]\\s*(?:GM\\s*)?([${TAG_DIGITS}]{1,4})\\s*[\\]］】]`, 'gi');
 const tagText = phrases => phrases.map((phrase, i) => `[${1001 + i}] ${phrase.text}`).join('\n');
 
-function googleUrl(text, lang) {
-  return 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=' +
+function googleUrl(text, lang, source='auto') {
+  return 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=' + encodeURIComponent(source) + '&tl=' +
     encodeURIComponent(({zh:'zh-CN',tw:'zh-TW'})[lang]||lang) + '&dt=t&q=' + encodeURIComponent(text);
 }
 
-function productBatches(candidates, lang) {
+function productBatches(candidates, lang, explicitSource) {
   const groups = new Map();
   for (const item of candidates) {
-    const source = origin(item.source_text);
+    const source = explicitSource || origin(item.source_text);
     if (!source || (item.type === 'OPTION' && source !== 'ko') ||
         item.source_text.length > LIMIT || [...item.source_text.matchAll(tagPattern())].some(match => match[1].length === 4)) continue;
     if (!groups.has(source)) groups.set(source, new Map());
@@ -139,11 +139,11 @@ function parseProductTags(data, count) {
 }
 
 
-  async function translate(phrases,lang){
+  async function translate(phrases,lang,source){
     let response;
     const stage='Google 번역 · '+(productFillLangNames[lang]||lang);
     try{
-      response=await fetch(googleUrl(tagText(phrases),lang),{
+      response=await fetch(googleUrl(tagText(phrases),lang,source),{
         method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
       });
     }catch(error){
@@ -945,3 +945,144 @@ async function saveTranslationEnginePolicy(btn){
   status.textContent='설정 저장 완료 · 실제 실행기 연결/언어팩 검증은 별도';
  }catch(e){status.textContent='저장 실패: '+String(e.message||e);}finally{btn.disabled=false;}
 }
+
+// Dynamic jobs use the same Google batch transport as the manual PC modes.
+window.addEventListener('DOMContentLoaded',()=>{
+  const start=document.getElementById('gmDynamicStart');
+  if(!start)return;
+  const stop=document.getElementById('gmDynamicStop');
+  const slots=document.getElementById('gmDynamicSlots');
+  const status=document.getElementById('gmDynamicStatus');
+  let stopRequested=false;
+  let run=null;
+  let retryTimer=null;
+  const endpoint='/api/gm/builder/config/product-translation-dynamic/';
+  async function call(action,body,signal){
+    const response=await fetch(endpoint+action,{
+      method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(18000)]):AbortSignal.timeout(18000)
+    });
+    let result;
+    try{result=await response.json();}
+    catch(cause){
+      if(response.ok)throw cause;
+      throw Object.assign(new Error('HTTP '+response.status,{cause}),{status:response.status});
+    }
+    if(!response.ok||!result.ok){
+      const error=new Error(result.error||'HTTP '+response.status);
+      error.status=response.status;
+      throw error;
+    }
+    return result;
+  }
+  async function settleTask(workerId,task,result){
+    const ack=await call('settle',{workerId,id:task.id,token:task.token,...result});
+    return Boolean(result.text&&ack.completed);
+  }
+  async function processBatch(workerId,phrases,lang,source){
+    let texts;
+    let failure;
+    try{texts=await productPcTranslation.translate(phrases,lang,source);}
+    catch(error){failure=String(error.message||error);}
+    return await Promise.allSettled(phrases.flatMap((phrase,index)=>{
+      const text=texts?.[index];
+      const result=text&&text!==phrase.text?{text}:{error:failure||'GOOGLE_TRANSLATION_EMPTY'};
+      return phrase.items.map(item=>settleTask(workerId,item.task,result));
+    }));
+  }
+  async function processTasks(workerId,tasks){
+    const groups=new Map();
+    for(const task of tasks){
+      const key=task.lang+'|'+task.sourceLang;
+      if(!groups.has(key))groups.set(key,[]);
+      groups.get(key).push({type:'PRODUCT',source_text:task.text,task});
+    }
+    const work=[];
+    for(const [key,items] of groups){
+      const [lang,source]=key.split('|');
+      const batches=productPcTranslation.batches(items,lang,source);
+      const covered=new Set(batches.flatMap(batch=>batch.flatMap(phrase=>phrase.items)));
+      for(const batch of batches)work.push(processBatch(workerId,batch,lang,source));
+      for(const item of items){
+        if(!covered.has(item))work.push(Promise.allSettled([
+          settleTask(workerId,item.task,{error:'DYNAMIC_REQUEST_TOO_LONG_OR_UNSUPPORTED'})
+        ]));
+      }
+    }
+    return (await Promise.all(work)).flat();
+  }
+  stop.addEventListener('click',()=>{
+    if(retryTimer!==null){
+      clearTimeout(retryTimer);retryTimer=null;
+      stopRequested=true;start.disabled=false;slots.disabled=false;stop.disabled=true;
+      status.textContent='중지';
+      return;
+    }
+    if(!run)return;
+    stopRequested=true;stop.disabled=true;
+    run.claim.abort();
+    void call('release',{workerId:run.workerId}).catch(()=>{});
+  });
+  start.addEventListener('click',async()=>{
+    if(!slots.reportValidity()||start.disabled)return;
+    const count=Number(slots.value);
+    if(!Number.isInteger(count)||count<1||count>30)return;
+    const workerId=crypto.randomUUID();
+    start.disabled=true;slots.disabled=true;stop.disabled=false;stopRequested=false;
+    const controller=new AbortController();
+    run={workerId,claim:controller};
+    let saved=0, active=0, failure=null, renewing=false;
+    const batches=new Set();
+    function paint(){
+      status.textContent=active?`번역 중 ${active}건 · 완료 ${saved}건`:`즉시 배정 대기 · 완료 ${saved}건`;
+    }
+    const heartbeat=setInterval(async()=>{
+      if(renewing||stopRequested)return;
+      renewing=true;
+      try{await call('heartbeat',{workerId});}
+      catch(error){failure=error;controller.abort();}
+      finally{renewing=false;}
+    },2000);
+    try{
+      paint();
+      while(!stopRequested&&!failure){
+        if(active>=count){await Promise.race(batches);continue;}
+        const {tasks}=await call('claim',{workerId,count},controller.signal);
+        if(stopRequested||failure)break;
+        if(!tasks.length)continue;
+        active+=tasks.length;
+        paint();
+        const batch=processTasks(workerId,tasks).then(results=>{
+          saved+=results.filter(r=>r.status==='fulfilled'&&r.value).length;
+          const rejected=results.find(r=>r.status==='rejected');
+          if(rejected)throw rejected.reason;
+        }).catch(error=>{
+          failure=error;controller.abort();
+        }).finally(()=>{
+          active-=tasks.length;
+          batches.delete(batch);
+          if(!stopRequested&&!failure)paint();
+        });
+        batches.add(batch);
+      }
+    }catch(error){if(!stopRequested&&!failure)failure=error;}
+    finally{
+      clearInterval(heartbeat);
+      await call('release',{workerId},AbortSignal.timeout(2000)).catch(()=>{});
+      run=null;
+      if(failure&&!stopRequested&&(!failure.status||failure.status===408||
+          failure.status===429||failure.status>=500)){
+        status.textContent='연결 복구 대기 · '+failure.message;
+        retryTimer=setTimeout(()=>{
+          retryTimer=null;
+          start.disabled=false;
+          start.click();
+        },2000);
+        stop.disabled=false;
+      }else{
+        status.textContent=failure?'연결 중단 · '+failure.message:`중지 · 완료 ${saved}건`;
+        start.disabled=false;slots.disabled=false;stop.disabled=true;
+      }
+    }
+  });
+});

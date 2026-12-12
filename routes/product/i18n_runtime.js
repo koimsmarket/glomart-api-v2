@@ -133,6 +133,17 @@ router.post('/api/gm/product/i18n/search-lookup',async(req,res)=>{
   return res.json({ok:true,results});
  }catch(e){console.error('[GM_PRODUCT_I18N_SEARCH_LOOKUP]',e.code||e.message);return fail(res,500,'LOOKUP_FAILED');}
 });
+router.post('/api/gm/product/i18n/dynamic',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ try{
+  const result=await require('../../services/product/dynamic_translation').request(db(req),req.body);
+  if(result.invalid)return fail(res,400,'INVALID_DYNAMIC_REQUEST');
+  return res.json({ok:true,...result});
+ }catch(error){
+  console.warn('[GM_DYNAMIC_REQUEST]',error.code||error.name);
+  return fail(res,503,'DYNAMIC_UNAVAILABLE');
+ }
+});
 router.post('/api/gm/product/i18n/plan',async(req,res)=>{
  res.set('Cache-Control','no-store');
  // V033: do not allocate pool connections or grant 24-language plans to old clients.

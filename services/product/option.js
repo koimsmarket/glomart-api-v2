@@ -2,7 +2,7 @@
 // GM_PRODUCT_SPLIT_V003_OPTION
 const {cleanText,parseMoney,parseMaybeJsonAny,collectPayloadContainers,normalizeUrl,pickPrice,pickNormalPrice,pickDeliveryType,pickDeliveryFee,pickDeliveryText,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,compactError,toInt}=require('./shared');
 const {recordCoupangIids}=require('./iid_history');
-const {resetOptionName,withSourceTransaction}=require('./i18n_source_sync');
+const {resetOptionName,withSourceTransaction,norm:sourceNorm}=require('./i18n_source_sync');
 
 // The search-result href belongs to its exact PID+IID+VID option.
 // Keep the original href bytes, including its actual search context.
@@ -573,13 +573,19 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
         incomingOptionUrl
       ]);
         await resetOptionName(db,r.rows[0],before.rows[0]);
+        const saved=r.rows[0];
+        if(parent.recordDynamicSource&&saved?.inserted&&saved.option_display_name){
+          await parent.recordDynamicSource(db,{type:'OPTION',code:saved.pi_ii_vi,
+            parent_code:String(opt.product_id),source_text:sourceNorm(saved.option_display_name)});
+        }
         return r;
       };
       const r=mall==='ALKR'?await withSourceTransaction(pool,writeOption):await writeOption(pool);
-      if(r.rows[0] && r.rows[0].inserted) result.inserted += 1;
+      if(r.rows[0] && r.rows[0].inserted)result.inserted += 1;
       else result.updated += 1;
       if(result.samples.length < 5) result.samples.push({ action:(r.rows[0] && r.rows[0].inserted) ? 'inserted' : 'updated', pi_ii_vi:opt.pi_ii_vi, name:opt.option_name });
     }catch(e){
+      if(e.code==='GM_DYNAMIC_SOURCE_WRITE')throw e;
       result.skipped += 1;
       result.errors.push(compactError(e));
       if(result.samples.length < 5) result.samples.push({ action:'error', pi_ii_vi:opt.pi_ii_vi, error:String(e && e.message || e) });

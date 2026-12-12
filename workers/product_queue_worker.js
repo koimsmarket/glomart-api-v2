@@ -5,6 +5,7 @@ const productService = require('../services/product/upsert');
 const searchCategory = require('../services/product/search_category');
 const searchController = require('../services/search_controller');
 const i18nUpload = require('../services/product/i18n_upload');
+const dynamicTranslation=require('../services/product/dynamic_translation');
 const {norm:translationNorm} = require('../services/product/i18n_source_sync');
 
 let started = false;
@@ -261,6 +262,16 @@ async function processRow(pool, row){
   }catch(e){queueCpSelectedCode=String(row.keyword||'').trim();console.warn('[GM_PRODUCT_QUEUE_WORKER_CATEGORY_ONCE_WARN]',{queue_id:row.queue_id,request_id:row.request_id,keyword:row.keyword,ms:Date.now()-categoryT0,error:String(e&&e.message||e)});}
   const items=sourceItems.map(item=>Object.assign({},item||{},{cp_selected_code:queueCpSelectedCode,cpSelectedCode:queueCpSelectedCode}));
   const parent={mall_code:row.mall_code,keyword:row.keyword,requestId:row.request_id,cp_selected_code:queueCpSelectedCode};
+  if(row.mall_code==='CPKR' && !String(row.request_id).startsWith('gm-requeue-missing:')){
+    parent.recordDynamicSource=async(db,item)=>{
+      try{await dynamicTranslation.noteInserted(db,row.request_id,[item]);}
+      catch(cause){
+        const error=new Error('Dynamic search source write failed',{cause});
+        error.code='GM_DYNAMIC_SOURCE_WRITE';
+        throw error;
+      }
+    };
+  }
   let saved = 0;
   let inserted = 0;
   let updated = 0;
@@ -303,6 +314,7 @@ async function processRow(pool, row){
         }
       }
     }catch(e){
+      if(e.code==='GM_DYNAMIC_SOURCE_WRITE')throw e;
       skipped += 1;
       const reason = String(e && e.message || e);
       errors.push(reason);

@@ -4,8 +4,8 @@ const {LANGS,norm,origin,resolveOption,sourceChanged:hasSourceChanged,resetRow}=
 const TARGETS={PRODUCT:{table:'gm_product_translation',key:'product_id'},OPTION:{table:'gm_option_translation',key:'pi_vi'}};
 const reMall=/^[A-Z0-9_]{2,16}$/;
 function invalid(code){const e=new Error(code);e.code=code;return e;}
-async function save(pool,input,{onlyMissing=false}={}){
- if(!pool||typeof pool.connect!=='function')throw invalid('TRANSACTION_POOL_REQUIRED');
+async function save(pool,input,{onlyMissing=false,client=null}={}){
+ if(!client&&(!pool||typeof pool.connect!=='function'))throw invalid('TRANSACTION_POOL_REQUIRED');
  const x=input||{},t=TARGETS[x.type],mall=String(x.mall_code||''),code=String(x.code||'');
  if(!t||!reMall.test(mall)||!code||code.length>255)throw invalid('INVALID_ITEM');
  const requestOriginal=norm(x.source_text);
@@ -20,9 +20,9 @@ async function save(pool,input,{onlyMissing=false}={}){
   if(engine!==null&&(!['G','A'].includes(engine)||(engine==='G')!==(source==='ON')))throw invalid('INVALID_TRANSLATION_ENTRY');
   seen.add(lang);entries.push({lang,source,text,engine});
  }
- const db=await pool.connect();
+ const db=client||await pool.connect();
  try{
-  await db.query('BEGIN');
+  if(!client)await db.query('BEGIN');
   // V027: lock source BEFORE translation. A supplier update cannot commit
   // between source validation and translation storage; delayed old results fail.
   let actual=code;
@@ -88,9 +88,9 @@ async function save(pool,input,{onlyMissing=false}={}){
    const tagged=norm(sources['__original_'+l]);
    if(value&&value!==currentOriginal&&(tagged?tagged===currentOriginal:!sourceChanged&&String(row.translation_status)!=='U')){translations[l]=value;translation_engines[l]=engines[l]==='G'||engines[l]==='A'?engines[l]:null;}
   });
-  await db.query('COMMIT');
+  if(!client)await db.query('COMMIT');
   return {ok:true,type:x.type,code:code,translation_code:actual,changed,skipped,translation_status:row.translation_status,...(delta?{translations,translation_engines}: {})};
- }catch(e){try{await db.query('ROLLBACK');}catch(_){}throw e;}
- finally{db.release();}
+ }catch(e){try{if(!client)await db.query('ROLLBACK');}catch(_){}throw e;}
+ finally{if(!client)db.release();}
 }
 module.exports={save};
