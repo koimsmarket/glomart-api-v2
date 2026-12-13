@@ -146,6 +146,55 @@ async function countPage(pool, source, mall, size) {
 
 // Exact persisted translation coverage, not sample-based extrapolation.
 // Four bounded source partitions; status requests never wait for the aggregation.
+// Exact coverage using bounded keyset pages, preserving the original all-record scope.
+async function countPartition(pool,source,mall){
+  const product=source.type==='PRODUCT';
+  const identity=product?'s.product_uid::text':'s.pi_ii_vi::text';
+  const columns=ESTIMATE_TARGETS.map(lang=>`t."${lang}"`).join(',');
+  const counts=Object.fromEntries(ESTIMATE_TARGETS.map(lang=>[lang,0]));
+  let total=0,afterCode='',afterTie='';
+  for(;;){
+    const db=await pool.connect();
+    let rows;
+    try{
+      await db.query('BEGIN READ ONLY');
+      await db.query("SET LOCAL statement_timeout = '12000ms'");
+      const predicate=product
+        ? `(s.product_id,${identity}) > ($2::text,$3::text)`
+        : `${identity} > $2::text`;
+      const order=product?`s.product_id,${identity}`:identity;
+      const params=product?[mall,afterCode,afterTie]:[mall,afterCode];
+      ({rows}=await db.query(`WITH page AS MATERIALIZED (
+        SELECT s.mall_code,${source.join} AS translation_code,
+          ${product?'s.product_id::text AS code,':''} ${identity} AS tie
+        FROM public.${source.table} s
+        WHERE s.mall_code=$1 AND ${predicate}
+        ORDER BY ${order} LIMIT 256
+      )
+      SELECT p.${product?'code,':''}p.tie,${columns}
+      FROM page p LEFT JOIN LATERAL (
+        SELECT ${ESTIMATE_TARGETS.map(lang=>`"${lang}"`).join(',')}
+        FROM public.${source.translation} t
+        WHERE t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
+        LIMIT 1
+      ) t ON TRUE ORDER BY ${product?'p.code,':''}p.tie`,params));
+      await db.query('COMMIT');
+    }catch(error){
+      try{await db.query('ROLLBACK');}catch(_){}
+      throw error;
+    }finally{db.release();}
+    for(const row of rows){
+      total++;
+      for(const lang of ESTIMATE_TARGETS)if(norm(row[lang]))counts[lang]++;
+    }
+    if(rows.length<256)break;
+    const last=rows[rows.length-1];
+    afterCode=product?last.code:last.tie;
+    afterTie=last.tie;
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  return {total,counts};
+}
 async function estimateMissing(pool,cache){
   const counts=new Map(ESTIMATE_TARGETS.map(lang=>[lang,{
     lang,priority:PRIMARY_TARGETS.includes(lang)?1:2,
@@ -158,31 +207,30 @@ async function estimateMissing(pool,cache){
     const suffix=product?'Products':'Options';
     const missing=product?'products':'options';
     for(const mall of ['CPKR','ALKR']){
-      const db=await pool.connect();
       try{
-        await db.query('BEGIN READ ONLY');
-        await db.query("SET LOCAL statement_timeout = '90000ms'");
-        const fields=ESTIMATE_TARGETS.map((lang,i)=>
-          `count(*) FILTER (WHERE NULLIF(btrim(t."${lang}"),'') IS NOT NULL)::bigint AS t${i}`
-        ).join(',');
-        const result=await db.query(`SELECT count(*)::bigint AS total,${fields}
-          FROM public.${source.table} s LEFT JOIN public.${source.translation} t
-          ON t.mall_code=s.mall_code AND t.${source.key}=${source.join}
-          WHERE s.mall_code=$1`,[mall]);
-        await db.query('COMMIT');
-        const row=result.rows[0];
-        const total=Number(row.total);
-        for(let i=0;i<ESTIMATE_TARGETS.length;i++){
-          const item=counts.get(ESTIMATE_TARGETS[i]);
-          const translated=Number(row['t'+i]);
-          item['translated'+suffix]+=translated;
-          item[missing]+=total-translated;
+        const result=await countPartition(pool,source,mall);
+        for(const lang of ESTIMATE_TARGETS){
+          const item=counts.get(lang);
+          item['translated'+suffix]+=result.counts[lang];
+          item[missing]+=result.total-result.counts[lang];
         }
         coverage[missing]++;
       }catch(error){
-        try{await db.query('ROLLBACK');}catch(_){}
-        console.warn('[GM_PRODUCT_TRANSLATION_EXACT]',mall,source.type,error.code||error.name);
-      }finally{db.release();}
+        console.warn('[GM_PRODUCT_TRANSLATION_EXACT_PAGE]',mall,source.type,error.code||error.name);
+      }
+    }
+    // Make a fully completed source type visible without waiting for the other type.
+    if(coverage[missing]===2){
+      const updated=Array.from(counts.values()).map(row=>{
+        const old=previous.get(row.lang);
+        const other=product?'options':'products';
+        const otherSuffix=product?'Options':'Products';
+        row[other]=old?.[other]??null;
+        row['translated'+otherSuffix]=old?.['translated'+otherSuffix]??null;
+        return row;
+      });
+      cache.rows=updated;
+      cache.countedAtByType={...cache.countedAtByType,[missing]:new Date().toISOString()};
     }
   }
   cache.failed=coverage.products<2||coverage.options<2;
@@ -308,6 +356,7 @@ async function savePc(pool, input) {
   }
   const byType = { PRODUCT: 0, OPTION: 0 };
   let saved = 0, skipped = 0, rejected = 0;
+  const rejectReasons = Object.create(null);
   try {
     for (const item of items) {
       try {
@@ -324,6 +373,7 @@ async function savePc(pool, input) {
         if (!skipCodes.has(error.code)) throw error;
         skipped++;
         rejected++;
+        rejectReasons[error.code] = (rejectReasons[error.code] || 0) + 1;
       }
     }
   } finally {
@@ -331,7 +381,7 @@ async function savePc(pool, input) {
       lang, trigger: 'PC', state: 'WAITING', saved, firstProduct: norm(firstProduct).slice(0, 4000)
     }, saved, byType);
   }
-  return { saved, skipped, rejected };
+  return { saved, skipped, rejected, rejectReasons };
 }
 
 module.exports = {

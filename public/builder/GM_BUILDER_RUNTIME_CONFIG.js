@@ -253,9 +253,8 @@ async function retrySinglePcOperation(operation,run,status){
       if(error.status===400)throw error;
       const key=error.message;
       const count=(failures.get(key)||0)+1;
-      if(count>=3)throw Error(key+' · 동일 오류 3회 발생',{cause:error});
       failures.set(key,count);
-      status.textContent=key+` · 동일 오류 ${count}/3 · 60초 후 재시도 · 저장 ${run.saved}건`;
+      status.textContent=key+` · 오류 ${count}회 · 60초 후 자동 재시도 · 저장 ${run.saved}건`;
       await new Promise(resolve=>{
         const timer=setTimeout(finish,60000);
         function finish(){
@@ -323,6 +322,12 @@ async function translatePcProductBatch(batch,password,run,status){
         run.saved+=Number(result.saved||0);
         run.skipped+=Number(result.skipped||0);
         run.rejected+=Number(result.rejected||0);
+        if(result.rejectReasons){
+          run.rejectReasons??={};
+          for(const [code,value] of Object.entries(result.rejectReasons))
+            run.rejectReasons[code]=(run.rejectReasons[code]||0)+Number(value||0);
+          status.textContent+=' · 저장 제외 사유 '+Object.entries(run.rejectReasons).map(([code,n])=>code+':'+n).join(', ');
+        }
       }
     }
   }
@@ -435,7 +440,7 @@ async function runPcProductGroup(priority,lang,controls){
     const summary=` · ${run.batches}저장 묶음 · 저장 ${run.saved}건`+
       (run.unconfirmed?` · 번역 미확인 ${run.unconfirmed}건`:'')+
       (run.skipped?` · 저장 제외 ${run.skipped}건`:'')+
-      (run.rejected?`(DB 거절 ${run.rejected}건)`:'');
+      (run.rejected?`(저장 거절 ${run.rejected}건 · ${Object.entries(run.rejectReasons||{}).map(([code,n])=>code+':'+n).join(', ')})`:'');
     status.textContent=group+(run.stopping?' · PC 번역 중지':run.unconfirmed||run.rejected?' · 순회 종료, 미번역 남음':' · 전체 순회 완료')+summary;
   }catch(error){
     status.textContent=group+(run.stopping?' · PC 번역 중지':' · PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
