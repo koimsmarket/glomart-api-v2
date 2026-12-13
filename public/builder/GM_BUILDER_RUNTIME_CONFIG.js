@@ -619,29 +619,30 @@ async function loadProductFillProgress(){
       '최근 저장 묶음 첫 상품 · '+progress.firstProduct:'';
     const scan=data.scan||{};
     const scanStatus=document.getElementById('gmProductFillScanStatus');
+    const totals=scan.byType||{};
+    const p=totals.PRODUCT||{},o=totals.OPTION||{};
+    const fmt=value=>value==null?'—':count(value);
     scanStatus.textContent=scan.unavailable==='MIGRATION_153_REQUIRED'
       ? '스캔 DB 준비 필요 · migration 153 적용 여부 확인'
-      : '전체 레코드 '+(scan.total==null?'집계 중':count(scan.total)+'건')+
-      ' · 스캔 완료 '+count(scan.scanned)+'건'+
-      (scan.total_at?' · 전체 기준 '+productFillTime(scan.total_at):'');
+      : '전체 상품 '+fmt(p.total)+'건 / 옵션 '+fmt(o.total)+'건 · 스캔 상품 '+fmt(p.scanned)+
+        '건 / 옵션 '+fmt(o.scanned)+'건'+
+        (scan.total_at?' · 전체 기준 '+productFillTime(scan.total_at):'');
     const countsStatus=document.getElementById('gmProductFillCountsStatus');
     const rows=data.counts;
     const times=data.countedAtByType||{};
-    const dates=[['상품명',times.products],['옵션명',times.options]]
+    const dates=[['상품',times.products],['옵션',times.options]]
       .filter(([,at])=>at).map(([label,at])=>label+' '+productFillTime(at));
-    countsStatus.textContent='표본 추정치'+(dates.length?' · 기준 '+dates.join(' / ')+' (KST)':'')+
-      (data.counting?' · 집계 중':data.countFailed?' · 일부 또는 전체 집계 실패, 이전 수치가 있으면 표시':'');
+    countsStatus.textContent='실제 DB 번역 저장 기준 · 번역/미번역은 전체 레코드 기준'+
+      (dates.length?' · 집계 '+dates.join(' / ')+' (KST)':' · 최초 집계 대기')+
+      (data.counting?' · 집계 중':data.countFailed?' · 일부 집계 실패, 미확인 수치는 — 표시':'');
     const table=document.getElementById('gmProductFillCounts');
     const byLang=new Map((Array.isArray(rows)?rows:[]).map(row=>[row.lang,row]));
-    const total=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)?a+b:null;
-    const keys=['translatedProducts','products','translatedOptions','options','refresh','offline'];
+    const keys=['translatedProducts','translatedOptions','products','options'];
     table.innerHTML=Object.entries(productFillLangNames).map(([lang,name])=>{
-      const data=byLang.get(lang)||{};
-      const row={...data,refresh:total(data.refreshProducts,data.refreshOptions),
-        offline:total(data.offlineProducts,data.offlineOptions)};
+      const item=byLang.get(lang)||{};
+      const values=[p.total,o.total,p.scanned,o.scanned,...keys.map(key=>item[key])];
       return `<tr><th scope="row">${cfgEsc(name)}</th>`+
-        keys.map(key=>`<td>${Number.isFinite(row?.[key])?count(row[key]):'—'}</td>`).join('')+
-        `<td>${count(scan.languages?.[lang]?.found)}</td><td>${count(scan.languages?.[lang]?.pending)}</td></tr>`;
+        values.map(value=>`<td>${fmt(value)}</td>`).join('')+'</tr>';
     }).join('');
   }catch(error){
     activity.textContent='진행 상태 조회 실패 · '+(error?.message||'서버 오류');

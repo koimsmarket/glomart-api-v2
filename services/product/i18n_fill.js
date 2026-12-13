@@ -144,58 +144,63 @@ async function countPage(pool, source, mall, size) {
   }finally{db.release();}
 }
 
+// Exact persisted translation coverage, not sample-based extrapolation.
+// Four bounded source partitions; status requests never wait for the aggregation.
 async function estimateMissing(pool,cache){
-  const counts=ESTIMATE_TARGETS.map(lang=>({lang,priority:PRIMARY_TARGETS.includes(lang)?1:2,
-    products:0,options:0,translatedProducts:0,translatedOptions:0,
-    refreshProducts:0,refreshOptions:0,offlineProducts:0,offlineOptions:0}));
+  const counts=new Map(ESTIMATE_TARGETS.map(lang=>[lang,{
+    lang,priority:PRIMARY_TARGETS.includes(lang)?1:2,
+    translatedProducts:0,translatedOptions:0,products:0,options:0
+  }]));
   const coverage={products:0,options:0};
+  const previous=new Map((cache.rows||[]).map(row=>[row.lang,row]));
   for(const source of SOURCES){
     const product=source.type==='PRODUCT';
-    const missing=product?'products':'options';
     const suffix=product?'Products':'Options';
+    const missing=product?'products':'options';
     for(const mall of ['CPKR','ALKR']){
+      const db=await pool.connect();
       try{
-        let sample;
-        try{sample=await countPage(pool,source,mall,256);}
-        catch(error){if(error.code!=='57014')throw error;sample=await countPage(pool,source,mall,64);}
-        coverage[missing]++;
-        for(const sampleRow of sample.rows){
-          const original=norm(sampleRow.original);
-          for(const row of counts){
-            if(!eligible(source,original,row.lang))continue;
-            const kind=classify(sampleRow,original,row.lang);
-            if(kind==='missing')row[missing]+=sample.scale;
-            else if(kind==='refresh')row['refresh'+suffix]+=sample.scale;
-            else{
-              row['translated'+suffix]+=sample.scale;
-              if(kind==='offline')row['offline'+suffix]+=sample.scale;
-            }
-          }
+        await db.query('BEGIN READ ONLY');
+        await db.query("SET LOCAL statement_timeout = '90000ms'");
+        const fields=ESTIMATE_TARGETS.map((lang,i)=>
+          `count(*) FILTER (WHERE NULLIF(btrim(t."${lang}"),'') IS NOT NULL)::bigint AS t${i}`
+        ).join(',');
+        const result=await db.query(`SELECT count(*)::bigint AS total,${fields}
+          FROM public.${source.table} s LEFT JOIN public.${source.translation} t
+          ON t.mall_code=s.mall_code AND t.${source.key}=${source.join}
+          WHERE s.mall_code=$1`,[mall]);
+        await db.query('COMMIT');
+        const row=result.rows[0];
+        const total=Number(row.total);
+        for(let i=0;i<ESTIMATE_TARGETS.length;i++){
+          const item=counts.get(ESTIMATE_TARGETS[i]);
+          const translated=Number(row['t'+i]);
+          item['translated'+suffix]+=translated;
+          item[missing]+=total-translated;
         }
+        coverage[missing]++;
       }catch(error){
-        console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]',mall,source.type,error.code||error.name);
-      }
+        try{await db.query('ROLLBACK');}catch(_){}
+        console.warn('[GM_PRODUCT_TRANSLATION_EXACT]',mall,source.type,error.code||error.name);
+      }finally{db.release();}
     }
   }
-  // Never present a partial marketplace count as the combined total.
   cache.failed=coverage.products<2||coverage.options<2;
-  if(coverage.products===2||coverage.options===2){
-    const prior=new Map((cache.rows||[]).map(row=>[row.lang,row]));
-    cache.rows=counts.map(row=>{
-      const old=prior.get(row.lang);
-      for(const [field,suffix] of [['products','Products'],['options','Options']]){
-        for(const key of [field,'translated'+suffix,'refresh'+suffix,'offline'+suffix]){
-          row[key]=coverage[field]===2?Math.round(row[key]):old?.[key]??null;
-        }
+  cache.rows=Array.from(counts.values()).map(row=>{
+    const old=previous.get(row.lang);
+    for(const [field,suffix] of [['products','Products'],['options','Options']]){
+      if(coverage[field]!==2){
+        row[field]=old?.[field]??null;
+        row['translated'+suffix]=old?.['translated'+suffix]??null;
       }
-      return row;
-    });
-    const at=new Date().toISOString();
-    cache.countedAtByType={
-      products:coverage.products===2?at:cache.countedAtByType?.products??null,
-      options:coverage.options===2?at:cache.countedAtByType?.options??null
-    };
-  }
+    }
+    return row;
+  });
+  const at=new Date().toISOString();
+  cache.countedAtByType={
+    products:coverage.products===2?at:cache.countedAtByType?.products??null,
+    options:coverage.options===2?at:cache.countedAtByType?.options??null
+  };
   cache.coverage=coverage;
 }
 
@@ -213,7 +218,7 @@ async function status(pool) {
     cache = { attempted: 0, pending: false, failed: false, rows: null };
     countCache.set(pool, cache);
   }
-  if (!cache.pending && now - cache.attempted >= 300000) {
+  if (!cache.pending && now - cache.attempted >= 600000) {
     cache.attempted = now;
     cache.pending = true;
     void estimateMissing(pool, cache).catch(error => {

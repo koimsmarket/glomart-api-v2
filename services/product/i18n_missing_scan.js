@@ -153,6 +153,9 @@ async function status(pool, jobs) {
     SELECT (SELECT coalesce(sum(scanned),0) FROM public.gm_builder_missing_scan)::text AS scanned,
       (SELECT CASE WHEN count(total)=4 THEN sum(total)::text END FROM public.gm_builder_missing_scan) AS total,
       (SELECT max(total_at) FROM public.gm_builder_missing_scan) AS total_at,
+      (SELECT coalesce(jsonb_object_agg(kind, jsonb_build_object('scanned',scanned,'total',total)),'{}'::jsonb)
+        FROM (SELECT kind,sum(scanned) AS scanned,CASE WHEN count(total)=2 THEN sum(total) END AS total
+              FROM public.gm_builder_missing_scan GROUP BY kind) k) AS "byType",
       (SELECT coalesce(jsonb_object_agg(lang,jsonb_build_object('found',found,'pending',pending)),'{}')
        FROM public.gm_builder_missing_counts) AS languages`);
   const last = Math.max(totalRefresh.get(pool) ?? 0, new Date(rows[0].total_at ?? 0).getTime());
