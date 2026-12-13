@@ -1,6 +1,9 @@
 'use strict';
 
 const totalRefresh = new WeakMap();
+// Independent, server-owned scan. Translation browser sessions are not required.
+const workers = new WeakMap();
+const WORKER_TAG = '[GM_MISSING_SCAN_WORKER_V004]';
 const { norm, origin } = require('./i18n_source_sync');
 
 async function scanPage(pool, jobs, languages, cutoff) {
@@ -10,14 +13,14 @@ async function scanPage(pool, jobs, languages, cutoff) {
     const lock = await db.query('SELECT pg_try_advisory_xact_lock(153, 1) AS won');
     if (!lock.rows[0].won) {
       await db.query('COMMIT');
-      return false;
+      return {done:false,locked:true};
     }
     const states = await db.query('SELECT *, last_created::text AS last_created_text, covered_until::text AS covered_until_text FROM public.gm_builder_missing_scan');
     const job = jobs.find(({source,mall}) => !states.rows.some(row =>
       row.kind === source.type && row.mall_code === mall && row.covered_until_text !== '-infinity' && row.covered_until_text >= cutoff));
     if (!job) {
       await db.query('COMMIT');
-      return true;
+      return {done:true,locked:false};
     }
     const {source,mall} = job;
     const product = source.type === 'PRODUCT';
@@ -71,7 +74,7 @@ async function scanPage(pool, jobs, languages, cutoff) {
     [source.type,mall,last?.registered_at ?? state?.last_created_text ?? '-infinity',
       last?.source_id ?? state?.last_id ?? '',rows.length<256 ? cutoff : (state?.covered_until_text ?? '-infinity'),rows.length]);
     await db.query('COMMIT');
-    return false;
+    return {done:false,locked:false,kind:source.type,mall,scanned:rows.length};
   } catch (error) {
     await db.query('ROLLBACK');
     throw error;
@@ -105,7 +108,8 @@ async function nextMissing(pool, jobs, languages, lang, position, cutoff) {
   let {rows} = await query();
   let done = false;
   if (!rows.length) {
-    done = await scanPage(pool,jobs,languages,cutoff);
+    const scan = await scanPage(pool,jobs,languages,cutoff);
+    done = scan.done;
     ({rows} = await query());
   }
   return {rows,done:done && rows.length===0};
@@ -161,4 +165,44 @@ async function status(pool, jobs) {
   return rows[0];
 }
 
-module.exports = { nextMissing, status };
+
+/** Runs until all four source partitions are covered; no dependency on pc-next. */
+function startWorker(pool, jobs, languages) {
+  if (workers.has(pool)) return;
+  const worker = {running:true, timer:null, cutoff:null, errors:0};
+  workers.set(pool,worker);
+  const schedule = (ms) => {
+    if (!worker.running) return;
+    worker.timer = setTimeout(tick,ms);
+    worker.timer.unref?.();
+  };
+  async function tick() {
+    if (!worker.running) return;
+    try {
+      const exists = await pool.query("SELECT to_regclass('public.gm_builder_missing_scan') IS NOT NULL AS scan, to_regclass('public.gm_builder_missing') IS NOT NULL AS missing, to_regclass('public.gm_builder_missing_counts') IS NOT NULL AS counts");
+      if (!Object.values(exists.rows[0]).every(Boolean)) {
+        if (worker.errors++ % 30 === 0) console.warn(WORKER_TAG,'migration 153 not ready');
+        schedule(60000);
+        return;
+      }
+      if (!worker.cutoff) worker.cutoff = (await pool.query('SELECT clock_timestamp()::timestamp::text AS cutoff')).rows[0].cutoff;
+      const result = await scanPage(pool,jobs,languages,worker.cutoff);
+      worker.errors=0;
+      if (result.done) {
+        console.log(WORKER_TAG,'complete',worker.cutoff);
+        // New source rows are covered on the next cycle; never reset cursors.
+        worker.cutoff=null;
+        schedule(60000);
+      } else {
+        schedule(result.locked ? 1500 : 50);
+      }
+    } catch (error) {
+      worker.errors++;
+      console.warn(WORKER_TAG,'error',error.code||error.name,String(error.message||'').slice(0,180));
+      schedule(Math.min(60000,5000*worker.errors));
+    }
+  }
+  schedule(5000);
+}
+
+module.exports = { nextMissing, status, startWorker };

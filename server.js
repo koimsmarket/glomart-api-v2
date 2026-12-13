@@ -1610,4 +1610,14 @@ app.use(require('./routes/message'));
 console.log('[GM_SMARTFIT_ROUTE_V001] routes/smartfit registered');
 console.log('[GM_MESSAGE_ROUTE_V002] routes/message registered');
 
-app.listen(PORT, ()=>console.log(`[${VERSION}] listening on ${PORT}`));
+app.listen(PORT, ()=>{
+  console.log(`[${VERSION}] listening on ${PORT}`);
+  // GM_MISSING_SCAN_WORKER_V004: independent of browser translation/pc-next.
+  try {
+    const fill = require('./services/product/i18n_fill');
+    const scan = require('./services/product/i18n_missing_scan');
+    scan.startWorker(pool,fill.scanJobs,fill.scanLanguages);
+  } catch(error) {
+    console.error('[GM_MISSING_SCAN_WORKER_V004] startup',error);
+  }
+});

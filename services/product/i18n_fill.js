@@ -332,5 +332,6 @@ async function savePc(pool, input) {
 module.exports = {
   KEY, COOLDOWN, PROGRESS, MANUAL, status, nextPc, savePc,
   attachSearch: display.attach,
+  scanJobs: jobs, scanLanguages: ESTIMATE_TARGETS,
   start() {}
 };
