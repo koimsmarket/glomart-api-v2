@@ -32,7 +32,11 @@ CREATE INDEX IF NOT EXISTS gm_builder_missing_translation_idx
 CREATE TABLE IF NOT EXISTS public.gm_builder_missing_counts (
   lang text PRIMARY KEY,
   found bigint NOT NULL DEFAULT 0,
-  pending bigint NOT NULL DEFAULT 0
+  pending bigint NOT NULL DEFAULT 0,
+  product_translated bigint,
+  product_missing bigint,
+  option_translated bigint,
+  option_missing bigint
 );
 
 CREATE OR REPLACE FUNCTION public.gm_builder_missing_complete() RETURNS trigger
