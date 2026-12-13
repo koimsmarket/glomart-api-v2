@@ -74,4 +74,49 @@ DROP TRIGGER IF EXISTS gm_builder_missing_complete ON public.gm_option_translati
 CREATE TRIGGER gm_builder_missing_complete AFTER INSERT OR UPDATE ON public.gm_option_translation
 FOR EACH ROW EXECUTE FUNCTION public.gm_builder_missing_complete('OPTION','pi_vi');
 
+-- Persisted translated/missing counters: update on committed translation changes.
+-- Uninitialized (NULL) columns are left untouched until the one-time bootstrap.
+CREATE OR REPLACE FUNCTION public.gm_builder_translation_count_delta() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  lang text;
+  old_text text;
+  new_text text;
+  delta bigint;
+  matches bigint;
+  translated_col text;
+  missing_col text;
+  old_json jsonb := CASE WHEN TG_OP='INSERT' THEN '{}'::jsonb ELSE to_jsonb(OLD) END;
+  new_json jsonb := to_jsonb(NEW);
+BEGIN
+  IF TG_ARGV[0]='PRODUCT' THEN
+    SELECT count(*) INTO matches FROM public.gm_product s
+    WHERE s.mall_code=NEW.mall_code AND s.product_id=NEW.product_id;
+    translated_col := 'product_translated'; missing_col := 'product_missing';
+  ELSE
+    SELECT count(*) INTO matches FROM public.gm_product_option s
+    WHERE s.mall_code=NEW.mall_code AND (s.product_id||'_'||s.vendor_item_id)=NEW.pi_vi
+      AND coalesce(s.active_yn,'Y')='Y' AND s.vendor_item_id<>'';
+    translated_col := 'option_translated'; missing_col := 'option_missing';
+  END IF;
+  IF matches=0 THEN RETURN NEW; END IF;
+  FOR lang IN SELECT c.lang FROM public.gm_builder_missing_counts c LOOP
+    old_text := btrim(coalesce(old_json->>lang,''));
+    new_text := btrim(coalesce(new_json->>lang,''));
+    IF (old_text<>'')=(new_text<>'') THEN CONTINUE; END IF;
+    delta := CASE WHEN new_text<>'' THEN matches ELSE -matches END;
+    EXECUTE format('UPDATE public.gm_builder_missing_counts SET %I=%I+$1, %I=%I-$1 WHERE lang=$2 AND %I IS NOT NULL AND %I IS NOT NULL',
+      translated_col,translated_col,missing_col,missing_col,translated_col,missing_col)
+    USING delta,lang;
+  END LOOP;
+  RETURN NEW;
+END; $$;
+
+DROP TRIGGER IF EXISTS gm_builder_translation_count_delta ON public.gm_product_translation;
+CREATE TRIGGER gm_builder_translation_count_delta AFTER INSERT OR UPDATE ON public.gm_product_translation
+FOR EACH ROW EXECUTE FUNCTION public.gm_builder_translation_count_delta('PRODUCT');
+DROP TRIGGER IF EXISTS gm_builder_translation_count_delta ON public.gm_option_translation;
+CREATE TRIGGER gm_builder_translation_count_delta AFTER INSERT OR UPDATE ON public.gm_option_translation
+FOR EACH ROW EXECUTE FUNCTION public.gm_builder_translation_count_delta('OPTION');
+
 COMMIT;

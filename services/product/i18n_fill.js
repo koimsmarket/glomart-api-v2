@@ -250,6 +250,24 @@ async function estimateMissing(pool,cache){
     options:coverage.options===2?at:cache.countedAtByType?.options??null
   };
   cache.coverage=coverage;
+  // Save a completed type only. A partial mall scan must never be published as zero.
+  for (const [type,totalField,translatedField,dbTranslated,dbMissing] of [
+    ['products','products','translatedProducts','product_translated','product_missing'],
+    ['options','options','translatedOptions','option_translated','option_missing']
+  ]) {
+    if (coverage[type]!==2) continue;
+    const db=await pool.connect();
+    try {
+      await db.query('BEGIN');
+      for (const row of cache.rows) {
+        await db.query(`UPDATE public.gm_builder_missing_counts SET ${dbTranslated}=$2, ${dbMissing}=$3
+          WHERE lang=$1 AND ${dbTranslated} IS NULL AND ${dbMissing} IS NULL`,
+          [row.lang,row[translatedField],row[totalField]]);
+      }
+      await db.query('COMMIT');
+    } catch(error) { await db.query('ROLLBACK'); throw error; }
+    finally { db.release(); }
+  }
 }
 
 async function status(pool) {
@@ -260,24 +278,33 @@ async function status(pool) {
   const rows = new Map(result.rows.map(row => [row.config_key, row]));
   const activity = rows.get(PROGRESS);
   const progress = activity ? JSON.parse(activity.config_value) : {};
-  const now = Date.now();
+  const persisted = await pool.query(`SELECT lang,product_translated,product_missing,
+    option_translated,option_missing FROM public.gm_builder_missing_counts`);
+  const byLang = new Map(persisted.rows.map(r=>[r.lang,r]));
+  const readyProducts = ESTIMATE_TARGETS.every(l=>byLang.get(l)?.product_translated!=null && byLang.get(l)?.product_missing!=null);
+  const readyOptions = ESTIMATE_TARGETS.every(l=>byLang.get(l)?.option_translated!=null && byLang.get(l)?.option_missing!=null);
   let cache = countCache.get(pool);
-  if (!cache) {
-    cache = { attempted: 0, pending: false, failed: false, rows: null };
-    countCache.set(pool, cache);
-  }
-  if (!cache.pending && now - cache.attempted >= 600000) {
-    cache.attempted = now;
-    cache.pending = true;
-    void estimateMissing(pool, cache).catch(error => {
-      cache.failed = true;
-      console.warn('[GM_PRODUCT_TRANSLATION_ESTIMATE]', error.code || error.name);
+  if (!cache) { cache = { attempted:0,pending:false,failed:false,rows:null }; countCache.set(pool,cache); }
+  // Initial bootstrap only; once persisted, never scan all products/options on status.
+  if ((!readyProducts || !readyOptions) && !cache.pending && Date.now()-cache.attempted>=600000) {
+    cache.attempted=Date.now();cache.pending=true;
+    void estimateMissing(pool,cache).catch(error=>{
+      cache.failed=true;console.warn('[GM_PRODUCT_TRANSLATION_BOOTSTRAP]',error.code||error.name);
     }).finally(()=>{cache.pending=false;});
   }
+  const counts=ESTIMATE_TARGETS.map(lang=>{
+    const r=byLang.get(lang)||{};
+    return {lang,priority:PRIMARY_TARGETS.includes(lang)?1:2,
+      translatedProducts:r.product_translated==null?null:Number(r.product_translated),
+      products:r.product_missing==null?null:Number(r.product_missing),
+      translatedOptions:r.option_translated==null?null:Number(r.option_translated),
+      options:r.option_missing==null?null:Number(r.option_missing)};
+  });
   return {
-    mode: 'PC', scan: await missingScan.status(pool, jobs), progress, activityAt: activity?.updated_at || null,
-    counts: cache.rows || null, countedAtByType: cache.countedAtByType || {},
-    counting: cache.pending, countFailed: cache.failed, countCoverage: cache.coverage || null
+    mode:'PC',scan:await missingScan.status(pool,jobs),progress,activityAt:activity?.updated_at||null,
+    counts,countedAtByType:{products:readyProducts?'PERSISTED':null,options:readyOptions?'PERSISTED':null},
+    counting:cache.pending,countFailed:cache.failed,
+    countCoverage:{products:readyProducts?2:0,options:readyOptions?2:0}
   };
 }
 
