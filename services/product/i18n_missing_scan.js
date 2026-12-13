@@ -84,35 +84,38 @@ async function scanPage(pool, jobs, languages, cutoff) {
 }
 
 async function nextMissing(pool, jobs, languages, lang, position, cutoff) {
-  const query = () => pool.query(`
+  // The independently maintained scan queue is the only source for PC missing jobs.
+  // Do not trigger a source-table scan from the translation request.
+  const kinds = jobs.map(job => job.source.type);
+  const malls = jobs.map(job => job.mall);
+  const query = (cursor) => pool.query(`
     WITH job_order AS (
-      SELECT * FROM unnest($7::text[], $8::text[]) WITH ORDINALITY AS j(kind,mall_code,rank)
-    ), scan_boundary AS (
-      SELECT min(j.rank) AS first_incomplete
-      FROM job_order j LEFT JOIN public.gm_builder_missing_scan s USING (kind,mall_code)
-      WHERE s.covered_until IS NULL OR s.covered_until < $2::timestamp
+      SELECT * FROM unnest($5::text[], $6::text[]) WITH ORDINALITY AS j(kind,mall_code,rank)
     ), resume AS (
-      SELECT coalesce((SELECT rank FROM job_order WHERE kind=$4 AND mall_code=$5),0) AS rank
+      SELECT coalesce((SELECT rank FROM job_order WHERE kind=$3 AND mall_code=$4),0) AS rank
     )
     SELECT q.kind AS type,q.mall_code,q.source_id,q.code,q.original AS source_text,
       q.registered_at::text AS registered_at
     FROM public.gm_builder_missing q
     JOIN job_order j USING (kind,mall_code)
-    CROSS JOIN scan_boundary b CROSS JOIN resume r
+    CROSS JOIN resume r
     WHERE q.langs @> ARRAY[$1::text] AND q.registered_at <= $2::timestamp
-      AND (b.first_incomplete IS NULL OR j.rank <= b.first_incomplete)
-      AND (j.rank,q.registered_at,q.source_id)>(r.rank,$3::timestamp,$6::text)
+      AND (j.rank,q.registered_at,q.source_id)>(r.rank,$7::timestamp,$8::text)
     ORDER BY j.rank,q.registered_at,q.source_id LIMIT 100`,
-  [lang,cutoff,...(position ?? ['-infinity','','','']),
-    jobs.map(job=>job.source.type),jobs.map(job=>job.mall)]);
-  let {rows} = await query();
-  let done = false;
-  if (!rows.length) {
-    const scan = await scanPage(pool,jobs,languages,cutoff);
-    done = scan.done;
-    ({rows} = await query());
-  }
-  return {rows,done:done && rows.length===0};
+  [lang,cutoff,cursor?.[1]||'',cursor?.[2]||'',kinds,malls,cursor?.[0]||'-infinity',cursor?.[3]||'']);
+  let {rows} = await query(position);
+  // The saved cursor is only a pagination hint. Items still pending behind it
+  // must be retried in the next pass, without a new source-table scan.
+  if (!rows.length && position) ({rows} = await query(null));
+  if (rows.length) return {rows,done:false};
+  // If the scan worker is still catching up, wait for it; never report a false
+  // completed translation pass because the queue is momentarily empty.
+  const {rows:states} = await pool.query(`
+    SELECT j.kind,j.mall_code,s.covered_until::text AS covered_until
+    FROM unnest($1::text[],$2::text[]) AS j(kind,mall_code)
+    LEFT JOIN public.gm_builder_missing_scan s USING(kind,mall_code)`,[kinds,malls]);
+  const scanning=states.some(row=>!row.covered_until || row.covered_until==='-infinity' || row.covered_until<cutoff);
+  return {rows:[],done:!scanning};
 }
 
 async function refreshTotals(pool, jobs) {
