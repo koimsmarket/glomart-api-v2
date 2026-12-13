@@ -619,7 +619,9 @@ async function loadProductFillProgress(){
       '최근 저장 묶음 첫 상품 · '+progress.firstProduct:'';
     const scan=data.scan||{};
     const scanStatus=document.getElementById('gmProductFillScanStatus');
-    scanStatus.textContent='전체 레코드 '+(scan.total==null?'집계 중':count(scan.total)+'건')+
+    scanStatus.textContent=scan.unavailable==='MIGRATION_153_REQUIRED'
+      ? '스캔 DB 준비 필요 · migration 153 적용 여부 확인'
+      : '전체 레코드 '+(scan.total==null?'집계 중':count(scan.total)+'건')+
       ' · 스캔 완료 '+count(scan.scanned)+'건'+
       (scan.total_at?' · 전체 기준 '+productFillTime(scan.total_at):'');
     const countsStatus=document.getElementById('gmProductFillCountsStatus');
@@ -642,7 +644,7 @@ async function loadProductFillProgress(){
         `<td>${count(scan.languages?.[lang]?.found)}</td><td>${count(scan.languages?.[lang]?.pending)}</td></tr>`;
     }).join('');
   }catch(error){
-    activity.textContent='진행 상태 조회 실패';
+    activity.textContent='진행 상태 조회 실패 · '+(error?.message||'서버 오류');
   }finally{
     productFillStatusLoading=false;
   }

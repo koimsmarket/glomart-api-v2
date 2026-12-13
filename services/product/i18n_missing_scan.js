@@ -139,6 +139,12 @@ async function refreshTotals(pool, jobs) {
 }
 
 async function status(pool, jobs) {
+  // A missing migration must not take down the entire Builder status endpoint.
+  const tables = await pool.query("SELECT to_regclass('public.gm_builder_missing_scan') IS NOT NULL AS scan, to_regclass('public.gm_builder_missing_counts') IS NOT NULL AS counts");
+  if (!tables.rows[0].scan || !tables.rows[0].counts) {
+    return {scanned: '0', total: null, total_at: null, languages: {},
+      unavailable: 'MIGRATION_153_REQUIRED'};
+  }
   const {rows} = await pool.query(`
     SELECT (SELECT coalesce(sum(scanned),0) FROM public.gm_builder_missing_scan)::text AS scanned,
       (SELECT CASE WHEN count(total)=4 THEN sum(total)::text END FROM public.gm_builder_missing_scan) AS total,
