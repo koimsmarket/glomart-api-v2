@@ -110,12 +110,20 @@ router.post('/api/gm/builder/config/product-translation-fill/pc-next',async(req,
   }
 });
 router.post('/api/gm/builder/config/product-translation-fill/pc-save',async(req,res)=>{
+  const started=Date.now();
+  const trace=require('node:crypto').randomBytes(5).toString('hex');
+  const lang=typeof req.body?.lang==='string'?req.body.lang:'?';
+  const count=Array.isArray(req.body?.items)?req.body.items.length:0;
+  console.info('[GM_PC_SAVE_BEGIN]',JSON.stringify({trace,lang,count}));
+  res.once('finish',()=>console.info('[GM_PC_SAVE_HTTP_FINISH]',JSON.stringify({trace,status:res.statusCode,ms:Date.now()-started})));
+  res.once('close',()=>{if(!res.writableFinished)console.warn('[GM_PC_SAVE_HTTP_CLOSED]',JSON.stringify({trace,ms:Date.now()-started}));});
   try{
     const result=await productFill.savePc(dbFrom(req),req.body);
+    console.info('[GM_PC_SAVE_DB_RESULT]',JSON.stringify({trace,lang,count,saved:result.saved||0,skipped:result.skipped||0,rejected:result.rejected||0,invalid:!!result.invalid,ms:Date.now()-started}));
     if(result.invalid)return fail(res,400,'INVALID_PC_TRANSLATION');
     ok(res,result);
   }catch(error){
-    console.warn('[GM_PRODUCT_TRANSLATION_PC_SAVE]',error.code||error.name);
+    console.error('[GM_PC_SAVE_DB_ERROR]',JSON.stringify({trace,lang,count,code:error.code||null,name:error.name||null,ms:Date.now()-started}));
     fail(res,500,'PC 번역 저장 실패');
   }
 });
