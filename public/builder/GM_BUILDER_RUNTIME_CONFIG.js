@@ -231,7 +231,13 @@ async function pcProductRequest(action,password,body,run,status,area='product-tr
           }
         }
         if(!failure){
-          if(!response.ok||!result?.ok)throw Error(stage+' · HTTP '+response.status+(result?.error?' · '+result.error:''));
+          if(!response.ok||!result?.ok){
+            const authError=pcAdminAuthError(response,result,stage);
+            if(authError)throw authError;
+            const error=Error(stage+' · HTTP '+response.status+(result?.error?' · '+result.error:''));
+            error.status=response.status;error.noRetry=response.status>=400&&response.status<500;
+            throw error;
+          }
           return result;
         }
       }
@@ -250,7 +256,7 @@ async function retrySinglePcOperation(operation,run,status){
       return await operation();
     }catch(error){
       if(run.stopping)break;
-      if(error.status===400)throw error;
+      if(error.noRetry||error.status===400||error.status===401||error.status===403)throw error;
       const key=error.message;
       const count=(failures.get(key)||0)+1;
       failures.set(key,count);
@@ -602,7 +608,17 @@ async function runSmartFitPcTranslation(kind,status){
 }
 
 function productFillTime(value){
-  return new Date(value).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'});
+  if(!value || value==='PERSISTED')return 'DB 저장값';
+  const date=new Date(value);
+  return Number.isNaN(date.getTime())?'시각 미확인':date.toLocaleString('ko-KR',{timeZone:'Asia/Seoul'});
+}
+function pcAdminAuthError(response,result,stage){
+  if(response.status===401 && result?.error==='ADMIN_LOGIN_REQUIRED'){
+    const error=new Error(stage+' · 관리자 로그인이 만료되었습니다. 관리자 로그인 후 다시 시작하세요.');
+    error.code='ADMIN_LOGIN_REQUIRED';error.status=401;error.noRetry=true;
+    return error;
+  }
+  return null;
 }
 async function loadProductFillProgress(){
   const card=document.getElementById('runtimeConfigCard');
@@ -612,7 +628,10 @@ async function loadProductFillProgress(){
   try{
     const response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/status`,{cache:'no-store'});
     const data=await response.json();
-    if(!response.ok||!data.ok)throw Error('STATUS_UNAVAILABLE');
+    if(!response.ok||!data.ok){
+      const code=data?.error||'STATUS_UNAVAILABLE';
+      throw Error('HTTP '+response.status+' · '+code+(data?.detail?' · '+data.detail:''));
+    }
     const progress=data.progress||{};
     const count=value=>Number(value||0).toLocaleString('ko-KR');
     activity.textContent='PC에서 번역 · 누적 저장 완료 '+count(progress.completed)+'건';
@@ -639,7 +658,7 @@ async function loadProductFillProgress(){
       .filter(([,at])=>at).map(([label,at])=>label+' '+productFillTime(at));
     countsStatus.textContent='실제 DB 번역 저장 기준 · 번역/미번역은 전체 레코드 기준'+
       (dates.length?' · 집계 '+dates.join(' / ')+' (KST)':' · 최초 집계 대기')+
-      (data.counting?' · 집계 중':data.countFailed?' · 일부 집계 실패, 미확인 수치는 — 표시':'');
+      (data.counting?' · 집계 중':data.countFailed?' · 집계 실패 ('+(data.countError||'서버 로그 확인')+'), 미확인 수치는 — 표시':'');
     const table=document.getElementById('gmProductFillCounts');
     const byLang=new Map((Array.isArray(rows)?rows:[]).map(row=>[row.lang,row]));
     const keys=['translatedProducts','translatedOptions','products','options'];

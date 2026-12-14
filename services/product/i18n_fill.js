@@ -216,6 +216,7 @@ async function estimateMissing(pool,cache){
         }
         coverage[missing]++;
       }catch(error){
+        cache.countError=[source.type,mall,error.code||error.name||'UNKNOWN'].join(':');
         console.warn('[GM_PRODUCT_TRANSLATION_EXACT_PAGE]',mall,source.type,error.code||error.name);
       }
     }
@@ -234,6 +235,7 @@ async function estimateMissing(pool,cache){
     }
   }
   cache.failed=coverage.products<2||coverage.options<2;
+  if(!cache.failed)cache.countError=null;
   cache.rows=Array.from(counts.values()).map(row=>{
     const old=previous.get(row.lang);
     for(const [field,suffix] of [['products','Products'],['options','Options']]){
@@ -289,7 +291,7 @@ async function status(pool) {
   if ((!readyProducts || !readyOptions) && !cache.pending && Date.now()-cache.attempted>=600000) {
     cache.attempted=Date.now();cache.pending=true;
     void estimateMissing(pool,cache).catch(error=>{
-      cache.failed=true;console.warn('[GM_PRODUCT_TRANSLATION_BOOTSTRAP]',error.code||error.name);
+      cache.failed=true;cache.countError='BOOTSTRAP:'+(error.code||error.name);console.warn('[GM_PRODUCT_TRANSLATION_BOOTSTRAP]',error.code||error.name);
     }).finally(()=>{cache.pending=false;});
   }
   const counts=ESTIMATE_TARGETS.map(lang=>{
@@ -303,7 +305,7 @@ async function status(pool) {
   return {
     mode:'PC',scan:await missingScan.status(pool,jobs),progress,activityAt:activity?.updated_at||null,
     counts,countedAtByType:{products:readyProducts?'PERSISTED':null,options:readyOptions?'PERSISTED':null},
-    counting:cache.pending,countFailed:cache.failed,
+    counting:cache.pending,countFailed:cache.failed,countError:cache.countError||null,
     countCoverage:{products:readyProducts?2:0,options:readyOptions?2:0}
   };
 }

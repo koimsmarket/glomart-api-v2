@@ -91,7 +91,7 @@ router.get('/api/gm/builder/config/product-translation-fill/status',async(req,re
     ok(res,await productFill.status(dbFrom(req)));
   }catch(error){
     console.warn('[GM_PRODUCT_TRANSLATION_STATUS]',error.code||error.name);
-    fail(res,500,'product translation status unavailable');
+    fail(res,500,'STATUS_UNAVAILABLE',{detail:error.code||error.name||'UNKNOWN'});
   }
 });
 for(const action of ['start','stop']){
