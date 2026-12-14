@@ -168,7 +168,7 @@ async function countPartition(pool,source,mall){
         SELECT s.mall_code,${source.join} AS translation_code,
           ${product?'s.product_id::text AS code,':''} ${identity} AS tie
         FROM public.${source.table} s
-        WHERE s.mall_code=$1 AND ${predicate}
+        WHERE s.mall_code=$1 ${source.active} AND ${predicate}
         ORDER BY ${order} LIMIT 256
       )
       SELECT p.${product?'code,':''}p.tie,${columns}
@@ -219,7 +219,7 @@ async function estimateMissing(pool,cache,needed){
         coverage[missing]++;
       }catch(error){
         cache.countError=[source.type,mall,error.code||error.name||'UNKNOWN'].join(':');
-        console.warn('[GM_PRODUCT_TRANSLATION_EXACT_PAGE]', {mall, type:source.type, code:error.code||error.name, message:error.message, detail:error.detail||null, hint:error.hint||null, position:error.position||null, where:error.where||null, table:error.table||null, schema:error.schema||null});
+        console.warn('[GM_PRODUCT_TRANSLATION_EXACT_PAGE]', {mall, type:source.type, sourceTable:source.table, translationTable:source.translation, sourceKey:source.code, translationKey:source.key, code:error.code||error.name, message:error.message, detail:error.detail||null, hint:error.hint||null, position:error.position||null, where:error.where||null, table:error.table||null, schema:error.schema||null});
       }
     }
     // Make a fully completed source type visible without waiting for the other type.
@@ -265,7 +265,7 @@ async function estimateMissing(pool,cache,needed){
       await db.query('BEGIN');
       for (const row of cache.rows) {
         await db.query(`UPDATE public.gm_builder_missing_counts SET ${dbTranslated}=$2, ${dbMissing}=$3
-          WHERE lang=$1 AND ${dbTranslated} IS NULL AND ${dbMissing} IS NULL`,
+          WHERE lang=$1`,
           [row.lang,row[translatedField],row[totalField]]);
       }
       await db.query('COMMIT');
