@@ -365,7 +365,9 @@ async function translatePcProductBatch(batch,password,run,status){
       });
       if(items.length){
         const save=()=>pcProductRequest('save',password,{lang,items,firstProduct:batch.firstProduct,filter:batch.filter},run,status);
-        const result=run.lang?await retrySinglePcOperation(save,run,status):await save();
+        // Apply the same bounded save retry to single-language and group runs.
+        // DB save is idempotent for already translated language values.
+        const result=await retrySinglePcOperation(save,run,status);
         if(!result)break;
         run.saved+=Number(result.saved||0);
         run.skipped+=Number(result.skipped||0);
