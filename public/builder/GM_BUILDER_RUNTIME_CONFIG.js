@@ -339,7 +339,9 @@ async function translatePcProductBatch(batch,password,run,status){
       }
       for(const [index,phrase] of phrases.entries()){
         if(run.stopping)break;
-        if(texts[index]&&texts[index]!==phrase.text)continue;
+        // A nonempty identical result is valid for brand/model/specification names.
+        // Retry only missing or unparseable batch responses, never unchanged text.
+        if(texts[index])continue;
         const fallback=()=>productPcTranslation.translate([phrase],lang,undefined,{plain:true,run});
         try{
           const response=await retrySinglePcOperation(fallback,run,status);
@@ -351,7 +353,9 @@ async function translatePcProductBatch(batch,password,run,status){
       }
       const items=phrases.flatMap((phrase,index)=>{
         const text=texts[index];
-        if(!text||text===phrase.text){
+        // Identical source/target text is a legitimate translation result.
+        // Send it to pc-save so the DB can mark the language as translated.
+        if(!text){
           run.unconfirmed+=phrase.items.length;
           return [];
         }
