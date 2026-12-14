@@ -195,7 +195,7 @@ async function countPartition(pool,source,mall){
   }
   return {total,counts};
 }
-async function estimateMissing(pool,cache){
+async function estimateMissing(pool,cache,needed){
   const counts=new Map(ESTIMATE_TARGETS.map(lang=>[lang,{
     lang,priority:PRIMARY_TARGETS.includes(lang)?1:2,
     translatedProducts:0,translatedOptions:0,products:0,options:0
@@ -206,6 +206,8 @@ async function estimateMissing(pool,cache){
     const product=source.type==='PRODUCT';
     const suffix=product?'Products':'Options';
     const missing=product?'products':'options';
+    // Do not rescan a source type whose counters are already persisted.
+    if (!needed[missing]) continue;
     for(const mall of ['CPKR','ALKR']){
       try{
         const result=await countPartition(pool,source,mall);
@@ -290,7 +292,7 @@ async function status(pool) {
   // Initial bootstrap only; once persisted, never scan all products/options on status.
   if ((!readyProducts || !readyOptions) && !cache.pending && Date.now()-cache.attempted>=600000) {
     cache.attempted=Date.now();cache.pending=true;
-    void estimateMissing(pool,cache).catch(error=>{
+    void estimateMissing(pool,cache,{products:!readyProducts,options:!readyOptions}).catch(error=>{
       cache.failed=true;cache.countError='BOOTSTRAP:'+(error.code||error.name);console.warn('[GM_PRODUCT_TRANSLATION_BOOTSTRAP]',error.code||error.name);
     }).finally(()=>{cache.pending=false;});
   }
