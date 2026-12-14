@@ -219,7 +219,7 @@ async function estimateMissing(pool,cache,needed){
         coverage[missing]++;
       }catch(error){
         cache.countError=[source.type,mall,error.code||error.name||'UNKNOWN'].join(':');
-        console.warn('[GM_PRODUCT_TRANSLATION_EXACT_PAGE]',mall,source.type,error.code||error.name);
+        console.warn('[GM_PRODUCT_TRANSLATION_EXACT_PAGE]', {mall, type:source.type, code:error.code||error.name, message:error.message, detail:error.detail||null, hint:error.hint||null, position:error.position||null, where:error.where||null, table:error.table||null, schema:error.schema||null});
       }
     }
     // Make a fully completed source type visible without waiting for the other type.
@@ -236,7 +236,7 @@ async function estimateMissing(pool,cache,needed){
       cache.countedAtByType={...cache.countedAtByType,[missing]:new Date().toISOString()};
     }
   }
-  cache.failed=coverage.products<2||coverage.options<2;
+  cache.failed=(needed.products&&coverage.products<2)||(needed.options&&coverage.options<2);
   if(!cache.failed)cache.countError=null;
   cache.rows=Array.from(counts.values()).map(row=>{
     const old=previous.get(row.lang);
@@ -253,7 +253,7 @@ async function estimateMissing(pool,cache,needed){
     products:coverage.products===2?at:cache.countedAtByType?.products??null,
     options:coverage.options===2?at:cache.countedAtByType?.options??null
   };
-  cache.coverage=coverage;
+  cache.coverage={products:needed.products?coverage.products:2,options:needed.options?coverage.options:2};
   // Save a completed type only. A partial mall scan must never be published as zero.
   for (const [type,totalField,translatedField,dbTranslated,dbMissing] of [
     ['products','products','translatedProducts','product_translated','product_missing'],
