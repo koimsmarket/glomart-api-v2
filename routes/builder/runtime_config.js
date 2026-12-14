@@ -99,6 +99,46 @@ for(const action of ['start','stop']){
     fail(res,410,'PC_TRANSLATION_REQUIRED');
   });
 }
+// PC Builder Google translation relay. Admin session + same-origin enforced by admin_session_gate.
+// A single in-process queue prevents 24 language tabs from issuing parallel Google requests.
+const pcGoogleRelay=(()=>{
+  let tail=Promise.resolve(), nextAt=0, blockedUntil=0;
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  async function request(text,source,target){
+    const job=async()=>{
+      if(Date.now()<blockedUntil){const e=Error('GOOGLE_COOLDOWN');e.status=429;throw e;}
+      await pause(Math.max(0,nextAt-Date.now()));
+      nextAt=Date.now()+2000;
+      const params=new URLSearchParams({client:'gtx',sl:source,tl:target,dt:'t',q:text});
+      const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),30000);
+      try{
+        const response=await fetch('https://translate.googleapis.com/translate_a/single?'+params.toString(),{
+          method:'GET',signal:controller.signal,headers:{'Accept':'application/json'}
+        });
+        if(response.status===429){blockedUntil=Date.now()+300000;const e=Error('GOOGLE_RATE_LIMIT');e.status=429;throw e;}
+        if(!response.ok){const e=Error('GOOGLE_HTTP_'+response.status);e.status=response.status;throw e;}
+        const data=await response.json();
+        if(!Array.isArray(data?.[0])){const e=Error('GOOGLE_RESPONSE_SHAPE');e.status=502;throw e;}
+        return data;
+      }finally{clearTimeout(timer);}
+    };
+    const pending=tail.then(job,job);tail=pending.catch(()=>{});return pending;
+  }
+  return {request};
+})();
+router.post('/api/gm/builder/config/product-translation-fill/google-translate',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  const text=req.body?.text,source=req.body?.source||'auto',target=req.body?.target;
+  const validLang=v=>typeof v==='string'&&/^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(v);
+  if(typeof text!=='string'||!text.trim()||text.length>4000||!validLang(source)||!validLang(target))
+    return res.status(400).json({ok:false,error:'INVALID_TRANSLATION_REQUEST'});
+  try{return res.json(await pcGoogleRelay.request(text,source,target));}
+  catch(error){
+    const status=error.status===429?429:error.status===400?400:502;
+    console.warn('[GM_PC_GOOGLE_RELAY]',error.message||error.name);
+    return res.status(status).json({ok:false,error:status===429?'GOOGLE_RATE_LIMIT':'GOOGLE_TRANSLATION_FAILED'});
+  }
+});
 router.post('/api/gm/builder/config/product-translation-fill/pc-next',async(req,res)=>{
   try{
     const result=await productFill.nextPc(dbFrom(req),req.body?.cursor);

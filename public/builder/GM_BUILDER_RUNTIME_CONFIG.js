@@ -143,8 +143,10 @@ function parseProductTags(data, count) {
     let response;
     const stage='Google 번역 · '+(productFillLangNames[lang]||lang);
     try{
-      response=await fetch(googleUrl(plain?phrases[0].text:tagText(phrases),lang,source),{
-        method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
+      response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/google-translate`,{
+        method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',
+        body:JSON.stringify({text:plain?phrases[0].text:tagText(phrases),target:lang,source:source||'auto'}),
+        signal:AbortSignal.timeout(45000)
       });
     }catch(error){
       throw pcProductFetchError(error,stage);
@@ -506,10 +508,12 @@ async function translateSmartFitPcText(source,target,text,run){
     }
     let response,data;
     try{
-      response=await fetch(prefix+encodeURIComponent(part),{
-        method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
+      response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/google-translate`,{
+        method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',
+        body:JSON.stringify({text:part,source:alias(source),target:alias(target)}),
+        signal:AbortSignal.timeout(45000)
       });
-      if(!response.ok)throw Error(stage+' · HTTP '+response.status);
+      if(!response.ok){const failure=Error(stage+' · HTTP '+response.status);failure.status=response.status;throw failure;}
       data=await response.json();
     }catch(error){
       if(['TypeError','AbortError','TimeoutError'].includes(error.name))throw pcProductFetchError(error,stage);
