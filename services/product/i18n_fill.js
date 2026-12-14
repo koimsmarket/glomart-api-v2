@@ -26,7 +26,7 @@ function validMode(mode) {
 
 const skipCodes = new Set([
   'SOURCE_NOT_FOUND_OR_AMBIGUOUS', 'SOURCE_TEXT_MISMATCH', 'SOURCE_NOT_UNIQUE',
-  'PID_VID_NOT_PROVABLE', 'PID_VID_COLLISION', 'OPTION_NO_HANGUL'
+  'PID_VID_NOT_PROVABLE', 'PID_VID_COLLISION', 'OPTION_NO_HANGUL', 'SOURCE_LANGUAGE_CANNOT_BE_TRANSLATED'
 ]);
 
 async function recordProgress(db, activity, saved, byType = { PRODUCT: 0, OPTION: 0 }) {
@@ -409,6 +409,12 @@ async function savePc(pool, input) {
     if (saved) await recordProgress(pool, {
       lang, trigger: 'PC', state: 'WAITING', saved, firstProduct: norm(firstProduct).slice(0, 4000)
     }, saved, byType);
+  }
+  if (rejected || (saved === 0 && skipped)) {
+    console.warn('[GM_PC_SAVE_REJECTIONS]', JSON.stringify({
+      lang, filter: filter || 'missing', received: items.length,
+      saved, skipped, rejected, rejectReasons
+    }));
   }
   return { saved, skipped, rejected, rejectReasons };
 }

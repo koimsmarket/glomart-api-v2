@@ -119,7 +119,7 @@ router.post('/api/gm/builder/config/product-translation-fill/pc-save',async(req,
   res.once('close',()=>{if(!res.writableFinished)console.warn('[GM_PC_SAVE_HTTP_CLOSED]',JSON.stringify({trace,ms:Date.now()-started}));});
   try{
     const result=await productFill.savePc(dbFrom(req),req.body);
-    console.info('[GM_PC_SAVE_DB_RESULT]',JSON.stringify({trace,lang,count,saved:result.saved||0,skipped:result.skipped||0,rejected:result.rejected||0,invalid:!!result.invalid,ms:Date.now()-started}));
+    console.info('[GM_PC_SAVE_DB_RESULT]',JSON.stringify({trace,lang,count,saved:result.saved||0,skipped:result.skipped||0,rejected:result.rejected||0,rejectReasons:result.rejectReasons||{},invalid:!!result.invalid,ms:Date.now()-started}));
     if(result.invalid)return fail(res,400,'INVALID_PC_TRANSLATION');
     ok(res,result);
   }catch(error){
