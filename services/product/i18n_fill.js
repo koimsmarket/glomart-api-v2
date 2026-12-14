@@ -172,12 +172,10 @@ async function countPartition(pool,source,mall){
         ORDER BY ${order} LIMIT 256
       )
       SELECT p.${product?'code,':''}p.tie,${columns}
-      FROM page p LEFT JOIN LATERAL (
-        SELECT ${ESTIMATE_TARGETS.map(lang=>`"${lang}"`).join(',')}
-        FROM public.${source.translation} t
-        WHERE t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
-        LIMIT 1
-      ) t ON TRUE ORDER BY ${product?'p.code,':''}p.tie`,params));
+      FROM page p
+      LEFT JOIN public.${source.translation} t
+        ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
+      ORDER BY ${product?'p.code,':''}p.tie`,params));
       await db.query('COMMIT');
     }catch(error){
       try{await db.query('ROLLBACK');}catch(_){}
