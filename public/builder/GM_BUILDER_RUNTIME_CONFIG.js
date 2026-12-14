@@ -53,8 +53,9 @@ function checkpointPcProductCursor(priority,cursor,lang){
 function pcProductFetchError(error,stage){
   const detail=error.name==='TimeoutError'||error.name==='AbortError'
     ?'응답 시간 초과'
-    :navigator.onLine===false?'PC 네트워크 연결 끊김':'브라우저가 응답을 받지 못했습니다';
+    :navigator.onLine===false?'PC 네트워크 연결 끊김':'브라우저가 응답을 받지 못했습니다 (CORS 가능 · HTTP 상태 미확인)';
   const failure=Error(stage+' · '+detail,{cause:error});
+  if(error.name==='TypeError')failure.noRetry=true;
   return failure;
 }
 
@@ -165,50 +166,60 @@ function parseProductTags(data, count) {
       throw Error(stage+' · 번역 응답 형식 오류',{cause:error});
     }
   }
+  // One FIFO gate shared by product, option and SmartFit PC Google calls.
   let active = 0;
-  let blockedUntil = 0;
+  let nextAllowedAt = 0;
   let wake;
   const waiting = [];
-  function dispatch() {
+  const GAP_MS = 2000;
+  function haltedError(){
+    const error=Error('Google HTTP 429 · 요청 제한 · 전체 PC 번역 중지 (수동 재시작 필요)');
+    error.status=429;
+    error.noRetry=true;
+    return error;
+  }
+  function haltAllGoogleRuns(){
+    pcGoogleTranslationHalted=true;
+    for(const item of pcProductLanguageRuns.values()){
+      item.stopping=true;
+      item.cancelRetryWait?.();
+    }
+    if(pcProductRun){pcProductRun.stopping=true;pcProductRun.cancelRetryWait?.();}
+    while(waiting.length)waiting.shift().reject(haltedError());
+    document.querySelectorAll('[id^="gmProductFillLangStatus"], [data-pc-translation-status]').forEach(el=>{
+      el.textContent='Google HTTP 429 · 요청 제한 · 전체 PC 번역 중지';
+    });
+  }
+  function dispatch(){
     clearTimeout(wake);
-    if (!waiting.length || active >= 2) return;
-    const delay = blockedUntil-Date.now();
-    if (delay > 0) {
-      wake=setTimeout(dispatch,delay);
+    if(active || !waiting.length)return;
+    if(pcGoogleTranslationHalted){
+      while(waiting.length)waiting.shift().reject(haltedError());
       return;
     }
-    while (waiting.length && active < 2) {
-      const {args,resolve,reject}=waiting.shift();
-      if(pcGoogleTranslationHalted){
-        const error=Error('Google HTTP 429 · 전체 번역 중지 (수동 재시작 필요)');
-        error.noRetry=true;
-        reject(error);
-        continue;
-      }
-      if(args[3]?.run?.stopping){
-        resolve(null);
-        continue;
-      }
-      active++;
-      void translate(...args).then(resolve,error=>{
-        if(error.status===429){
-          blockedUntil=Math.max(blockedUntil,Date.now()+60000);
-          pcGoogleTranslationHalted=true;
-        }
-        reject(error);
-      }).finally(()=>{
-        active--;
-        dispatch();
-      });
-    }
-  }
-  function schedule(...args) {
-    return new Promise((resolve,reject)=>{
-      waiting.push({args,resolve,reject});
+    const delay=nextAllowedAt-Date.now();
+    if(delay>0){wake=setTimeout(dispatch,delay);return;}
+    const {task,resolve,reject,run}=waiting.shift();
+    if(run?.stopping){resolve(null);dispatch();return;}
+    active=1;
+    void Promise.resolve().then(task).then(resolve,error=>{
+      if(error?.status===429)haltAllGoogleRuns();
+      reject(error);
+    }).finally(()=>{
+      active=0;
+      nextAllowedAt=Date.now()+GAP_MS;
       dispatch();
     });
   }
-  return {batches:productBatches,translate:schedule};
+  function enqueue(task,run){
+    return new Promise((resolve,reject)=>{
+      if(pcGoogleTranslationHalted){reject(haltedError());return;}
+      waiting.push({task,resolve,reject,run});
+      dispatch();
+    });
+  }
+  function schedule(...args){return enqueue(()=>translate(...args),args[3]?.run);}
+  return {batches:productBatches,translate:schedule,enqueue};
 })();
 
 async function pcProductRequest(action,password,body,run,status,area='product-translation-fill'){
@@ -477,7 +488,7 @@ async function runPcProductGroup(priority,lang,controls){
       (run.rejected?`(저장 거절 ${run.rejected}건 · ${Object.entries(run.rejectReasons||{}).map(([code,n])=>code+':'+n).join(', ')})`:'');
     status.textContent=group+(run.stopping?' · PC 번역 중지':run.unconfirmed||run.rejected?' · 순회 종료, 미번역 남음':' · 전체 순회 완료')+summary;
   }catch(error){
-    status.textContent=group+(run.stopping?' · PC 번역 중지':' · PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
+    status.textContent=group+' · '+(error.status===429?'Google HTTP 429 · 요청 제한 · 전체 PC 번역 중지':run.stopping?'PC 번역 중지':'PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
   }finally{
     if(lang)pcProductLanguageRuns.delete(lang);
     else pcProductRun=null;
@@ -535,11 +546,20 @@ async function translateSmartFitPcText(source,target,text,run){
     }
     let response,data;
     try{
-      response=await fetch(prefix+encodeURIComponent(part),{
-        method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
-      });
-      if(!response.ok)throw Error(stage+' · HTTP '+response.status);
-      data=await response.json();
+      data=await productPcTranslation.enqueue(async()=>{
+        let googleResponse;
+        try{
+          googleResponse=await fetch(prefix+encodeURIComponent(part),{
+            method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
+          });
+        }catch(error){throw pcProductFetchError(error,stage);}
+        if(!googleResponse.ok){
+          const failure=Error(stage+' · HTTP '+googleResponse.status);
+          failure.status=googleResponse.status;
+          throw failure;
+        }
+        return googleResponse.json();
+      },run);
     }catch(error){
       if(['TypeError','AbortError','TimeoutError'].includes(error.name))throw pcProductFetchError(error,stage);
       if(error.name==='SyntaxError')throw Error(stage+' · 번역 응답 형식 오류',{cause:error});
@@ -628,7 +648,7 @@ async function runSmartFitPcTranslation(kind,status){
     }
     status.textContent=`${label} ${run.stopping?'번역 중지':'순회 완료'} · 저장 ${run.saved}건 · 미저장 ${run.skipped}건`;
   }catch(error){
-    status.textContent=`${label} 번역 중단 · 저장 ${run.saved}건 · ${error.message}`;
+    status.textContent=`${label} 번역 중단 · 저장 ${run.saved}건 · ${error.status===429?'Google HTTP 429 · 요청 제한 · ':''}${error.message}`;
   }finally{
     pcProductRun=null;
     stop.disabled=true;
