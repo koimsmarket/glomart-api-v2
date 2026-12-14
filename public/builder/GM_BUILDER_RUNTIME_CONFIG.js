@@ -179,13 +179,22 @@ function parseProductTags(data, count) {
     }
     while (waiting.length && active < 2) {
       const {args,resolve,reject}=waiting.shift();
+      if(pcGoogleTranslationHalted){
+        const error=Error('Google HTTP 429 · 전체 번역 중지 (수동 재시작 필요)');
+        error.noRetry=true;
+        reject(error);
+        continue;
+      }
       if(args[3]?.run?.stopping){
         resolve(null);
         continue;
       }
       active++;
       void translate(...args).then(resolve,error=>{
-        if(error.status===429)blockedUntil=Math.max(blockedUntil,Date.now()+60000);
+        if(error.status===429){
+          blockedUntil=Math.max(blockedUntil,Date.now()+60000);
+          pcGoogleTranslationHalted=true;
+        }
         reject(error);
       }).finally(()=>{
         active--;
@@ -260,7 +269,25 @@ async function retrySinglePcOperation(operation,run,status){
       const key=error.message;
       const count=(failures.get(key)||0)+1;
       failures.set(key,count);
-      status.textContent=key+` · 오류 ${count}회 · 60초 후 자동 재시도 · 저장 ${run.saved}건`;
+      // A confirmed 429 is shared across language workers: do not let other
+      // languages continue hammering the same Google endpoint.
+      if(error.status===429){
+        pcGoogleTranslationHalted=true;
+        for(const activeRun of pcProductLanguageRuns.values()){
+          activeRun.stopping=true;
+          activeRun.cancelRetryWait?.();
+        }
+        if(pcProductRun){pcProductRun.stopping=true;pcProductRun.cancelRetryWait?.();}
+        const stopped=Error('Google HTTP 429 · 모든 PC 번역을 중단했습니다. 요청 제한 해제 후 수동으로 다시 시작하세요.');
+        stopped.noRetry=true;
+        throw stopped;
+      }
+      if(count>=3){
+        const stopped=Error(key+` · 동일 오류 ${count}회 · 자동 중단 (수동 재시작 필요)`);
+        stopped.noRetry=true;
+        throw stopped;
+      }
+      status.textContent=key+` · 오류 ${count}/3회 · 60초 후 자동 재시도 · 저장 ${run.saved}건`;
       await new Promise(resolve=>{
         const timer=setTimeout(finish,60000);
         function finish(){
@@ -339,6 +366,7 @@ async function translatePcProductBatch(batch,password,run,status){
   }
 }
 
+let pcGoogleTranslationHalted=false;
 const pcProductLanguageRuns=new Map();
 let pcProductPasswordPrompt=null;
 
@@ -481,6 +509,7 @@ async function translateSmartFitPcText(source,target,text,run){
   const prefix='https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl='+
     encodeURIComponent(alias(source))+'&tl='+encodeURIComponent(alias(target))+'&q=';
   const stage='Google 번역 · '+(productFillLangNames[target]||target);
+  if(pcGoogleTranslationHalted)throw Error('Google HTTP 429 · 전체 번역 중지 (페이지 새로고침 후 수동 재시작)');
   const chunks=[];
   let chunk='',length=prefix.length;
   for(const char of text){
