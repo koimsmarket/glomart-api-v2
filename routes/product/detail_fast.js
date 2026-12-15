@@ -6,7 +6,7 @@
  * - 기존 routes/product.js를 키우지 않고, 9/3 정상 동작했던 detail-fast를 독립 라우터로 복구한다.
  * - PID로 gm_product 대표 1행 + 같은 PID의 활성 gm_product_option 전체를 읽는다.
  * - 고객 노출 가격은 normal_price만 사용한다.
- * - CPKR은 요청 IID+VID가 모두 정확히 일치할 때만 selected=true로 표시한다.
+ * - CPKR은 PID로 대표+추가옵션을 조립하고 요청 VID 일치 시에만 selected=true로 표시한다.
  * - exact option이 없으면 임의 다른 옵션을 selected 처리하지 않는다.
  * 비담당:
  * - product UPSERT / queue / keyword / unit price 계산 / collector 수정 없음.
@@ -177,7 +177,9 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
       };
     });
 
-    const representativeMatch=mall==='CPKR' && !!vid && C(p.vendor_item_id)===vid;
+    // CPKR option assembly is PID-based: include the gm_product representative
+    // regardless of which VID (if any) the caller supplied.
+    const representativeMatch=mall==='CPKR' && !!C(p.vendor_item_id);
     const representative=representativeMatch?{
       productId:p.product_id,itemId:p.item_id,vendorItemId:p.vendor_item_id,pi_ii_vi:p.pi_ii_vi,
       product_url:exactCoupangSourceUrl(p.product_url,p.product_id,p.item_id,p.vendor_item_id),
@@ -188,15 +190,21 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
     }:null;
     // V039: one option contract for all consumers; no duplicate representative VID.
     if(representative){
-      Object.assign(representative,{selected:true,key:p.pi_ii_vi,name:p.product_name,optionName:p.product_name,
+      Object.assign(representative,{selected:!!vid&&C(p.vendor_item_id)===vid,
+        key:p.pi_ii_vi,name:p.product_name,optionName:p.product_name,
         optionImage:p.thumb_origin_url||'',option_image_url:p.thumb_origin_url||'',
         shippingBadge:p.delivery_type||'',deliveryType:p.delivery_type||'',
         shippingFeeText:p.delivery_fee||0,deliveryFee:p.delivery_fee||0,
         soldout:storedSoldout,disabled:storedSoldout||storedSaleStatus!=='active'});
-      const at=options.findIndex(o=>C(o.vendorItemId)===vid);
-      if(at>=0)options.splice(at,1,representative);else options.unshift(representative);
+      // Remove every legacy duplicate of the representative VID, not just one.
+      for(let i=options.length-1;i>=0;i--){
+        if(C(options[i].vendorItemId)===C(p.vendor_item_id))options.splice(i,1);
+      }
+      options.unshift(representative);
     }
-    const sel=representative||options.find(o=>o.selected)||null;
+    // Requested VID selects an option only after PID-based assembly.
+    // No requested VID / unknown VID: do not silently select another option.
+    const sel=options.find(o=>o.selected)||null;
     // Only GM_SEARCH_RANKER decides URL rank. Route supplies independent sources.
     const detailRaw=detailResult.status==='fulfilled'&&detailResult.value.rows.length
       ? detailResult.value.rows[0].source_url : '';
@@ -215,7 +223,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
     const requestKey=[pid,iid,vid].filter(Boolean).join('_')||pid;
     // GM_CPKR_IID_SYNC_V001: never return the caller's stale IID in an accepted FAST key.
     const resolvedKey=(mall==='CPKR' && sel)
-      ? [pid,C(sel.itemId),vid].join('_') : requestKey;
+      ? [pid,C(sel.itemId),C(sel.vendorItemId)].join('_') : requestKey;
 
     // Selected by VID for CPKR; price and delivery belong to that exact vendor item.
     // exact miss에서는 대표행 가격으로 임의 옵션을 선택한 것처럼 만들지 않는다.
@@ -229,7 +237,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
       gm_key:resolvedKey, key:resolvedKey,
       product_uid:p.product_uid, mall_code:p.mall_code, mallCode:p.mall_code,
       productId:p.product_id, product_id:p.product_id,
-      // 요청 identity는 유지하되 selected 여부는 gm_product_option exact match로만 결정한다.
+      // 요청 identity는 유지하고 PID 조립 목록에서 요청 VID가 일치할 때만 selected 처리한다.
       itemId:sel?sel.itemId:(p.item_id||iid||''), item_id:sel?sel.itemId:(p.item_id||iid||''),
       vendorItemId:sel?sel.vendorItemId:(vid||p.vendor_item_id||''), vendor_item_id:sel?sel.vendorItemId:(vid||p.vendor_item_id||''),
       pi_ii_vi:sel?sel.pi_ii_vi:(p.pi_ii_vi||requestKey),
