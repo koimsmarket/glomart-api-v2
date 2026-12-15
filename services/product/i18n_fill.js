@@ -149,7 +149,8 @@ async function countPage(pool, source, mall, size) {
 // Exact coverage using bounded keyset pages, preserving the original all-record scope.
 async function countPartition(pool,source,mall){
   const product=source.type==='PRODUCT';
-  const identity=product?'s.product_uid::text':'s.pi_ii_vi::text';
+  // Preserve the indexed source option key without a cast; use its native ordering.
+  const identity=product?'s.product_uid::text':'s.pi_ii_vi';
   const columns=ESTIMATE_TARGETS.map(lang=>`t."${lang}"`).join(',');
   const counts=Object.fromEntries(ESTIMATE_TARGETS.map(lang=>[lang,0]));
   let total=0,afterCode='',afterTie='';
