@@ -44,7 +44,8 @@ router.use(require('./translation_qa')); // manual product/option translation da
 router.use(require('./product_queue')); // product queue adaptive-concurrency monitor only
 router.use(require('./detail_content')); // selected-category detail content collection
 router.use(require('./product_gm_code')); // gm_category.gm_code -> gm_product.glomart_code reconciliation
-router.use(require('./category_unit')); // category unit rule + product/option recalculation
+router.use(require('./category_unit'));
+router.use(require('./price_audit')); // GM_COLLECTOR_PRICE_V004 // category unit rule + product/option recalculation
 router.use(require('./ai_usage'));      // monthly AI/API token + cost monitor (read-only)
 router.use(require('./purchase_confirm')); // purchase confirm -> point grant + G-PAY agent incentive
 

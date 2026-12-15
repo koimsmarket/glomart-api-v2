@@ -16,6 +16,7 @@ const express = require('express');
 const router = express.Router();
 const VERSION = 'GM_DETAIL_FAST_SERVER_V008_PARALLEL_RANKER_V027';
 const searchRanker=require('../../services/GM_SEARCH_RANKER');
+function validSellingPrice(v){const n=Number(v);return Number.isFinite(n)&&n>0;}
 const OPTION_LANGS=new Set(['en','zh','vi','ja','tw','th','uz','ne','km','id','tl','mn','my','kk','si','ru','bn','ur','lo','hi','tr','fa','es','fr']);
 
 function db(req){ return req.app.locals.db || req.app.locals.pool; }
@@ -165,14 +166,14 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
         productId:o.product_id, itemId:o.item_id, vendorItemId:o.vendor_item_id,
         product_url:exactCoupangSourceUrl(o.product_url,o.product_id,o.item_id,o.vendor_item_id),
         key:o.pi_ii_vi, pi_ii_vi:o.pi_ii_vi,
-        selected:exact,
+        selected:exact&&validSellingPrice(o.normal_price)&&!sold&&saleStatus==='active',
         price:o.normal_price||0, priceText:o.normal_price||0,
         normal_price:o.normal_price||0, discount_price:o.discount_price||0,
         optionImage:o.option_image_url||'', option_image_url:o.option_image_url||'',
         shippingBadge:o.delivery_type||'', deliveryType:o.delivery_type||'', delivery_type:o.delivery_type||'',
         shippingFeeText:o.delivery_fee||0, deliveryFee:o.delivery_fee||0, delivery_fee:o.delivery_fee||0,
         delivery_eta_text:o.delivery_eta_text||'',
-        soldout:sold, disabled:sold||saleStatus!=='active',
+        soldout:sold, disabled:sold||saleStatus!=='active'||!validSellingPrice(o.normal_price),
         buyable_qty:o.buyable_qty, min_order_qty:o.min_order_qty, max_order_qty:o.max_order_qty
       };
     });
@@ -190,12 +191,12 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
     }:null;
     // V039: one option contract for all consumers; no duplicate representative VID.
     if(representative){
-      Object.assign(representative,{selected:!!vid&&C(p.vendor_item_id)===vid,
+      Object.assign(representative,{selected:!!vid&&C(p.vendor_item_id)===vid&&validSellingPrice(p.normal_price)&&!storedSoldout&&storedSaleStatus==='active',
         key:p.pi_ii_vi,name:p.product_name,optionName:p.product_name,
         optionImage:p.thumb_origin_url||'',option_image_url:p.thumb_origin_url||'',
         shippingBadge:p.delivery_type||'',deliveryType:p.delivery_type||'',
         shippingFeeText:p.delivery_fee||0,deliveryFee:p.delivery_fee||0,
-        soldout:storedSoldout,disabled:storedSoldout||storedSaleStatus!=='active'});
+        soldout:storedSoldout,disabled:storedSoldout||storedSaleStatus!=='active'||!validSellingPrice(p.normal_price)});
       // Remove every legacy duplicate of the representative VID, not just one.
       for(let i=options.length-1;i>=0;i--){
         if(C(options[i].vendorItemId)===C(p.vendor_item_id))options.splice(i,1);
@@ -204,7 +205,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
     }
     // Requested VID selects an option only after PID-based assembly.
     // No requested VID / unknown VID: do not silently select another option.
-    const sel=options.find(o=>o.selected)||null;
+    const sel=options.find(o=>o.selected&&!o.disabled&&validSellingPrice(o.normal_price))||null;
     // Only GM_SEARCH_RANKER decides URL rank. Route supplies independent sources.
     const detailRaw=detailResult.status==='fulfilled'&&detailResult.value.rows.length
       ? detailResult.value.rows[0].source_url : '';
@@ -227,7 +228,8 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
 
     // Selected by VID for CPKR; price and delivery belong to that exact vendor item.
     // exact miss에서는 대표행 가격으로 임의 옵션을 선택한 것처럼 만들지 않는다.
-    const sale=sel ? Number(sel.normal_price||0) : Number(p.normal_price||0);
+    const requestedOption=!!vid&&options.some(o=>C(o.vendorItemId)===vid);
+    const sale=sel ? Number(sel.normal_price||0) : (requestedOption?0:(validSellingPrice(p.normal_price)?Number(p.normal_price):0));
     const fee=sel ? Number(sel.delivery_fee||0) : Number(p.delivery_fee||0);
     const dtype=sel ? C(sel.delivery_type) : C(p.delivery_type);
     const eta=sel ? C(sel.delivery_eta_text) : C(p.delivery_eta_text);
@@ -259,6 +261,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
       images, thumbnailImages:images,
       flatOptionRows:options, optionRows:options, options,
       selected_found:!!sel,
+      price_valid:validSellingPrice(sale), price_missing:!validSellingPrice(sale),
       selected_item_id:sel?sel.itemId:'', selected_vendor_item_id:sel?sel.vendorItemId:'',
       requested_item_id:iid, requested_vendor_item_id:vid,
       iid_source:(mall==='CPKR'?(sel?'MATCHED_SERVER_OPTION':'UNVERIFIED'):'SERVER_PRODUCT'),
