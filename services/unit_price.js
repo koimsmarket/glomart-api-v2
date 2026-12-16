@@ -449,7 +449,8 @@ async function recalcProductUnitByUid(db,uid){
   return {ok:x.ok,product:x.ok,options,option_ok,first_code,gm_code:category.gm_code,rule_source:ruleSource,source_unit_price:!!trustedExplicit,category_rule_registered:!!(!hadRule&&trustedExplicit&&hasRule),unit_rule_conflict:conflict,rule:hasRule?{gm_code:category.gm_code,qty:category.unit_rule_qty,unit:normUnit(category.unit_rule_unit)}:null,resolved_unit:x.ok?{qty:x.unit_base_qty,unit:x.unit_base_unit}:null};
 }
 
-async function recalcCategory(db,{gmCode='',all=false,apply=false,afterUid='',maxProducts=0,existingOnly=false}){
+async function recalcCategory(db,{gmCode='',all=false,apply=false,afterUid='',maxProducts=0,existingOnly=false,mallCode=''}){
+  const mallFilter=mallCode==='CPKR'||mallCode==='ALKR'?mallCode:'';
   const joins=`
     LEFT JOIN LATERAL (
       SELECT c.gm_code,c.unit_rule_qty,c.unit_rule_unit,u.ord
@@ -457,7 +458,7 @@ async function recalcCategory(db,{gmCode='',all=false,apply=false,afterUid='',ma
       JOIN gm_category c ON c.gm_code=btrim(u.code)
       ORDER BY u.ord LIMIT 1
     ) c ON true`;
-  const filter=(all?'':`AND c.gm_code=$1`)+(existingOnly?' AND p.unit_price_value IS NOT NULL':'');
+  const filter=(all?'':`AND c.gm_code=$1`)+(existingOnly?' AND p.unit_price_value IS NOT NULL':'')+(mallFilter?` AND p.mall_code='${mallFilter}'`:'');
   const params=all?[]:[clean(gmCode)];
   const pageSize=Math.max(1,Math.min(500,Number(maxProducts||500)));
   let lastUid=clean(afterUid);
@@ -513,6 +514,7 @@ async function recalcCategory(db,{gmCode='',all=false,apply=false,afterUid='',ma
       WHERE c.gm_code IS NOT NULL
         ${all?'':`AND c.gm_code=$1`}
         ${existingOnly?'AND p.unit_price_value IS NOT NULL':''}
+        ${mallFilter?`AND p.mall_code='${mallFilter}'`:''}
         AND p.product_uid>${all?'$1':'$2'}
       ORDER BY p.product_uid ASC
       LIMIT ${all?'$2':'$3'}`,qparams);

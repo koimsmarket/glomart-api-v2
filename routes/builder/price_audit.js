@@ -119,10 +119,10 @@ router.post('/api/gm/builder/price-audit/repair',express.json({limit:'96kb'}),as
 const {recalcCategory,recalcProductUnitByUid}=require('../../services/unit_price');
 let activeJob=null;
 const recentJobs=new Map();
-function jobSnapshot(j){return {id:j.id,type:j.type,state:j.state,started_at:j.started_at,updated_at:j.updated_at,processed:j.processed,updated:j.updated,skipped:j.skipped,unit_ok:j.unit_ok,unit_failed:j.unit_failed,cursor:j.cursor,error:j.error||null,notes:j.notes||null};}
+function jobSnapshot(j){return {id:j.id,type:j.type,mall:j.mall,total:j.total||0,percent:j.total?Math.min(100,Math.round(j.processed/j.total*10000)/100):null,state:j.state,started_at:j.started_at,updated_at:j.updated_at,processed:j.processed,updated:j.updated,skipped:j.skipped,unit_ok:j.unit_ok,unit_failed:j.unit_failed,cursor:j.cursor,error:j.error||null,notes:j.notes||null};}
 function startJob(type,req){
  if(activeJob&&activeJob.state==='running')throw Error('JOB_ALREADY_RUNNING');
- const j={id:crypto.randomBytes(12).toString('hex'),type,state:'running',started_at:new Date().toISOString(),updated_at:new Date().toISOString(),processed:0,updated:0,skipped:0,unit_ok:0,unit_failed:0,cursor:'',error:null,stop:false,mall:scope(req)};
+ const j={id:crypto.randomBytes(12).toString('hex'),type,state:'running',started_at:new Date().toISOString(),updated_at:new Date().toISOString(),processed:0,updated:0,skipped:0,unit_ok:0,unit_failed:0,total:0,cursor:'',error:null,stop:false,mall:scope(req)};
  activeJob=j;recentJobs.set(j.id,j);if(recentJobs.size>8)recentJobs.delete(recentJobs.keys().next().value);
  return j;
 }
@@ -131,7 +131,7 @@ async function runUnitJob(j,pool){
  // No unit-rule or pricing algorithm is changed here.
  let cursor='';
  while(!j.stop){
-  const out=await recalcCategory(pool,{all:true,apply:true,afterUid:cursor,maxProducts:100});
+  const out=await recalcCategory(pool,{all:true,apply:true,afterUid:cursor,maxProducts:100,mallCode:j.mall});
   j.processed+=Number(out.processed_products||0);j.updated+=Number(out.product_ok||0);j.unit_ok+=Number(out.option_ok||0);
   j.unit_failed+=Math.max(0,Number(out.options||0)-Number(out.option_ok||0));j.skipped+=Math.max(0,Number(out.processed_products||0)-Number(out.product_ok||0));
   j.cursor=String(out.next_cursor||'');j.updated_at=new Date().toISOString();
@@ -187,7 +187,11 @@ router.post('/api/gm/builder/price-audit/job/start',express.json({limit:'16kb'})
   if(type==='price'&&req.body?.source_ack!==true)return res.status(400).json({ok:false,error:'MALL_SOURCE_NOT_ACKNOWLEDGED'});
   const pool=db(req);if(!pool)throw Error('DB_NOT_READY');
   if(type==='price')await requireDualPrice(pool);
-  const j=startJob(type,req);res.status(202).json({ok:true,job:jobSnapshot(j)});
+  const j=startJob(type,req);
+  try {
+   const count=await pool.query(type==='price' ? BASE+`SELECT count(*)::int AS n FROM flagged WHERE issue IN ('MARGIN_MISMATCH','SELL_PRICE_MISMATCH','PRICE_MISSING')` : `SELECT count(*)::int AS n FROM gm_product WHERE ($1='ALL' OR mall_code=$1)`,type==='price'?[j.mall]:[j.mall]);
+   j.total=Number(count.rows[0]?.n||0);
+  } catch(e) { j.state='failed';j.error='대상 집계 실패: '+String(e.message||e);activeJob=null;throw e; }res.status(202).json({ok:true,job:jobSnapshot(j)});
   (async()=>{try{if(type==='unit')await runUnitJob(j,pool);else await runPriceJob(j,pool);j.state=j.stop?'stopped':'done';}catch(e){j.state='failed';j.error=String(e.message||e);console.error('[GM_PRICE_AUDIT_JOB]',j.error);}finally{j.updated_at=new Date().toISOString();}})();
  }catch(e){res.status(e.status|| (e.message==='JOB_ALREADY_RUNNING'?409:500)).json({ok:false,error:String(e.message||e)});}
 });
