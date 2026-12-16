@@ -4,7 +4,7 @@
   const KEY='gm_builder_active_tab';
   const GROUP_KEY='gm_builder_menu_group';
   const menus=[
-    {id:'data',title:'데이터 관리',items:[['inventory','전체 테이블'],['status','DB / Queue'],['/builder/record_editor.html','조회·수정·삭제'],['/builder/safe_update.html','안전 업데이트']]},
+    {id:'data',title:'데이터 관리',items:[['inventory','전체 테이블'],['status','DB / Queue'],['/builder/record_editor.html','조회·수정·삭제'],['/builder/safe_update.html','안전 업데이트'],['/builder/product_price_audit.html','판매가격 검증·교정']]},
     {id:'transfer',title:'업로드 / 다운로드',items:[['/builder/download.html','종류별 다운로드'],['/builder/safe_update.html','종류별 업로드'],['/builder/members.html','회원 가져오기']]},
     {id:'build',title:'빌드 / 발행',items:[['asset','카테고리 / 사전'],['lang','언어 / 국가'],['translation','다국어 번역'],['translationqa','상품 번역 오류 관리'],['gmcode','상품 코드']]},
     {id:'special',title:'특별 기능',items:[['vector','이미지 벡터'],['/detail-collector/','상세 콘텐츠 수집'],['/builder/image_hnsw.html','HNSW / 대표이미지'],['purchase','구매확정'],['/builder/category_unit.html','단위가격'],['/builder/ui_dictionary_auto.html','UI 사전 자동점검'],['/builder/dev_restore.html','개발 파일 복원']]},
