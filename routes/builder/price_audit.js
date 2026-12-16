@@ -20,9 +20,18 @@ const BASE=`WITH src AS (
  SELECT *, CASE WHEN raw>0 THEN floor(raw*(${PRICE_SQL})/10+0.5)*10 ELSE NULL END AS expected,
  CASE WHEN raw>0 THEN (${PRICE_SQL}) ELSE NULL END AS margin_rate FROM src
 ), flagged AS (
- SELECT *, CASE WHEN raw IS NULL OR raw<=0 THEN 'SOURCE_MISSING'
- WHEN current IS NULL OR current<=0 THEN 'PRICE_MISSING'
- WHEN current<>expected THEN 'MARGIN_MISMATCH' WHEN sell_current IS DISTINCT FROM expected THEN 'SELL_PRICE_MISMATCH' ELSE 'OK' END AS issue
+ SELECT *,
+ CASE WHEN raw IS NULL OR raw<=0 THEN 'SOURCE_MISSING'
+      WHEN current IS NULL OR current<=0 THEN 'PRICE_MISSING'
+      WHEN current<>expected THEN 'MARGIN_MISMATCH' ELSE 'OK' END AS normal_issue,
+ CASE WHEN raw IS NULL OR raw<=0 THEN 'SOURCE_MISSING'
+      WHEN sell_current IS NULL THEN 'SELL_PRICE_MISSING'
+      WHEN sell_current<=0 THEN 'SELL_PRICE_MISSING'
+      WHEN sell_current<>expected THEN 'SELL_PRICE_MISMATCH' ELSE 'OK' END AS sell_issue,
+ CASE WHEN raw IS NULL OR raw<=0 THEN 'SOURCE_MISSING'
+      WHEN current IS NULL OR current<=0 THEN 'PRICE_MISSING'
+      WHEN current<>expected THEN 'MARGIN_MISMATCH'
+      WHEN sell_current IS DISTINCT FROM expected THEN 'SELL_PRICE_MISMATCH' ELSE 'OK' END AS issue
  FROM calc WHERE ($1='ALL' OR mall_code=$1)
 ) `;
 // V007: fail closed before writes if both sale-price columns do not exist.
@@ -40,20 +49,24 @@ router.get('/api/gm/builder/price-audit/scan',async(req,res)=>{
  try{
   sweep();const mall=scope(req),pool=db(req);if(!pool)throw Error('DB_NOT_READY');
   const result=await pool.query(BASE+`SELECT kind,issue,count(*)::int AS count FROM flagged GROUP BY kind,issue ORDER BY kind,issue`,[mall]);
+  // V009: independent per-column counts. A row may be OK for normal_price but missing for sell_price.
+  const separate=await pool.query(BASE+`SELECT kind, price_column, column_issue AS issue, count(*)::int AS count
+    FROM flagged CROSS JOIN LATERAL (VALUES ('normal_price',normal_issue),('sell_price',sell_issue)) AS v(price_column,column_issue)
+    GROUP BY kind,price_column,column_issue ORDER BY price_column,kind,column_issue`,[mall]);
   const cols=await priceColumns(pool);
   let dualCounts=null;
   if(cols.ready){
    const r=await pool.query(`SELECT kind, count(*) FILTER (WHERE sell_price IS DISTINCT FROM normal_price)::int AS divergent FROM (SELECT 'product' AS kind,normal_price,sell_price,mall_code FROM gm_product UNION ALL SELECT 'option' AS kind,normal_price,sell_price,mall_code FROM gm_product_option) s WHERE ($1='ALL' OR mall_code=$1) GROUP BY kind`,[mall]);dualCounts=r.rows;
   }
   const id=crypto.randomBytes(16).toString('hex');sessions.set(id,{mall,at:Date.now()});
-  res.set('Cache-Control','no-store');res.json({ok:true,columns:cols,dual_counts:dualCounts,scan_id:id,policy:'GM_MARGIN_POLICY_20260628_COLLECTOR_V1',source:'mall_sale_price (원가 확인 필요)',counts:result.rows});
+  res.set('Cache-Control','no-store');res.json({ok:true,columns:cols,dual_counts:dualCounts,scan_id:id,policy:'GM_MARGIN_POLICY_20260628_COLLECTOR_V1',source:'mall_sale_price (원가 확인 필요)',counts:result.rows,counts_by_column:separate.rows});
  }catch(e){err(res,e);}
 });
 router.get('/api/gm/builder/price-audit/list',async(req,res)=>{
  try{
   sweep();const s=sessions.get(String(req.query.scan_id||''));if(!s) return res.status(409).json({ok:false,error:'SCAN_EXPIRED'});
   const limit=Math.min(200,Math.max(1,Number(req.query.limit)||100)),offset=Math.max(0,Math.min(10000000,Number(req.query.offset)||0));
-  const r=await db(req).query(BASE+`SELECT kind,pk,mall_code,product_id,item_id,vendor_item_id,pi_ii_vi,raw,current,sell_current,expected,margin_rate,issue,updated_at FROM flagged WHERE issue<>'OK' ORDER BY kind,mall_code,pk LIMIT $2 OFFSET $3`,[s.mall,limit,offset]);
+  const r=await db(req).query(BASE+`SELECT kind,pk,mall_code,product_id,item_id,vendor_item_id,pi_ii_vi,raw,current,sell_current,expected,margin_rate,normal_issue,sell_issue,issue,updated_at FROM flagged WHERE normal_issue<>'OK' OR sell_issue<>'OK' ORDER BY kind,mall_code,pk LIMIT $2 OFFSET $3`,[s.mall,limit,offset]);
   res.set('Cache-Control','no-store');res.json({ok:true,rows:r.rows,offset,limit});
  }catch(e){err(res,e);}
 });
