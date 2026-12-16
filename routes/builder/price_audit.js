@@ -34,14 +34,14 @@ const BASE=`WITH src AS (
       WHEN sell_current IS DISTINCT FROM expected THEN 'SELL_PRICE_MISMATCH' ELSE 'OK' END AS issue
  FROM calc WHERE ($1='ALL' OR mall_code=$1)
 ) `;
-// V007: fail closed before writes if both sale-price columns do not exist.
+// V014: normal_price is the sales price used for the correction; sell_price is not required.
 async function priceColumns(pool){
  const r=await pool.query(`SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND table_name IN ('gm_product','gm_product_option') AND column_name IN ('normal_price','sell_price','mall_sale_price')`);
  const m={gm_product:new Set(),gm_product_option:new Set()};
  for(const x of r.rows)if(m[x.table_name])m[x.table_name].add(x.column_name);
- return {product:[...m.gm_product],option:[...m.gm_product_option],ready:Object.values(m).every(s=>['normal_price','sell_price','mall_sale_price'].every(c=>s.has(c)))};
+ return {product:[...m.gm_product],option:[...m.gm_product_option],ready:Object.values(m).every(s=>['normal_price','mall_sale_price'].every(c=>s.has(c)))};
 }
-async function requireDualPrice(pool){const cols=await priceColumns(pool);if(!cols.ready){const e=Error('DUAL_PRICE_SCHEMA_MISSING: normal_price/sell_price/mall_sale_price must exist in BOTH tables; no writes performed');e.status=409;throw e;}return cols;}
+async function requireDualPrice(pool){const cols=await priceColumns(pool);if(!cols.ready){const e=Error('PRICE_SCHEMA_MISSING: normal_price/mall_sale_price must exist in BOTH tables; no writes performed');e.status=409;throw e;}return cols;}
 function margin(raw){return Math.floor(raw*(raw<2000?1.35:raw<5000?1.30:raw<10000?1.25:1.20)/10+0.5)*10;}
 function scope(req){const s=String((req.query.mall||req.body&&req.body.mall)||'ALL').toUpperCase();if(!['ALL','CPKR','ALKR'].includes(s))throw Error('INVALID_MALL');return s;}
 function err(res,e){console.error('[GM_PRICE_AUDIT]',String(e&&e.message||e));res.status(500).json({ok:false,error:String(e&&e.message||e)});}
@@ -55,7 +55,7 @@ router.get('/api/gm/builder/price-audit/scan',async(req,res)=>{
     GROUP BY kind,price_column,column_issue ORDER BY price_column,kind,column_issue`,[mall]);
   const cols=await priceColumns(pool);
   let dualCounts=null;
-  if(cols.ready){
+  if(cols.product.includes('sell_price') && cols.option.includes('sell_price')){
    const r=await pool.query(`SELECT kind, count(*) FILTER (WHERE sell_price IS DISTINCT FROM normal_price)::int AS divergent FROM (SELECT 'product' AS kind,normal_price,sell_price,mall_code FROM gm_product UNION ALL SELECT 'option' AS kind,normal_price,sell_price,mall_code FROM gm_product_option) s WHERE ($1='ALL' OR mall_code=$1) GROUP BY kind`,[mall]);dualCounts=r.rows;
   }
   const id=crypto.randomBytes(16).toString('hex');sessions.set(id,{mall,at:Date.now()});
@@ -66,7 +66,7 @@ router.get('/api/gm/builder/price-audit/list',async(req,res)=>{
  try{
   sweep();const s=sessions.get(String(req.query.scan_id||''));if(!s) return res.status(409).json({ok:false,error:'SCAN_EXPIRED'});
   const limit=Math.min(200,Math.max(1,Number(req.query.limit)||100)),offset=Math.max(0,Math.min(10000000,Number(req.query.offset)||0));
-  const r=await db(req).query(BASE+`SELECT kind,pk,mall_code,product_id,item_id,vendor_item_id,pi_ii_vi,raw,current,sell_current,expected,margin_rate,normal_issue,sell_issue,issue,updated_at FROM flagged WHERE normal_issue<>'OK' OR sell_issue<>'OK' ORDER BY kind,mall_code,pk LIMIT $2 OFFSET $3`,[s.mall,limit,offset]);
+  const r=await db(req).query(BASE+`SELECT kind,pk,mall_code,product_id,item_id,vendor_item_id,pi_ii_vi,raw,current,sell_current,expected,margin_rate,normal_issue,sell_issue,issue,updated_at FROM flagged WHERE normal_issue<>'OK' ORDER BY kind,mall_code,pk LIMIT $2 OFFSET $3`,[s.mall,limit,offset]);
   res.set('Cache-Control','no-store');res.json({ok:true,rows:r.rows,offset,limit});
  }catch(e){err(res,e);}
 });
@@ -87,7 +87,7 @@ router.post('/api/gm/builder/price-audit/repair',express.json({limit:'96kb'}),as
     const table=kind==='product'?'gm_product':'gm_product_option';
     const where=kind==='product'?'product_uid=$1':'(mall_code||\'|\'||pi_ii_vi)=$1';
     // Lock row and re-evaluate source, expected, old price; never trust browser's proposed new price.
-    const q=await client.query(`SELECT mall_code,mall_sale_price,normal_price,sell_price,updated_at FROM ${table} WHERE ${where} FOR UPDATE`,[pk]);
+    const q=await client.query(`SELECT mall_code,mall_sale_price,normal_price,updated_at FROM ${table} WHERE ${where} FOR UPDATE`,[pk]);
     if(q.rows.length!==1){results.push({kind,pk,status:'SKIPPED_NOT_FOUND'});continue;}
     const v=q.rows[0],raw=Number(v.mall_sale_price),current=v.normal_price==null?null:Number(v.normal_price);
     const rate=raw<2000?1.35:raw<5000?1.30:raw<10000?1.25:1.20;
@@ -95,9 +95,9 @@ router.post('/api/gm/builder/price-audit/repair',express.json({limit:'96kb'}),as
     if((s.mall!=='ALL'&&v.mall_code!==s.mall)||raw!==Number(r.raw)||current!==(r.current==null?null:Number(r.current))||expected!==Number(r.expected)||(v.updated_at?new Date(v.updated_at).toISOString():'')!==(r.updated_at?new Date(r.updated_at).toISOString():'')){
      results.push({kind,pk,status:'SKIPPED_CHANGED'});continue;
     }
-    if(raw<=0||(current===expected&&Number(v.sell_price)===expected)){results.push({kind,pk,status:'SKIPPED_OK'});continue;}
-    await client.query(`UPDATE ${table} SET normal_price=$2,sell_price=$2,updated_at=NOW() WHERE ${where}`,[pk,expected]);
-    results.push({kind,pk,status:'UPDATED',before:current,before_sell:v.sell_price,after:expected,raw,mall_code:v.mall_code});
+    if(raw<=0||(current===expected)){results.push({kind,pk,status:'SKIPPED_OK'});continue;}
+    await client.query(`UPDATE ${table} SET normal_price=$2,updated_at=NOW() WHERE ${where}`,[pk,expected]);
+    results.push({kind,pk,status:'UPDATED',before:current,after:expected,raw,mall_code:v.mall_code});
    }
    await client.query('COMMIT');
   }catch(e){await client.query('ROLLBACK');throw e;}finally{client.release();}
@@ -141,42 +141,57 @@ async function runUnitJob(j,pool){
   await new Promise(resolve=>setImmediate(resolve));
  }
 }
+// V015: sequential table keysets; no repeated full flagged CTE per 100 rows.
+// Scans every candidate row once, changes normal_price only if it differs.
 async function runPriceJob(j,pool){
- // Recheck current DB values inside a row lock before every update.
- // A stored mall_sale_price is a candidate, not independently verified mall cost.
  await requireDualPrice(pool);
+ const BATCH=500;
+ const targets=[
+  {kind:'product',table:'gm_product',key:'product_uid::text',where:'product_uid::text=$1'},
+  {kind:'option',table:'gm_product_option',key:"(mall_code||'|'||pi_ii_vi)",where:"(mall_code||'|'||pi_ii_vi)=$1"}
+ ];
  const client=await pool.connect();
  try{
-  let cursor='';let cursorKind='';
-  while(!j.stop){
-   const batch=await client.query(BASE+`SELECT kind,pk FROM flagged WHERE issue IN ('MARGIN_MISMATCH','SELL_PRICE_MISMATCH','PRICE_MISSING') AND (pk,kind)>($2,$3) ORDER BY pk,kind LIMIT 100`,[j.mall,cursor,cursorKind]);
-   if(!batch.rows.length)break;
-   for(const r of batch.rows){
-    if(j.stop)break;
-    const kind=r.kind,pk=r.pk,table=kind==='product'?'gm_product':'gm_product_option';
-    const where=kind==='product'?'product_uid=$1':"(mall_code||'|'||pi_ii_vi)=$1";
+  for(const target of targets){
+   let cursor='';
+   while(!j.stop){
+    const key=target.key,table=target.table;
+    const batch=await client.query(`SELECT ${key} AS pk FROM ${table} WHERE ($1='ALL' OR mall_code=$1) AND ${key}>$2 ORDER BY ${key} LIMIT $3`,[j.mall,cursor,BATCH]);
+    if(!batch.rows.length)break;
+    const affected=new Set();
     await client.query('BEGIN');
     try{
-     const q=await client.query(`SELECT mall_code,product_id,mall_sale_price,normal_price,sell_price FROM ${table} WHERE ${where} FOR UPDATE`,[pk]);
-     if(q.rows.length!==1){j.skipped++;await client.query('COMMIT');continue;}
-     const v=q.rows[0],raw=Number(v.mall_sale_price),current=v.normal_price==null?null:Number(v.normal_price);
-     if(!Number.isFinite(raw)||raw<=0||(j.mall!=='ALL'&&v.mall_code!==j.mall)){j.skipped++;await client.query('COMMIT');continue;}
-     const rate=raw<2000?1.35:raw<5000?1.30:raw<10000?1.25:1.20;
-     const expected=Math.floor(raw*rate/10+0.5)*10;
-     if(current===expected&&Number(v.sell_price)===expected){j.skipped++;await client.query('COMMIT');continue;}
-     await client.query(`UPDATE ${table} SET normal_price=$2,sell_price=$2,updated_at=NOW() WHERE ${where}`,[pk,expected]);
-     await client.query('COMMIT');j.updated++;
-     // Recalculate the affected product and its options using the existing engine.
-     const uid=kind==='product'?pk:(await pool.query('SELECT product_uid FROM gm_product WHERE mall_code=$1 AND product_id=$2 LIMIT 1',[v.mall_code,v.product_id])).rows[0]?.product_uid;
-     if(uid){try{const u=await recalcProductUnitByUid(pool,uid);if(u.ok)j.unit_ok++;else j.unit_failed++;}catch(e){j.unit_failed++;j.notes='단위가격 일부 실패: '+String(e.message||e);}}
-     else j.unit_failed++;
+     for(const r of batch.rows){
+      if(j.stop)break;
+      const pk=String(r.pk);
+      const q=await client.query(`SELECT mall_code,product_id,mall_sale_price,normal_price FROM ${table} WHERE ${target.where} FOR UPDATE`,[pk]);
+      if(q.rows.length!==1){j.skipped++;j.processed++;continue;}
+      const v=q.rows[0],raw=v.mall_sale_price==null?NaN:Number(v.mall_sale_price);
+      const current=v.normal_price==null?null:Number(v.normal_price);
+      if(!Number.isFinite(raw)||raw<=0||(j.mall!=='ALL'&&v.mall_code!==j.mall)) {j.skipped++;j.processed++;continue;}
+      const expected=margin(raw);
+      if(!Number.isSafeInteger(expected)||expected<0)throw Error('INVALID_CALCULATED_PRICE');
+      if(current===expected){j.skipped++;j.processed++;continue;}
+      await client.query(`UPDATE ${table} SET normal_price=$2,updated_at=NOW() WHERE ${target.where}`,[pk,expected]);
+      j.updated++;j.processed++;
+      if(target.kind==='product')affected.add(pk);
+      else { const uid=await client.query('SELECT product_uid FROM gm_product WHERE mall_code=$1 AND product_id=$2 LIMIT 1',[v.mall_code,v.product_id]);
+       if(uid.rows[0]?.product_uid)affected.add(String(uid.rows[0].product_uid));else j.unit_failed++;
+      }
+     }
+     await client.query('COMMIT');
     }catch(e){await client.query('ROLLBACK');throw e;}
-    finally{j.processed++;j.updated_at=new Date().toISOString();}
+    // Unit updates occur after the pricing transaction, once per unique product in this batch.
+    for(const uid of affected){
+     try{const u=await recalcProductUnitByUid(pool,uid);if(u.ok)j.unit_ok++;else j.unit_failed++;}
+     catch(e){j.unit_failed++;j.notes='단위가격 일부 실패: '+String(e.message||e);}
+    }
+    const next=String(batch.rows[batch.rows.length-1].pk);
+    if(next<=cursor)throw Error('PRICE_CURSOR_STALLED');
+    cursor=next;j.cursor=target.kind+'|'+cursor;j.updated_at=new Date().toISOString();
+    await new Promise(resolve=>setImmediate(resolve));
    }
-   const next=String(batch.rows[batch.rows.length-1].pk);
-   if(next===cursor&&batch.rows[batch.rows.length-1].kind===cursorKind)throw Error('PRICE_CURSOR_STALLED');
-   cursor=next;cursorKind=batch.rows[batch.rows.length-1].kind;j.cursor=cursor+'|'+cursorKind;
-   await new Promise(resolve=>setImmediate(resolve));
+   if(j.stop)break;
   }
  }finally{client.release();}
 }
@@ -184,12 +199,12 @@ router.post('/api/gm/builder/price-audit/job/start',express.json({limit:'16kb'})
  try{
   const type=String(req.body?.type||'');if(!['unit','price'].includes(type))return res.status(400).json({ok:false,error:'INVALID_JOB_TYPE'});
   if(req.body?.confirm!==(type==='unit'?'RECALCULATE_ALL_UNITS':'REPAIR_ALL_PRICES'))return res.status(400).json({ok:false,error:'CONFIRM_REQUIRED'});
-  if(type==='price'&&req.body?.source_ack!==true)return res.status(400).json({ok:false,error:'MALL_SOURCE_NOT_ACKNOWLEDGED'});
+  // V014: no user acknowledgement checkbox; administrator authentication stays enforced by existing builder.
   const pool=db(req);if(!pool)throw Error('DB_NOT_READY');
   if(type==='price')await requireDualPrice(pool);
   const j=startJob(type,req);
   try {
-   const count=await pool.query(type==='price' ? BASE+`SELECT count(*)::int AS n FROM flagged WHERE issue IN ('MARGIN_MISMATCH','SELL_PRICE_MISMATCH','PRICE_MISSING')` : `SELECT count(*)::int AS n FROM gm_product WHERE ($1='ALL' OR mall_code=$1)`,type==='price'?[j.mall]:[j.mall]);
+   const count=await pool.query(type==='price' ? `SELECT (SELECT count(*) FROM gm_product WHERE ($1='ALL' OR mall_code=$1))+(SELECT count(*) FROM gm_product_option WHERE ($1='ALL' OR mall_code=$1)) AS n` : `SELECT count(*) AS n FROM gm_product WHERE ($1='ALL' OR mall_code=$1)`,[j.mall]);
    j.total=Number(count.rows[0]?.n||0);
   } catch(e) { j.state='failed';j.error='대상 집계 실패: '+String(e.message||e);activeJob=null;throw e; }res.status(202).json({ok:true,job:jobSnapshot(j)});
   (async()=>{try{if(type==='unit')await runUnitJob(j,pool);else await runPriceJob(j,pool);j.state=j.stop?'stopped':'done';}catch(e){j.state='failed';j.error=String(e.message||e);console.error('[GM_PRICE_AUDIT_JOB]',j.error);}finally{j.updated_at=new Date().toISOString();}})();
