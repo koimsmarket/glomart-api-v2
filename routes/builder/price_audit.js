@@ -80,4 +80,83 @@ router.post('/api/gm/builder/price-audit/repair',express.json({limit:'96kb'}),as
   res.set('Cache-Control','no-store');res.json({ok:true,results,updated:results.filter(x=>x.status==='UPDATED').length,rescan_required:true});
  }catch(e){err(res,e);}
 });
+
+// V006: bounded background jobs; no 100-row browser selection requirement.
+// Jobs are process-local; a restart stops them. Progress is not a durable queue.
+const {recalcCategory,recalcProductUnitByUid}=require('../../services/unit_price');
+let activeJob=null;
+const recentJobs=new Map();
+function jobSnapshot(j){return {id:j.id,type:j.type,state:j.state,started_at:j.started_at,updated_at:j.updated_at,processed:j.processed,updated:j.updated,skipped:j.skipped,unit_ok:j.unit_ok,unit_failed:j.unit_failed,cursor:j.cursor,error:j.error||null,notes:j.notes||null};}
+function startJob(type,req){
+ if(activeJob&&activeJob.state==='running')throw Error('JOB_ALREADY_RUNNING');
+ const j={id:crypto.randomBytes(12).toString('hex'),type,state:'running',started_at:new Date().toISOString(),updated_at:new Date().toISOString(),processed:0,updated:0,skipped:0,unit_ok:0,unit_failed:0,cursor:'',error:null,stop:false,mall:scope(req)};
+ activeJob=j;recentJobs.set(j.id,j);if(recentJobs.size>8)recentJobs.delete(recentJobs.keys().next().value);
+ return j;
+}
+async function runUnitJob(j,pool){
+ // Reuse the existing category/unit calculation, in bounded pages.
+ // No unit-rule or pricing algorithm is changed here.
+ let cursor='';
+ while(!j.stop){
+  const out=await recalcCategory(pool,{all:true,apply:true,afterUid:cursor,maxProducts:100});
+  j.processed+=Number(out.processed_products||0);j.updated+=Number(out.product_ok||0);j.unit_ok+=Number(out.option_ok||0);
+  j.unit_failed+=Math.max(0,Number(out.options||0)-Number(out.option_ok||0));
+  j.cursor=String(out.next_cursor||'');j.updated_at=new Date().toISOString();
+  if(out.done||!out.processed_products)break;
+  if(cursor===j.cursor)throw Error('UNIT_CURSOR_STALLED');
+  cursor=j.cursor;
+  await new Promise(resolve=>setImmediate(resolve));
+ }
+}
+async function runPriceJob(j,pool){
+ // Recheck current DB values inside a row lock before every update.
+ // A stored mall_sale_price is a candidate, not independently verified mall cost.
+ const client=await pool.connect();
+ try{
+  let cursor='';
+  while(!j.stop){
+   const batch=await client.query(BASE+`SELECT kind,pk FROM flagged WHERE issue IN ('MARGIN_MISMATCH','PRICE_MISSING') AND (pk,kind)>($2,$3) ORDER BY pk,kind LIMIT 100`,[j.mall,cursor,j.cursorKind||'']);
+   if(!batch.rows.length)break;
+   for(const r of batch.rows){
+    if(j.stop)break;
+    const kind=r.kind,pk=r.pk,table=kind==='product'?'gm_product':'gm_product_option';
+    const where=kind==='product'?'product_uid=$1':"(mall_code||'|'||pi_ii_vi)=$1";
+    await client.query('BEGIN');
+    try{
+     const q=await client.query(`SELECT mall_code,product_id,mall_sale_price,normal_price FROM ${table} WHERE ${where} FOR UPDATE`,[pk]);
+     if(q.rows.length!==1){j.skipped++;await client.query('COMMIT');continue;}
+     const v=q.rows[0],raw=Number(v.mall_sale_price),current=v.normal_price==null?null:Number(v.normal_price);
+     if(!Number.isFinite(raw)||raw<=0||(j.mall!=='ALL'&&v.mall_code!==j.mall)){j.skipped++;await client.query('COMMIT');continue;}
+     const rate=raw<2000?1.35:raw<5000?1.30:raw<10000?1.25:1.20;
+     const expected=Math.floor(raw*rate/10+0.5)*10;
+     if(current===expected){j.skipped++;await client.query('COMMIT');continue;}
+     await client.query(`UPDATE ${table} SET normal_price=$2,updated_at=NOW() WHERE ${where}`,[pk,expected]);
+     await client.query('COMMIT');j.updated++;
+     // Recalculate the affected product and its options using the existing engine.
+     const uid=kind==='product'?pk:(await pool.query('SELECT product_uid FROM gm_product WHERE mall_code=$1 AND product_id=$2 LIMIT 1',[v.mall_code,v.product_id])).rows[0]?.product_uid;
+     if(uid){try{const u=await recalcProductUnitByUid(pool,uid);if(u.ok)j.unit_ok++;else j.unit_failed++;}catch(e){j.unit_failed++;j.notes='단위가격 일부 실패: '+String(e.message||e);}}
+     else j.unit_failed++;
+    }catch(e){await client.query('ROLLBACK');throw e;}
+    finally{j.processed++;j.updated_at=new Date().toISOString();}
+   }
+   const next=String(batch.rows[batch.rows.length-1].pk);
+   if(next===cursor)throw Error('PRICE_CURSOR_STALLED');
+   cursor=next;j.cursor=cursor;j.cursorKind=batch.rows[batch.rows.length-1].kind;
+   await new Promise(resolve=>setImmediate(resolve));
+  }
+ }finally{client.release();}
+}
+router.post('/api/gm/builder/price-audit/job/start',express.json({limit:'16kb'}),(req,res)=>{
+ try{
+  const type=String(req.body?.type||'');if(!['unit','price'].includes(type))return res.status(400).json({ok:false,error:'INVALID_JOB_TYPE'});
+  if(req.body?.confirm!==(type==='unit'?'RECALCULATE_ALL_UNITS':'REPAIR_ALL_PRICES'))return res.status(400).json({ok:false,error:'CONFIRM_REQUIRED'});
+  if(type==='price'&&req.body?.source_ack!==true)return res.status(400).json({ok:false,error:'MALL_SOURCE_NOT_ACKNOWLEDGED'});
+  const pool=db(req);if(!pool)throw Error('DB_NOT_READY');
+  const j=startJob(type,req);res.status(202).json({ok:true,job:jobSnapshot(j)});
+  (async()=>{try{if(type==='unit')await runUnitJob(j,pool);else await runPriceJob(j,pool);j.state=j.stop?'stopped':'done';}catch(e){j.state='failed';j.error=String(e.message||e);console.error('[GM_PRICE_AUDIT_JOB]',j.error);}finally{j.updated_at=new Date().toISOString();}})();
+ }catch(e){res.status(e.message==='JOB_ALREADY_RUNNING'?409:500).json({ok:false,error:String(e.message||e)});}
+});
+router.get('/api/gm/builder/price-audit/job/status',(req,res)=>{const j=recentJobs.get(String(req.query.id||''))||activeJob;res.set('Cache-Control','no-store');res.json({ok:true,job:j?jobSnapshot(j):null});});
+router.post('/api/gm/builder/price-audit/job/stop',express.json({limit:'4kb'}),(req,res)=>{const j=activeJob;if(!j||j.state!=='running')return res.status(409).json({ok:false,error:'NO_RUNNING_JOB'});j.stop=true;res.json({ok:true,job:jobSnapshot(j)});});
+
 module.exports=router;
