@@ -15,7 +15,7 @@ const BASE=`WITH src AS (
  mall_sale_price::numeric AS raw,normal_price::numeric AS current,(to_jsonb(gm_product)->>'sell_price')::numeric AS sell_current,updated_at FROM gm_product
  UNION ALL
  SELECT 'option'::text AS kind,(mall_code||'|'||pi_ii_vi)::text AS pk,mall_code,product_id,item_id,vendor_item_id,pi_ii_vi,
- mall_sale_price::numeric AS raw,normal_price::numeric AS current,(to_jsonb(gm_product)->>'sell_price')::numeric AS sell_current,updated_at FROM gm_product_option
+ mall_sale_price::numeric AS raw,normal_price::numeric AS current,(to_jsonb(gm_product_option)->>'sell_price')::numeric AS sell_current,updated_at FROM gm_product_option
 ), calc AS (
  SELECT *, CASE WHEN raw>0 THEN floor(raw*(${PRICE_SQL})/10+0.5)*10 ELSE NULL END AS expected,
  CASE WHEN raw>0 THEN (${PRICE_SQL}) ELSE NULL END AS margin_rate FROM src
