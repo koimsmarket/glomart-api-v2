@@ -148,15 +148,18 @@ async function runPriceJob(j,pool){
  const BATCH=500;
  const targets=[
   {kind:'product',table:'gm_product',key:'product_uid::text',where:'product_uid::text=$1'},
-  {kind:'option',table:'gm_product_option',key:"(mall_code||'|'||pi_ii_vi)",where:"(mall_code||'|'||pi_ii_vi)=$1"}
+  {kind:'option',table:'gm_product_option',key:'pi_ii_vi',where:'pi_ii_vi=$1 AND mall_code=$2'}
  ];
  const client=await pool.connect();
  try{
   for(const target of targets){
+   for(const mall of (target.kind==='option'?(j.mall==='ALL'?['CPKR','ALKR']:[j.mall]):[j.mall])){
    let cursor='';
    while(!j.stop){
     const key=target.key,table=target.table;
-    const batch=await client.query(`SELECT ${key} AS pk FROM ${table} WHERE ($1='ALL' OR mall_code=$1) AND ${key}>$2 ORDER BY ${key} LIMIT $3`,[j.mall,cursor,BATCH]);
+    const batch=await client.query(target.kind==='option'
+      ? `SELECT pi_ii_vi AS pk FROM gm_product_option WHERE mall_code=$1 AND pi_ii_vi>$2 ORDER BY pi_ii_vi LIMIT $3`
+      : `SELECT ${key} AS pk FROM ${table} WHERE ($1='ALL' OR mall_code=$1) AND ${key}>$2 ORDER BY ${key} LIMIT $3`,[mall,cursor,BATCH]);
     if(!batch.rows.length)break;
     const affected=new Set();
     await client.query('BEGIN');
@@ -164,7 +167,7 @@ async function runPriceJob(j,pool){
      for(const r of batch.rows){
       if(j.stop)break;
       const pk=String(r.pk);
-      const q=await client.query(`SELECT mall_code,product_id,mall_sale_price,normal_price FROM ${table} WHERE ${target.where} FOR UPDATE`,[pk]);
+      const q=await client.query(`SELECT mall_code,product_id,mall_sale_price,normal_price FROM ${table} WHERE ${target.where} FOR UPDATE`,target.kind==='option'?[pk,mall]:[pk]);
       if(q.rows.length!==1){j.skipped++;j.processed++;continue;}
       const v=q.rows[0],raw=v.mall_sale_price==null?NaN:Number(v.mall_sale_price);
       const current=v.normal_price==null?null:Number(v.normal_price);
@@ -172,7 +175,9 @@ async function runPriceJob(j,pool){
       const expected=margin(raw);
       if(!Number.isSafeInteger(expected)||expected<0)throw Error('INVALID_CALCULATED_PRICE');
       if(current===expected){j.skipped++;j.processed++;continue;}
-      await client.query(`UPDATE ${table} SET normal_price=$2,updated_at=NOW() WHERE ${target.where}`,[pk,expected]);
+      await client.query(target.kind==='option'
+       ? `UPDATE ${table} SET normal_price=$2,updated_at=NOW() WHERE pi_ii_vi=$1 AND mall_code=$3`
+       : `UPDATE ${table} SET normal_price=$2,updated_at=NOW() WHERE ${target.where}`,target.kind==='option'?[pk,expected,mall]:[pk,expected]);
       j.updated++;j.processed++;
       if(target.kind==='product')affected.add(pk);
       else { const uid=await client.query('SELECT product_uid FROM gm_product WHERE mall_code=$1 AND product_id=$2 LIMIT 1',[v.mall_code,v.product_id]);
@@ -188,10 +193,11 @@ async function runPriceJob(j,pool){
     }
     const next=String(batch.rows[batch.rows.length-1].pk);
     if(next<=cursor)throw Error('PRICE_CURSOR_STALLED');
-    cursor=next;j.cursor=target.kind+'|'+cursor;j.updated_at=new Date().toISOString();
+    cursor=next;j.cursor=target.kind+'|'+mall+'|'+cursor;j.updated_at=new Date().toISOString();
     await new Promise(resolve=>setImmediate(resolve));
    }
    if(j.stop)break;
+   } // per-mall indexed option scan
   }
  }finally{client.release();}
 }

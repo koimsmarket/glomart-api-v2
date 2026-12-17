@@ -85,6 +85,15 @@ router.get('/api/gm/builder/config',async(req,res)=>{
   try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE NOT (config_key=ANY($1::text[])) ORDER BY category,config_key`,[[productFill.COOLDOWN,productFill.PROGRESS,productFill.MANUAL]]);ok(res,{items:r.rows});}
   catch(e){fail(res,500,'builder config read failed',{detail:String(e&&e.message||e)});}
 });
+// Option-only full recount: leaves product counters and product scanning untouched.
+router.post('/api/gm/builder/config/product-translation-fill/options-rescan',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  try{
+    const result=productFill.rescanOptions(dbFrom(req));
+    if(!result.accepted)return res.status(409).json({ok:false,error:result.job.error||'OPTION_RESCAN_RUNNING',job:result.job});
+    res.status(202).json({ok:true,job:result.job});
+  }catch(error){fail(res,500,'OPTION_RESCAN_FAILED',{detail:error.code||error.name||'UNKNOWN'});}
+});
 router.get('/api/gm/builder/config/product-translation-fill/status',async(req,res)=>{
   res.set('Cache-Control','no-store');
   try{

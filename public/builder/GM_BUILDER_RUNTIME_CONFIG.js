@@ -706,6 +706,14 @@ async function loadProductFillProgress(){
       : '전체 상품 '+fmt(p.total)+'건 / 옵션 '+fmt(o.total)+'건 · 스캔 상품 '+fmt(p.scanned)+
         '건 / 옵션 '+fmt(o.scanned)+'건'+
         (scan.total_at?' · 전체 기준 '+productFillTime(scan.total_at):'');
+    const optionJob=data.optionRescan||{};
+    const optionBtn=document.getElementById('gmOptionRescanButton');
+    const optionState=document.getElementById('gmOptionRescanState');
+    if(optionBtn)optionBtn.disabled=optionJob.state==='running';
+    if(optionState)optionState.textContent=optionJob.state==='running'?'옵션 전체 집계 진행 중 (상품 제외)':
+      optionJob.state==='done'?'옵션 전체 재집계 완료 · '+productFillTime(optionJob.completedAt):
+      optionJob.state==='failed'||optionJob.state==='blocked'?'옵션 재집계 실패 · '+(optionJob.error||'서버 로그 확인'):
+      '옵션 전체 재스캔 버튼으로 현재 DB 기준 집계를 다시 계산할 수 있습니다.';
     const countsStatus=document.getElementById('gmProductFillCountsStatus');
     const rows=data.counts;
     const times=data.countedAtByType||{};
@@ -729,7 +737,22 @@ async function loadProductFillProgress(){
     productFillStatusLoading=false;
   }
 }
+async function requestOptionRescan(){
+  const button=document.getElementById('gmOptionRescanButton');
+  const state=document.getElementById('gmOptionRescanState');
+  if(!button||button.disabled)return;
+  button.disabled=true;state.textContent='옵션 재스캔 시작 요청 중…';
+  try{
+    const response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/options-rescan`,
+      {method:'POST',credentials:'same-origin',cache:'no-store'});
+    const data=await response.json();
+    if(!response.ok||!data.ok)throw Error(data.error||'HTTP '+response.status);
+    state.textContent='옵션 전체 재집계 실행 중 · 상품 스캔은 변경하지 않습니다.';
+    await loadProductFillProgress();
+  }catch(error){state.textContent='옵션 재스캔 요청 실패 · '+error.message;button.disabled=false;}
+}
 window.addEventListener('DOMContentLoaded',()=>{
+  document.getElementById('gmOptionRescanButton')?.addEventListener('click',requestOptionRescan);
   const singleStarts=document.getElementById('gmProductFillSingleStarts');
   if(singleStarts){
     const all=document.getElementById('gmProductFillAllLanguages');

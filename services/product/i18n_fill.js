@@ -15,6 +15,8 @@ const COOLDOWN = KEY + '_cooldown';
 const PROGRESS = KEY + '_progress';
 const MANUAL = KEY + '_manual';
 const countCache = new WeakMap();
+const optionRescans = new WeakMap(); // One option-only recount per server instance.
+
 const SOURCES = [
   { type: 'PRODUCT', table: 'gm_product', code: 'product_id', text: 'product_name', translation: 'gm_product_translation', key: 'product_id', join: 's.product_id', active: '' },
   { type: 'OPTION', table: 'gm_product_option', code: 'pi_ii_vi', text: 'option_display_name', translation: 'gm_option_translation', key: 'pi_vi', join: "s.product_id||'_'||s.vendor_item_id", active: "AND COALESCE(s.active_yn,'Y')='Y' AND s.vendor_item_id <> ''" }
@@ -159,7 +161,7 @@ async function countPartition(pool,source,mall){
     let rows;
     try{
       await db.query('BEGIN READ ONLY');
-      await db.query("SET LOCAL statement_timeout = '12000ms'");
+      await db.query(product ? "SET LOCAL statement_timeout = '12000ms'" : "SET LOCAL statement_timeout = '30000ms'");
       const predicate=product
         ? `(s.product_id,${identity}) > ($2::text,$3::text)`
         : `${identity} > $2::text`;
@@ -263,14 +265,43 @@ async function estimateMissing(pool,cache,needed){
     try {
       await db.query('BEGIN');
       for (const row of cache.rows) {
-        await db.query(`UPDATE public.gm_builder_missing_counts SET ${dbTranslated}=$2, ${dbMissing}=$3
-          WHERE lang=$1`,
+        // UPSERT: an absent language row must not silently discard its coverage.
+        await db.query(`INSERT INTO public.gm_builder_missing_counts
+          (lang,${dbTranslated},${dbMissing}) VALUES ($1,$2,$3)
+          ON CONFLICT(lang) DO UPDATE SET ${dbTranslated}=EXCLUDED.${dbTranslated},
+            ${dbMissing}=EXCLUDED.${dbMissing}`,
           [row.lang,row[translatedField],row[totalField]]);
       }
       await db.query('COMMIT');
     } catch(error) { await db.query('ROLLBACK'); throw error; }
     finally { db.release(); }
   }
+}
+
+function optionRescanStatus(pool){
+  const j=optionRescans.get(pool);
+  return j ? {...j} : {state:'idle',startedAt:null,completedAt:null,error:null};
+}
+function rescanOptions(pool){
+  const running=optionRescans.get(pool);
+  if (running?.state==='running') return {accepted:false,job:{...running}};
+  const job={state:'running',startedAt:new Date().toISOString(),completedAt:null,error:null};
+  optionRescans.set(pool,job);
+  const cache=countCache.get(pool)||{attempted:0,pending:false,failed:false,rows:null};
+  countCache.set(pool,cache);
+  // Never run two entire exact-count jobs simultaneously for the same DB pool.
+  if(cache.pending){job.state='blocked';job.error='COUNT_ALREADY_RUNNING';return {accepted:false,job:{...job}};}
+  cache.pending=true;cache.attempted=Date.now();cache.failed=false;cache.countError=null;
+  void estimateMissing(pool,cache,{products:false,options:true})
+    .then(()=>{
+      if(cache.failed)throw Error(cache.countError||'OPTION_PARTITION_INCOMPLETE');
+      job.state='done';job.completedAt=new Date().toISOString();
+    })
+    .catch(e=>{job.state='failed';job.error=String(e.code||e.message||e);job.completedAt=new Date().toISOString();
+      console.warn('[GM_OPTION_RESCAN_FAILED]',job.error);
+    })
+    .finally(()=>{cache.pending=false;});
+  return {accepted:true,job:{...job}};
 }
 
 async function status(pool) {
@@ -304,7 +335,7 @@ async function status(pool) {
       options:r.option_missing==null?null:Number(r.option_missing)};
   });
   return {
-    mode:'PC',scan:await missingScan.status(pool,jobs),progress,activityAt:activity?.updated_at||null,
+    mode:'PC',scan:await missingScan.status(pool,jobs),optionRescan:optionRescanStatus(pool),progress,activityAt:activity?.updated_at||null,
     counts,countedAtByType:{products:readyProducts?'PERSISTED':null,options:readyOptions?'PERSISTED':null},
     counting:cache.pending,countFailed:cache.failed,countError:cache.countError||null,
     countCoverage:{products:readyProducts?2:0,options:readyOptions?2:0}
@@ -423,6 +454,6 @@ async function savePc(pool, input) {
 module.exports = {
   KEY, COOLDOWN, PROGRESS, MANUAL, status, nextPc, savePc,
   attachSearch: display.attach,
-  scanJobs: jobs, scanLanguages: ESTIMATE_TARGETS,
+  scanJobs: jobs, scanLanguages: ESTIMATE_TARGETS, rescanOptions, optionRescanStatus,
   start() {}
 };
