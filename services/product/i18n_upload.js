@@ -57,7 +57,7 @@ async function save(pool,input,{onlyMissing=false,client=null,acceptExisting=nul
   const firstMeta=JSON.stringify({[first.lang]:first.source,['__original_'+first.lang]:currentOriginal});
   const inserted=await db.query(`INSERT INTO public.${t.table}
     (mall_code,${t.key},"${sourceLang}","${first.lang}",translation_source,translation_engines,translation_status${delta?',source_lang':''})
-    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,${onlyMissing?'DEFAULT':"'0'"}${delta?',$7':''})
+    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,DEFAULT${delta?',$7':''})
     ON CONFLICT(mall_code,${t.key}) DO NOTHING
     RETURNING ${t.key}`,[mall,actual,currentOriginal,first.text,firstMeta,first.engine?JSON.stringify({[first.lang]:first.engine}):null].concat(delta?[sourceLang]:[]));
   const newlyCreated=inserted.rows.length===1;

@@ -85,22 +85,25 @@ router.get('/api/gm/builder/config',async(req,res)=>{
   try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE NOT (config_key=ANY($1::text[])) ORDER BY category,config_key`,[[productFill.COOLDOWN,productFill.PROGRESS,productFill.MANUAL]]);ok(res,{items:r.rows});}
   catch(e){fail(res,500,'builder config read failed',{detail:String(e&&e.message||e)});}
 });
-// Option-only full recount: leaves product counters and product scanning untouched.
-router.post('/api/gm/builder/config/product-translation-fill/options-rescan',async(req,res)=>{
-  res.set('Cache-Control','no-store');
-  try{
-    const result=productFill.rescanOptions(dbFrom(req));
-    if(!result.accepted)return res.status(409).json({ok:false,error:result.job.error||'OPTION_RESCAN_RUNNING',job:result.job});
-    res.status(202).json({ok:true,job:result.job});
-  }catch(error){fail(res,500,'OPTION_RESCAN_FAILED',{detail:error.code||error.name||'UNKNOWN'});}
-});
+// Keep the old URL as an alias for clients with a cached builder page.
+for(const action of ['options-rescan','rescan','scan-settings']){
+  router.post('/api/gm/builder/config/product-translation-fill/'+action,async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    if(!req.is('application/json') && action!=='options-rescan')return fail(res,400,'JSON_REQUIRED');
+    try{
+      const result=await productFill.requestScan(dbFrom(req),action==='scan-settings'?(req.body||{}):null);
+      if(result.invalid)return fail(res,400,'INVALID_SCAN_SETTINGS');
+      res.status(202).json({ok:true,...result});
+    }catch(error){fail(res,500,error.code==='42P01'?'MIGRATION_154_REQUIRED':'SCAN_REQUEST_FAILED');}
+  });
+}
 router.get('/api/gm/builder/config/product-translation-fill/status',async(req,res)=>{
   res.set('Cache-Control','no-store');
   try{
     ok(res,await productFill.status(dbFrom(req)));
   }catch(error){
     console.warn('[GM_PRODUCT_TRANSLATION_STATUS]',error.code||error.name);
-    fail(res,500,'STATUS_UNAVAILABLE',{detail:error.code||error.name||'UNKNOWN'});
+    fail(res,500,error.code==='42P01'?'MIGRATION_154_REQUIRED':'STATUS_UNAVAILABLE',{detail:error.code||error.name||'UNKNOWN'});
   }
 });
 for(const action of ['start','stop']){
@@ -115,6 +118,7 @@ router.post('/api/gm/builder/config/product-translation-fill/pc-next',async(req,
     ok(res,result);
   }catch(error){
     console.warn('[GM_PRODUCT_TRANSLATION_PC_NEXT]',error.code||error.name);
+    if(error.message==='FULL_SCAN_REQUIRED')return fail(res,409,'상품·옵션 전체 재카운트를 먼저 완료하세요.');
     fail(res,500,'PC 번역 대상 조회 실패');
   }
 });

@@ -33,7 +33,7 @@ let pcProductRun=null;
 const pcProductRunLock='gm.product-translation.run';
 const pcProductGroupNames={1:'영어 + 8개 언어',2:'나머지 언어'};
 function pcProductCursorKey(priority,lang){
-  return 'gm.product-translation.cursor.v7.'+priority+(lang?'.'+lang:'');
+  return 'gm.product-translation.cursor.v8.'+priority+(lang?'.'+lang:'');
 }
 function readPcProductCursor(priority,lang){
   try{
@@ -685,6 +685,9 @@ async function loadProductFillProgress(){
     const data=await response.json();
     if(!response.ok||!data.ok){
       const code=data?.error||'STATUS_UNAVAILABLE';
+      if(code==='MIGRATION_154_REQUIRED'){
+        document.getElementById('gmOptionRescanState').textContent='DB 마이그레이션 154 적용 필요';
+      }
       throw Error('HTTP '+response.status+' · '+code+(data?.detail?' · '+data.detail:''));
     }
     const progress=data.progress||{};
@@ -701,33 +704,38 @@ async function loadProductFillProgress(){
     const totals=scan.byType||{};
     const p=totals.PRODUCT||{},o=totals.OPTION||{};
     const fmt=value=>value==null?'—':count(value);
-    scanStatus.textContent=scan.unavailable==='MIGRATION_153_REQUIRED'
-      ? '스캔 DB 준비 필요 · migration 153 적용 여부 확인'
-      : '전체 상품 '+fmt(p.total)+'건 / 옵션 '+fmt(o.total)+'건 · 스캔 상품 '+fmt(p.scanned)+
-        '건 / 옵션 '+fmt(o.scanned)+'건'+
-        (scan.total_at?' · 전체 기준 '+productFillTime(scan.total_at):'');
-    const optionJob=data.optionRescan||{};
-    const optionBtn=document.getElementById('gmOptionRescanButton');
-    const optionState=document.getElementById('gmOptionRescanState');
-    if(optionBtn)optionBtn.disabled=optionJob.state==='running';
-    if(optionState)optionState.textContent=optionJob.state==='running'?('옵션 재스캔 · '+(optionJob.phase||'집계')+(optionJob.mall?' · '+optionJob.mall:'')+' · 점검 '+count(optionJob.examined||0)+'건 / 대기 갱신 '+count(optionJob.queued||0)+'건'):
-      optionJob.state==='done'?'옵션 전체 재집계 완료 · '+productFillTime(optionJob.completedAt):
-      optionJob.state==='failed'||optionJob.state==='blocked'?'옵션 재집계 실패 · '+(optionJob.error||'서버 로그 확인'):
-      '옵션 전체 재스캔 버튼으로 현재 DB 기준 집계를 다시 계산할 수 있습니다.';
-    const countsStatus=document.getElementById('gmProductFillCountsStatus');
+    const when=v=>v?productFillTime(v):'없음';
+    const progressRow=scan.progress||{};
+    const state=document.getElementById('gmOptionRescanState');
+    const auto=document.getElementById('gmScanAuto');
+    const seconds=document.getElementById('gmScanSeconds');
+    const button=document.getElementById('gmOptionRescanButton');
+    if(!scanPosting){
+      auto.checked=!!scan.enabled;
+      seconds.value=String(scan.seconds);
+      auto.disabled=seconds.disabled=false;
+      button.disabled=scan.running==='full'||!!scan.requested;
+    }
+    scanStatus.textContent='최근 전체 완료 '+when(scan.last_full)+' · 최근 자동 확인 '+when(scan.last_auto);
+    const busy={full:'전체 재카운트',auto:'자동 카운트',save:'번역 저장 반영'};
+    const current=scan.running?busy[scan.running]+' 중 · 상품 '+count(progressRow.PRODUCT)+'건 / 옵션 '+count(progressRow.OPTION)+'건':'';
+    state.textContent=[current,scan.requested&&scan.running!=='full'?'전체 재카운트 대기 중':'',
+      scan.error?'최근 오류 '+scan.error:'',
+      !scan.running&&!scan.requested?(scan.last_full?(scan.enabled?'자동 대기':'수동 모드'):'최초 전체 재카운트 필요'):''
+    ].filter(Boolean).join(' · ');
+    document.getElementById('gmProductFillCountsStatus').textContent=scan.last_full?
+      '마지막 확정 집계 · 상품 '+fmt(p.total)+'건 / 옵션 '+fmt(o.total)+'건 · 집계 중에는 이전 결과를 표시합니다.':
+      '전체 재카운트를 완료하면 미번역 작업 목록과 집계가 표시됩니다.';
     const rows=data.counts;
-    const times=data.countedAtByType||{};
-    const dates=[['상품',times.products],['옵션',times.options]]
-      .filter(([,at])=>at).map(([label,at])=>label+' '+productFillTime(at));
-    countsStatus.textContent='실제 DB 번역 저장 기준 · 번역/미번역은 전체 레코드 기준'+
-      (dates.length?' · 집계 '+dates.join(' / ')+' (KST)':' · 최초 집계 대기')+
-      (data.counting?' · 집계 중':data.countFailed?' · 집계 실패 ('+(data.countError||'서버 로그 확인')+'), 미확인 수치는 — 표시':'');
     const table=document.getElementById('gmProductFillCounts');
     const byLang=new Map((Array.isArray(rows)?rows:[]).map(row=>[row.lang,row]));
-    const keys=['translatedProducts','translatedOptions','products','options'];
+    const keys=['translatedProducts','translatedOptions','products','options','refreshProducts','refreshOptions'];
     table.innerHTML=Object.entries(productFillLangNames).map(([lang,name])=>{
       const item=byLang.get(lang)||{};
-      const values=[p.total,o.total,p.scanned,o.scanned,...keys.map(key=>item[key])];
+      const excluded=(total,a,b,c)=>[total,a,b,c].some(x=>x==null)?null:Number(total)-a-b-c;
+      const values=[p.total,o.total,p.scanned,o.scanned,...keys.map(key=>item[key]),
+        excluded(p.total,item.translatedProducts,item.products,item.refreshProducts),
+        excluded(o.total,item.translatedOptions,item.options,item.refreshOptions)];
       return `<tr><th scope="row">${cfgEsc(name)}</th>`+
         values.map(value=>`<td>${fmt(value)}</td>`).join('')+'</tr>';
     }).join('');
@@ -737,22 +745,35 @@ async function loadProductFillProgress(){
     productFillStatusLoading=false;
   }
 }
-async function requestOptionRescan(){
-  const button=document.getElementById('gmOptionRescanButton');
+let scanPosting=false;
+async function submitScan(settings){
+  if(scanPosting)return;
+  scanPosting=true;
   const state=document.getElementById('gmOptionRescanState');
-  if(!button||button.disabled)return;
-  button.disabled=true;state.textContent='옵션 재스캔 시작 요청 중…';
+  const auto=document.getElementById('gmScanAuto');
+  const seconds=document.getElementById('gmScanSeconds');
+  const button=document.getElementById('gmOptionRescanButton');
+  auto.disabled=seconds.disabled=button.disabled=true;
+  state.textContent=settings?'설정 저장 중':'전체 재카운트 요청 중';
   try{
-    const response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/options-rescan`,
-      {method:'POST',credentials:'same-origin',cache:'no-store'});
+    const action=settings?'scan-settings':'rescan';
+    const response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/${action}`,{
+      method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(settings?{enabled:auto.checked,seconds:Number(seconds.value)}:{})
+    });
     const data=await response.json();
     if(!response.ok||!data.ok)throw Error(data.error||'HTTP '+response.status);
-    state.textContent='옵션 전체 재집계 실행 중 · 상품 스캔은 변경하지 않습니다.';
-    await loadProductFillProgress();
-  }catch(error){state.textContent='옵션 재스캔 요청 실패 · '+error.message;button.disabled=false;}
+    state.textContent=settings?'설정 저장 완료':'전체 재카운트 접수 완료';
+  }catch(error){
+    state.textContent='요청 실패 · '+error.message;
+    auto.disabled=seconds.disabled=button.disabled=false;
+    return;
+  }finally{scanPosting=false;}
+  await loadProductFillProgress();
 }
 window.addEventListener('DOMContentLoaded',()=>{
-  document.getElementById('gmOptionRescanButton')?.addEventListener('click',requestOptionRescan);
+  document.getElementById('gmOptionRescanButton')?.addEventListener('click',()=>submitScan(false));
+  for(const id of ['gmScanAuto','gmScanSeconds'])document.getElementById(id)?.addEventListener('change',()=>submitScan(true));
   const singleStarts=document.getElementById('gmProductFillSingleStarts');
   if(singleStarts){
     const all=document.getElementById('gmProductFillAllLanguages');
