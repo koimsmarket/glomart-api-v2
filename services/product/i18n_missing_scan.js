@@ -237,18 +237,23 @@ async function reconcileOptions(pool, languages, progress) {
         stat.mall=mall; stat.phase='reconcile';report();
         let after='';
         for(;;){
-          const result=await client.query(`WITH page AS MATERIALIZED (
+          // V020: read live OPTION keys first, then fetch translations by indexed key.
+          // Avoid cross-scope page alias references responsible for earlier SQL failures.
+          const result=await client.query(`
             SELECT s.pi_ii_vi::text AS source_id, s.product_id::text AS code,
                    (s.product_id||'_'||s.vendor_item_id)::text AS translation_code,
                    s.option_display_name::text AS original, s.created_at,
                    coalesce(s.active_yn,'Y')='Y' AND s.vendor_item_id<>'' AS active
-            FROM public.gm_product_option s WHERE s.mall_code=$1 AND s.pi_ii_vi > $2
-            ORDER BY s.pi_ii_vi LIMIT 256
-          ) SELECT p.*, to_jsonb(t) AS translation
-            FROM page p LEFT JOIN public.gm_option_translation t
-             ON t.mall_code=$1 AND t.pi_vi=p.translation_code
-            ORDER BY p.source_id`,[mall,after]);
+            FROM public.gm_product_option s
+            WHERE s.mall_code=$1 AND s.pi_ii_vi>$2::text
+            ORDER BY s.pi_ii_vi LIMIT 256`,[mall,after]);
           const rows=result.rows;
+          const translationKeys=[...new Set(rows.map(r=>r.translation_code))];
+          const translations=translationKeys.length ? (await client.query(`
+            SELECT * FROM public.gm_option_translation
+            WHERE mall_code=$1 AND pi_vi=ANY($2::text[])`,[mall,translationKeys])).rows : [];
+          const translatedByKey=new Map(translations.map(t=>[t.pi_vi,t]));
+          for(const row of rows)row.translation=translatedByKey.get(row.translation_code)||null;
           if(!rows.length)break;
           stat.examined+=rows.length;
           const upserts=[];const deletes=[];

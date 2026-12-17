@@ -149,7 +149,61 @@ async function countPage(pool, source, mall, size) {
 // Exact persisted translation coverage, not sample-based extrapolation.
 // Four bounded source partitions; status requests never wait for the aggregation.
 // Exact coverage using bounded keyset pages, preserving the original all-record scope.
-async function countPartition(pool,source,mall){
+// V020: option-only exact recount uses two indexed queries per 256 items.
+// No page alias is referenced across JOIN scopes. PRODUCT path stays unchanged.
+async function countOptionPartition(pool,mall,onProgress){
+  const counts=Object.fromEntries(ESTIMATE_TARGETS.map(lang=>[lang,0]));
+  let total=0,after='';
+  const fields=['pi_vi','ko','translation_status','translation_source',...ESTIMATE_TARGETS]
+    .map(name=>'"'+name+'"').join(',');
+  for(;;){
+    const client=await pool.connect();
+    let sources,translations;
+    try{
+      await client.query('BEGIN READ ONLY');
+      await client.query("SET LOCAL statement_timeout = '30000ms'");
+      // Indexed keyset over current OPTION source. No historic scan cursor is used.
+      ({rows:sources}=await client.query(`
+        SELECT s.pi_ii_vi::text AS tie,
+               s.option_display_name::text AS original,
+               (s.product_id || '_' || s.vendor_item_id)::text AS translation_code
+        FROM public.gm_product_option s
+        WHERE s.mall_code=$1 AND s.pi_ii_vi>$2::text
+          AND COALESCE(s.active_yn,'Y')='Y' AND s.vendor_item_id<>''
+        ORDER BY s.pi_ii_vi LIMIT 256`,[mall,after]));
+      const keys=[...new Set(sources.map(row=>row.translation_code))];
+      translations=keys.length ? (await client.query(`
+        SELECT ${fields} FROM public.gm_option_translation
+        WHERE mall_code=$1 AND pi_vi=ANY($2::text[])`,[mall,keys])).rows : [];
+      await client.query('COMMIT');
+    }catch(error){
+      try{await client.query('ROLLBACK');}catch(_){}
+      throw error;
+    }finally{client.release();}
+    const byKey=new Map(translations.map(row=>[row.pi_vi,row]));
+    for(const sourceRow of sources){
+      total++;
+      const translated=byKey.get(sourceRow.translation_code);
+      const oldOriginal=norm(translated?.ko);
+      const original=norm(sourceRow.original);
+      const stale=oldOriginal!==original||translated?.translation_status==='U';
+      for(const lang of ESTIMATE_TARGETS){
+        const stamp=norm(translated?.translation_source?.['__original_'+lang]);
+        if(!stale && (!stamp||stamp===original) && norm(translated?.[lang]))counts[lang]++;
+      }
+    }
+    if(onProgress)onProgress({mall,scanned:total,lastKey:sources.at(-1)?.tie||after});
+    if(sources.length<256)break;
+    const next=sources.at(-1).tie;
+    if(next<=after)throw Error('OPTION_CURSOR_STALLED:'+mall);
+    after=next;
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  return {total,counts};
+}
+
+async function countPartition(pool,source,mall,onProgress){
+  if(source.type==='OPTION')return countOptionPartition(pool,mall,onProgress);
   if(source.type==='OPTION'){
     const chk=await pool.query(`SELECT
       to_regclass('public.gm_product_option')::text AS source_table,
@@ -222,7 +276,12 @@ async function estimateMissing(pool,cache,needed){
     if (!needed[missing]) continue;
     for(const mall of ['CPKR','ALKR']){
       try{
-        const result=await countPartition(pool,source,mall);
+        const result=await countPartition(pool,source,mall, (detail)=>{
+          if(cache.optionJobProgress && source.type==='OPTION'){
+            cache.optionJobProgress({phase:'counts',mall:detail.mall,
+              examined:detail.scanned,lastKey:detail.lastKey});
+          }
+        });
         for(const lang of ESTIMATE_TARGETS){
           const item=counts.get(lang);
           item['translated'+suffix]+=result.counts[lang];
@@ -306,6 +365,7 @@ function rescanOptions(pool){
   // Never run two entire exact-count jobs simultaneously for the same DB pool.
   if(cache.pending){job.state='blocked';job.error='COUNT_ALREADY_RUNNING';return {accepted:false,job:{...job}};}
   cache.pending=true;cache.attempted=Date.now();cache.failed=false;cache.countError=null;cache.countErrors=[];
+  cache.optionJobProgress=(v)=>{job.phase=v.phase;job.mall=v.mall;job.examined=v.examined;job.lastKey=v.lastKey;};
   void estimateMissing(pool,cache,{products:false,options:true})
     .then(async()=>{
       if(cache.failed)throw Error(cache.countError||'OPTION_PARTITION_INCOMPLETE');
@@ -319,7 +379,7 @@ function rescanOptions(pool){
     .catch(e=>{job.state='failed';job.error=String(e.code||e.message||e);job.completedAt=new Date().toISOString();
       console.warn('[GM_OPTION_RESCAN_FAILED]',job.error);
     })
-    .finally(()=>{cache.pending=false;});
+    .finally(()=>{cache.pending=false;cache.optionJobProgress=null;});
   return {accepted:true,job:{...job}};
 }
 
