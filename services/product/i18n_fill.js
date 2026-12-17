@@ -150,6 +150,13 @@ async function countPage(pool, source, mall, size) {
 // Four bounded source partitions; status requests never wait for the aggregation.
 // Exact coverage using bounded keyset pages, preserving the original all-record scope.
 async function countPartition(pool,source,mall){
+  if(source.type==='OPTION'){
+    const chk=await pool.query(`SELECT
+      to_regclass('public.gm_product_option')::text AS source_table,
+      to_regclass('public.gm_option_translation')::text AS translation_table`);
+    const absent=Object.entries(chk.rows[0]).filter(([,v])=>!v).map(([k])=>k);
+    if(absent.length)throw Object.assign(Error('OPTION_SCHEMA_MISSING:'+absent.join(',')),{code:'42P01'});
+  }
   const product=source.type==='PRODUCT';
   // Preserve the indexed source option key without a cast; use its native ordering.
   const identity=product?'s.product_uid::text':'s.pi_ii_vi';
@@ -169,12 +176,15 @@ async function countPartition(pool,source,mall){
       const params=product?[mall,afterCode,afterTie]:[mall,afterCode];
       ({rows}=await db.query(`WITH page AS MATERIALIZED (
         SELECT s.mall_code,${source.join} AS translation_code,
-          ${product?'s.product_id::text AS code,':''} ${identity} AS tie
+          ${product?'s.product_id::text AS code,':''} ${identity} AS tie,
+          ${product?'NULL::text':'s.option_display_name::text'} AS source_original
         FROM public.${source.table} s
         WHERE s.mall_code=$1 ${source.active} AND ${predicate}
         ORDER BY ${order} LIMIT 256
       )
-      SELECT p.${product?'code,':''}p.tie,${columns}
+      SELECT p.${product?'code,':''}p.tie,p.source_original,${columns},
+        ${product?'NULL::text':'t.ko'} AS stored_ko,
+        ${product?'NULL::text':'t.translation_status'} AS stored_status
       FROM page p
       LEFT JOIN public.${source.translation} t
         ON t.mall_code=p.mall_code AND t.${source.key}=p.translation_code
@@ -186,7 +196,8 @@ async function countPartition(pool,source,mall){
     }finally{db.release();}
     for(const row of rows){
       total++;
-      for(const lang of ESTIMATE_TARGETS)if(norm(row[lang]))counts[lang]++;
+      const stale=!product && (norm(row.stored_ko)!==norm(row.source_original)||row.stored_status==='U');
+      for(const lang of ESTIMATE_TARGETS)if(!stale&&norm(row[lang]))counts[lang]++;
     }
     if(rows.length<256)break;
     const last=rows[rows.length-1];
@@ -219,7 +230,10 @@ async function estimateMissing(pool,cache,needed){
         }
         coverage[missing]++;
       }catch(error){
-        cache.countError=[source.type,mall,error.code||error.name||'UNKNOWN'].join(':');
+        const detail=[source.type,mall,error.code||error.name||'UNKNOWN',
+          String(error.message||'').slice(0,180)].join(':');
+        cache.countErrors=[...(cache.countErrors||[]),detail];
+        cache.countError=cache.countErrors.join(' | ');
         console.warn('[GM_PRODUCT_TRANSLATION_EXACT_PAGE]', {mall, type:source.type, sourceTable:source.table, translationTable:source.translation, sourceKey:source.code, translationKey:source.key, code:error.code||error.name, message:error.message, detail:error.detail||null, hint:error.hint||null, position:error.position||null, where:error.where||null, table:error.table||null, schema:error.schema||null});
       }
     }
@@ -285,16 +299,21 @@ function optionRescanStatus(pool){
 function rescanOptions(pool){
   const running=optionRescans.get(pool);
   if (running?.state==='running') return {accepted:false,job:{...running}};
-  const job={state:'running',startedAt:new Date().toISOString(),completedAt:null,error:null};
+  const job={state:'running',startedAt:new Date().toISOString(),completedAt:null,error:null,phase:'counts',examined:0,queued:0,removed:0,pruned:0,mall:null};
   optionRescans.set(pool,job);
   const cache=countCache.get(pool)||{attempted:0,pending:false,failed:false,rows:null};
   countCache.set(pool,cache);
   // Never run two entire exact-count jobs simultaneously for the same DB pool.
   if(cache.pending){job.state='blocked';job.error='COUNT_ALREADY_RUNNING';return {accepted:false,job:{...job}};}
-  cache.pending=true;cache.attempted=Date.now();cache.failed=false;cache.countError=null;
+  cache.pending=true;cache.attempted=Date.now();cache.failed=false;cache.countError=null;cache.countErrors=[];
   void estimateMissing(pool,cache,{products:false,options:true})
-    .then(()=>{
+    .then(async()=>{
       if(cache.failed)throw Error(cache.countError||'OPTION_PARTITION_INCOMPLETE');
+      job.phase='missing-queue';
+      await missingScan.reconcileOptions(pool,ESTIMATE_TARGETS,v=>{
+        Object.assign(job,{phase:v.phase,examined:v.examined,queued:v.queued,
+          removed:v.removed,pruned:v.pruned,mall:v.mall});
+      });
       job.state='done';job.completedAt=new Date().toISOString();
     })
     .catch(e=>{job.state='failed';job.error=String(e.code||e.message||e);job.completedAt=new Date().toISOString();

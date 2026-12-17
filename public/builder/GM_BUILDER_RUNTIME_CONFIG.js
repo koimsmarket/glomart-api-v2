@@ -710,7 +710,7 @@ async function loadProductFillProgress(){
     const optionBtn=document.getElementById('gmOptionRescanButton');
     const optionState=document.getElementById('gmOptionRescanState');
     if(optionBtn)optionBtn.disabled=optionJob.state==='running';
-    if(optionState)optionState.textContent=optionJob.state==='running'?'옵션 전체 집계 진행 중 (상품 제외)':
+    if(optionState)optionState.textContent=optionJob.state==='running'?('옵션 재스캔 · '+(optionJob.phase||'집계')+(optionJob.mall?' · '+optionJob.mall:'')+' · 점검 '+count(optionJob.examined||0)+'건 / 대기 갱신 '+count(optionJob.queued||0)+'건'):
       optionJob.state==='done'?'옵션 전체 재집계 완료 · '+productFillTime(optionJob.completedAt):
       optionJob.state==='failed'||optionJob.state==='blocked'?'옵션 재집계 실패 · '+(optionJob.error||'서버 로그 확인'):
       '옵션 전체 재스캔 버튼으로 현재 DB 기준 집계를 다시 계산할 수 있습니다.';

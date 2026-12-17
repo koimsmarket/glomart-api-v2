@@ -211,4 +211,116 @@ function startWorker(pool, jobs, languages) {
   schedule(5000);
 }
 
-module.exports = { nextMissing, status, startWorker };
+
+// V019: reconcile the *existing* OPTION queue against the currently live source rows.
+// PRODUCT records and existing translations are never changed.
+async function reconcileOptions(pool, languages, progress) {
+  const client = await pool.connect();
+  const stat={examined:0,queued:0,removed:0,pruned:0,mall:null,phase:'checking'};
+  const report=()=>{if(progress)progress({...stat});};
+  try {
+    // Queue rows cannot be safely reconciled if either source or translation
+    // relation is absent. Fail before any modification instead of fabricating zeroes.
+    const schema=await client.query(`SELECT
+      to_regclass('public.gm_product_option')::text AS options,
+      to_regclass('public.gm_option_translation')::text AS translations,
+      to_regclass('public.gm_builder_missing')::text AS queue,
+      to_regclass('public.gm_builder_missing_counts')::text AS counts`);
+    const missing=Object.entries(schema.rows[0]).filter(([,v])=>!v).map(([k])=>k);
+    if(missing.length)throw Error('OPTION_SCHEMA_MISSING:'+missing.join(','));
+    // Hold the same advisory key as the incremental scanner while we reconcile.
+    // Prevent it from rewriting a queue snapshot during reconciliation.
+    const locked=await client.query('SELECT pg_try_advisory_lock(153,1) AS locked');
+    if(!locked.rows[0].locked)throw Error('OPTION_SCAN_BUSY');
+    try {
+      for(const mall of ['CPKR','ALKR']){
+        stat.mall=mall; stat.phase='reconcile';report();
+        let after='';
+        for(;;){
+          const result=await client.query(`WITH page AS MATERIALIZED (
+            SELECT s.pi_ii_vi::text AS source_id, s.product_id::text AS code,
+                   (s.product_id||'_'||s.vendor_item_id)::text AS translation_code,
+                   s.option_display_name::text AS original, s.created_at,
+                   coalesce(s.active_yn,'Y')='Y' AND s.vendor_item_id<>'' AS active
+            FROM public.gm_product_option s WHERE s.mall_code=$1 AND s.pi_ii_vi > $2
+            ORDER BY s.pi_ii_vi LIMIT 256
+          ) SELECT p.*, to_jsonb(t) AS translation
+            FROM page p LEFT JOIN public.gm_option_translation t
+             ON t.mall_code=$1 AND t.pi_vi=p.translation_code
+            ORDER BY p.source_id`,[mall,after]);
+          const rows=result.rows;
+          if(!rows.length)break;
+          stat.examined+=rows.length;
+          const upserts=[];const deletes=[];
+          for(const r of rows){
+            const original=norm(r.original);
+            const lang=origin(original);
+            if(!r.active || lang!=='ko' || !original || original.length>4000){deletes.push(r.source_id);continue;}
+            const stale=norm(r.translation?.ko)!==original || r.translation?.translation_status==='U';
+            const pending=languages.filter(l=>l!==lang && (stale || !norm(r.translation?.[l]) ||
+              (r.translation?.translation_source?.['__original_'+l] &&
+                norm(r.translation.translation_source['__original_'+l])!==original)));
+            if(pending.length)upserts.push({source_id:r.source_id,code:r.code,
+              translation_code:r.translation_code,original,registered_at:r.created_at,langs:pending});
+            else deletes.push(r.source_id);
+          }
+          await client.query('BEGIN');
+          try{
+            if(upserts.length){
+              const saved=await client.query(`INSERT INTO public.gm_builder_missing AS q
+                (kind,mall_code,source_id,code,translation_code,registered_at,original,langs)
+                SELECT 'OPTION',$1,p.source_id,p.code,p.translation_code,p.registered_at,p.original,p.langs
+                FROM jsonb_to_recordset($2::jsonb) p(source_id text,code text,translation_code text,
+                  registered_at timestamp,original text,langs text[])
+                ON CONFLICT (kind,mall_code,source_id) DO UPDATE SET
+                  code=EXCLUDED.code,translation_code=EXCLUDED.translation_code,
+                  registered_at=EXCLUDED.registered_at,original=EXCLUDED.original,langs=EXCLUDED.langs`,
+                  [mall,JSON.stringify(upserts)]);
+              stat.queued+=saved.rowCount;
+            }
+            if(deletes.length){
+              const removed=await client.query(`DELETE FROM public.gm_builder_missing
+                  WHERE kind='OPTION' AND mall_code=$1 AND source_id=ANY($2::text[])`,[mall,deletes]);
+              stat.removed+=removed.rowCount;
+            }
+            await client.query('COMMIT');
+          }catch(e){await client.query('ROLLBACK');throw e;}
+          after=rows.at(-1).source_id;
+          report();
+          if(rows.length<256)break;
+          await new Promise(resolve=>setImmediate(resolve));
+        }
+        // Remove queue entries for source rows that were actually deleted.
+        stat.phase='remove-deleted';report();
+        for(;;){
+          const removed=await client.query(`WITH dead AS (
+            SELECT q.ctid FROM public.gm_builder_missing q
+            WHERE q.kind='OPTION' AND q.mall_code=$1
+              AND NOT EXISTS(SELECT 1 FROM public.gm_product_option s
+                WHERE s.mall_code=q.mall_code AND s.pi_ii_vi=q.source_id)
+            LIMIT 500
+          ) DELETE FROM public.gm_builder_missing q
+            USING dead WHERE q.ctid=dead.ctid`,[mall]);
+          stat.pruned+=removed.rowCount;report();
+          if(removed.rowCount<500)break;
+          await new Promise(resolve=>setImmediate(resolve));
+        }
+      }
+      // Pending counts are current queue counts, not historical scan totals.
+      // Reconcile across PRODUCT+OPTION; leave the lifetime `found` counter untouched.
+      stat.phase='counts';report();
+      await client.query(`WITH aggregate AS (
+         SELECT x.lang,count(*)::bigint AS n FROM public.gm_builder_missing q
+         CROSS JOIN LATERAL unnest(q.langs) x(lang) GROUP BY x.lang
+       ), current AS (
+         SELECT c.lang,coalesce(a.n,0)::bigint AS n
+         FROM public.gm_builder_missing_counts c LEFT JOIN aggregate a ON a.lang=c.lang
+       ) UPDATE public.gm_builder_missing_counts c
+         SET pending=current.n FROM current WHERE c.lang=current.lang`);
+      stat.phase='done';report();
+    }finally{await client.query('SELECT pg_advisory_unlock(153,1)');}
+  }finally{client.release();}
+  return stat;
+}
+
+module.exports = { nextMissing, status, startWorker, reconcileOptions };
