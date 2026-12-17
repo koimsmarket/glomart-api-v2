@@ -554,9 +554,7 @@ function pickOptionValue(p){
     p.variant_value || p.variantValue || p.optionText || p.option_text || ''
   );
 }
-function pickDeliveryText(p){
-  return firstNonEmpty(p, ['delivery_eta_text','deliveryEtaText','arrival','arrivalText','arrival_text','deliveryText','delivery_text','searchShippingText','exactDeliveryText','shipping_text','shippingText','shipping_message','shippingMessage','eta_text','etaText']);
-}
+const {term:pickDeliveryText}=require('./delivery_term');
 function pickDeliveryType(p){
   return cleanText(firstNonEmpty(p, ['delivery_type','deliveryType','searchDeliveryType','shipping_type','shippingType','shipLabel','shippingLabel','delivery_badge','deliveryBadge','shipping_badge','shippingBadge']));
 }

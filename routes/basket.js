@@ -113,8 +113,12 @@ function gmBasketCpkrHref(raw,pi,depth){
   }catch(e){}return '';
 }
 
+const deliveryTerm=require('../services/product/delivery_term');
 function rowPayload(b){
   const key=itemKey(b);
+  const external=/^(CPKR|ALKR)$/.test(key.mall_code);
+  const eta=external ? deliveryTerm.term(b) : s(b.delivery_eta_text||b.deliveryEtaText||b.deliveryDateText||b.deliveryRangeText);
+  const bounds=external && eta ? eta.split('|').map(Number) : null;
   return {
     mall_code:key.mall_code,
     source_mall:s(b.source_mall||b.sourceMall),
@@ -135,9 +139,9 @@ function rowPayload(b){
     delivery_type:s(b.delivery_type||b.deliveryType),
     delivery_fee:n(b.delivery_fee??b.deliveryFee,0),
     // ETA snapshot only; never treat it as a guaranteed delivery date.
-    delivery_eta_text:s(b.delivery_eta_text||b.deliveryEtaText||b.deliveryDateText||b.deliveryRangeText),
-    delivery_day_min:(b.delivery_day_min!=null||b.deliveryDayMin!=null)?n(b.delivery_day_min??b.deliveryDayMin,0):null,
-    delivery_day_max:(b.delivery_day_max!=null||b.deliveryDayMax!=null)?n(b.delivery_day_max??b.deliveryDayMax,0):null,
+    delivery_eta_text:eta||null,
+    delivery_day_min:bounds?bounds[0]:external?null:(b.delivery_day_min!=null||b.deliveryDayMin!=null)?n(b.delivery_day_min??b.deliveryDayMin,0):null,
+    delivery_day_max:bounds?bounds[1]:external?null:(b.delivery_day_max!=null||b.deliveryDayMax!=null)?n(b.delivery_day_max??b.deliveryDayMax,0):null,
     free_delivery_threshold:(b.free_delivery_threshold!=null||b.freeDeliveryThreshold!=null)?n(b.free_delivery_threshold??b.freeDeliveryThreshold,0):null,
     eta_source_updated_at:(()=>{const v=s(b.eta_source_updated_at||b.etaSourceUpdatedAt||b.delivery_eta_updated_at||b.deliveryEtaUpdatedAt);return v && /^\d{4}-\d{2}-\d{2}T/.test(v) && Number.isFinite(Date.parse(v)) ? new Date(v).toISOString() : null;})(),
     jeju_delivery_yn:s(b.jeju_delivery_yn||b.jejuDeliveryYn),
@@ -452,7 +456,7 @@ router.post('/api/gm/basket/detail-refresh',async(req,res)=>{
       const collision=await c.query(`SELECT 1 FROM gm_basket WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 FOR UPDATE`,[owner.val,observed]);
       if(collision.rows.length){await c.query('ROLLBACK');return res.json({ok:false,error:'IID_COLLISION_NO_OVERWRITE'});}
     }
-    const r=await c.query(`UPDATE gm_basket SET pi_ii_vi=$3,amount=$4,product_url=$5,delivery_fee=COALESCE($6,delivery_fee),delivery_type=COALESCE(NULLIF($7,''),delivery_type),delivery_eta_text=COALESCE(NULLIF($8,''),delivery_eta_text),updated_at=NOW() WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 RETURNING *, (mall_code||'_'||pi_ii_vi) AS product_uid`,[owner.val,old,observed,price,url,x.delivery_fee,x.delivery_type,x.delivery_eta_text]);
+    const r=await c.query(`UPDATE gm_basket SET pi_ii_vi=$3,amount=$4,product_url=$5,delivery_fee=COALESCE($6,delivery_fee),delivery_type=COALESCE(NULLIF($7,''),delivery_type),delivery_day_max=CASE WHEN $8::text<>'' THEN split_part($8,'|',2)::int WHEN pi_ii_vi=$3 THEN delivery_day_max END,delivery_day_min=CASE WHEN $8::text<>'' THEN split_part($8,'|',1)::int WHEN pi_ii_vi=$3 THEN delivery_day_min END,delivery_eta_text=CASE WHEN $8::text<>'' THEN $8 WHEN pi_ii_vi=$3 AND delivery_eta_text ~ '^[0-9]{1,3}[|][0-9]{1,3}$' THEN delivery_eta_text ELSE '' END,updated_at=NOW() WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 RETURNING *, (mall_code||'_'||pi_ii_vi) AS product_uid`,[owner.val,old,observed,price,url,x.delivery_fee,x.delivery_type,deliveryTerm.stored(x.delivery_eta_text)]);
     await c.query('COMMIT');return res.json({ok:true,item:r.rows[0]});
   }catch(e){if(c)try{await c.query('ROLLBACK');}catch(_){}console.error('[GM_BASKET_DETAIL_REFRESH_V038]',String(e&&e.message||e));return res.status(500).json({ok:false,error:'DETAIL_REFRESH_FAILED'});}
   finally{if(c)c.release();}

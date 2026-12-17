@@ -122,6 +122,7 @@ async function upsertProduct(pool, raw, parent={}){
   // cp_selected_code는 검색어 기준 후보 코드다. 상세 leaf(cp_fix_code)가 확인되어도 selected를 leaf로 덮어쓰지 않는다.
   // 예: 푸룬 검색은 selected=432516(건자두/푸룬), fix=445867(셀러가 올린 실제 leaf)로 함께 보관한다.
   await ensureProductLightJsonColumns(pool);
+  p.deliveryCollectedAt=p.deliveryCollectedAt||p.collectedAt||p.collected_at||parent.deliveryCollectedAt||parent.collectedAt||parent.collected_at||Date.now();
   const optionJson = normalizeOptionJson(p, id);
   const thumbJson = normalizeThumbJson(p);
   const detailJsonRaw = normalizeDetailJson(p);
@@ -257,7 +258,9 @@ async function upsertProduct(pool, raw, parent={}){
       normal_price=CASE WHEN ${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'} THEN COALESCE(EXCLUDED.normal_price,gm_product.normal_price) ELSE gm_product.normal_price END,
       discount_price=CASE WHEN ${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'} THEN EXCLUDED.discount_price ELSE gm_product.discount_price END,
       delivery_fee=CASE WHEN ${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'} THEN EXCLUDED.delivery_fee ELSE gm_product.delivery_fee END,
-      delivery_eta_text=CASE WHEN ${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'} THEN EXCLUDED.delivery_eta_text ELSE gm_product.delivery_eta_text END,
+      delivery_eta_text=CASE WHEN ${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'} THEN
+        COALESCE(NULLIF(EXCLUDED.delivery_eta_text,''),CASE WHEN gm_product.delivery_eta_text ~ '^[0-9]{1,3}[|][0-9]{1,3}$' THEN gm_product.delivery_eta_text ELSE '' END)
+        ELSE gm_product.delivery_eta_text END,
       delivery_type=CASE WHEN ${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'} THEN EXCLUDED.delivery_type ELSE gm_product.delivery_type END,
       tax_type=COALESCE(NULLIF(EXCLUDED.tax_type,''), gm_product.tax_type),
       review_count=EXCLUDED.review_count,

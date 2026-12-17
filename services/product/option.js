@@ -203,7 +203,7 @@ function normalizeOptionJson(p, id){
       const uid=uid0 || (id.mallCode && pi0 ? id.mallCode + '_' + pi0 : pi0);
       const name0=cleanText(r[4] || r[5] || p.optionName || p.product_name || p.productName || '기본옵션');
       if(!uid && !name0) return;
-      pushRow([uid,productId0,itemId0,vendorItemId0,name0,parseMoney(r[5],0),parseMoney(r[6],0),cleanText(r[7]||''),parseMoney(r[8],0),cleanText(r[9]||''),normalizeUrl(r[10]||''),!!r[11],cleanText(r[12]||''),nullableQty(r[13])]);
+      pushRow([uid,productId0,itemId0,vendorItemId0,name0,parseMoney(r[5],0),parseMoney(r[6],0),cleanText(r[7]||''),parseMoney(r[8],0),pickDeliveryText({delivery_eta_text:r[9],deliveryType:r[7]},p),normalizeUrl(r[10]||''),!!r[11],cleanText(r[12]||''),nullableQty(r[13])]);
       return;
     }
     if(!r || typeof r !== 'object') return;
@@ -221,7 +221,7 @@ function normalizeOptionJson(p, id){
     const badgeText = cleanText(r.delivery_badge_text || r.deliveryBadgeText || r.optionShippingBadge || r.shippingBadge || r.deliveryBadge || r.deliveryType || r.delivery_type || r.shipType || p.shippingLabel || p.deliveryType || p.delivery_type || '');
     const img = normalizeUrl(r.option_image_url || r.optionImageUrl || r.optionImage || r.colorImage || r.image || r.thumbnail || r.thumb || '');
     const sold = !!(r.soldout_yn === true || r.soldoutYn === true || r.soldout === true || /품절|sold\s*out/i.test(cleanText(r.soldout_yn || r.soldoutYn || r.status || r.sale_status || '')));
-    pushRow([uid,productId,itemId,vendorItemId,name,mallPrice,normalPrice,badgeText,fee,cleanText(r.delivery_eta_text || r.deliveryEtaText || r.deliveryDateText || r.arrivalText || r.etaText || p.deliveryDateText || p.arrivalText || ''),img,sold,cleanText(r.source || ''),optionBuyableQty(r)]);
+    pushRow([uid,productId,itemId,vendorItemId,name,mallPrice,normalPrice,badgeText,fee,pickDeliveryText(r,p) || (id.mallCode==='ALKR' || vendorItemId===cleanText(id.vendorItemId) ? pickDeliveryText(p) : ''),img,sold,cleanText(r.source || ''),optionBuyableQty(r)]);
   }));
 
   // 검색결과 payload에는 옵션배열이 없지만 현재 리스트 행 자체가 대표 판매옵션이다.
@@ -303,7 +303,7 @@ function optionRowsFromOptionJson(optionJson, id, p){
       normal_price: parseMoney(r[6], 0),
       discount_price: 0,
       delivery_fee: parseMoney(r[8], 0),
-      delivery_eta_text: cleanText(r[9] || ''),
+      delivery_eta_text: pickDeliveryText({delivery_eta_text:r[9],deliveryType:r[7]},p),
       delivery_type: cleanText(r[7] || ''),
       soldout_yn: soldoutYn,
       sale_status: soldoutYn === 'Y' ? 'soldout' : 'active',
@@ -350,7 +350,7 @@ async function syncCoupangRepresentative(pool,id,optionRows,p,parent){
     item_id=$3,vendor_item_id=$4,pi_ii_vi=$5,
     mall_sale_price=$6,final_supply_price=COALESCE($7,final_supply_price),
     normal_price=COALESCE($8,normal_price),discount_price=$9,
-    delivery_fee=$10,delivery_eta_text=$11,delivery_type=$12,
+    delivery_fee=$10,delivery_eta_text=CASE WHEN $11::text='' AND vendor_item_id=$4 AND delivery_eta_text ~ '^[0-9]{1,3}[|][0-9]{1,3}$' THEN delivery_eta_text ELSE $11 END,delivery_type=$12,
     soldout_yn=$13,sale_status=$14,buyable_qty=COALESCE($15,buyable_qty),
     thumb_origin_url=COALESCE(NULLIF($16,''),thumb_origin_url),
     product_url=$17,updated_at=now()
@@ -549,7 +549,7 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
           normal_price=COALESCE(EXCLUDED.normal_price, gm_product_option.normal_price),
           discount_price=EXCLUDED.discount_price,
           delivery_fee=EXCLUDED.delivery_fee,
-          delivery_eta_text=EXCLUDED.delivery_eta_text,
+          delivery_eta_text=COALESCE(NULLIF(EXCLUDED.delivery_eta_text,''),CASE WHEN gm_product_option.delivery_eta_text ~ '^[0-9]{1,3}[|][0-9]{1,3}$' THEN gm_product_option.delivery_eta_text ELSE '' END),
           delivery_type=EXCLUDED.delivery_type,
           soldout_yn=EXCLUDED.soldout_yn,
           sale_status=EXCLUDED.sale_status,
