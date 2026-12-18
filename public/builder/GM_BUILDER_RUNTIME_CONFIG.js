@@ -211,14 +211,14 @@ function parseProductTags(data, count) {
       dispatch();
     });
   }
-  function enqueue(task,run){
+  function enqueue(task,run,urgent=false){
     return new Promise((resolve,reject)=>{
       if(pcGoogleTranslationHalted){reject(haltedError());return;}
-      waiting.push({task,resolve,reject,run});
+      if(urgent)waiting.unshift({task,resolve,reject,run});else waiting.push({task,resolve,reject,run});
       dispatch();
     });
   }
-  function schedule(...args){return enqueue(()=>translate(...args),args[3]?.run);}
+  function schedule(...args){return enqueue(()=>translate(...args),args[3]?.run,args[3]?.urgent);}
   return {batches:productBatches,translate:schedule,enqueue};
 })();
 
@@ -1132,12 +1132,13 @@ window.addEventListener('DOMContentLoaded',()=>{
   }
   async function settleTask(workerId,task,result){
     const ack=await call('settle',{workerId,id:task.id,token:task.token,...result});
-    return Boolean(result.text&&ack.completed);
+    return {saved:Boolean(result.text&&ack.completed),error:result.error||(ack.expired?'배정 만료':ack.completed?'':'저장 미확인')};
   }
   async function processBatch(workerId,phrases,lang,source){
     let texts;
     let failure;
-    try{texts=await productPcTranslation.translate(phrases,lang,source);}
+    const urgent=lang==='ko'&&phrases.every(p=>p.items.every(i=>String(i.task.id).startsWith('kw-')));
+    try{texts=await productPcTranslation.translate(phrases,lang,source,{urgent,plain:urgent&&phrases.length===1});}
     catch(error){failure=String(error.message||error);}
     return await Promise.allSettled(phrases.flatMap((phrase,index)=>{
       const text=texts?.[index];
@@ -1180,16 +1181,17 @@ window.addEventListener('DOMContentLoaded',()=>{
   });
   start.addEventListener('click',async()=>{
     if(!slots.reportValidity()||start.disabled)return;
+    if(pcGoogleTranslationHalted){status.textContent='PC Google 429 · 제한 해제 후 빌더 새로고침 필요';return;}
     const count=Number(slots.value);
     if(!Number.isInteger(count)||count<1||count>30)return;
     const workerId=crypto.randomUUID();
     start.disabled=true;slots.disabled=true;stop.disabled=false;stopRequested=false;
     const controller=new AbortController();
     run={workerId,claim:controller};
-    let saved=0, active=0, failure=null, renewing=false;
+    let saved=0, active=0, failure=null, renewing=false, missed=0, lastError='';
     const batches=new Set();
     function paint(){
-      status.textContent=active?`번역 중 ${active}건 · 완료 ${saved}건`:`즉시 배정 대기 · 완료 ${saved}건`;
+      status.textContent=(active?'번역 중 '+active+'건':'즉시 배정 대기')+' · 완료 '+saved+'건 · 미완료 '+missed+'건'+(lastError?' · '+lastError:'');
     }
     const heartbeat=setInterval(async()=>{
       if(renewing||stopRequested)return;
@@ -1208,7 +1210,15 @@ window.addEventListener('DOMContentLoaded',()=>{
         active+=tasks.length;
         paint();
         const batch=processTasks(workerId,tasks).then(results=>{
-          saved+=results.filter(r=>r.status==='fulfilled'&&r.value).length;
+          for(const r of results){
+            if(r.status!=='fulfilled')continue;
+            if(r.value.saved)saved++;
+            else{missed++;lastError=r.value.error;}
+          }
+          if(pcGoogleTranslationHalted){
+            failure=Object.assign(new Error('PC Google 429 · 제한 해제 후 빌더 새로고침 필요'),{status:429,noRetry:true});
+            controller.abort();
+          }
           const rejected=results.find(r=>r.status==='rejected');
           if(rejected)throw rejected.reason;
         }).catch(error=>{
@@ -1225,7 +1235,7 @@ window.addEventListener('DOMContentLoaded',()=>{
       clearInterval(heartbeat);
       await call('release',{workerId},AbortSignal.timeout(2000)).catch(()=>{});
       run=null;
-      if(failure&&!stopRequested&&(!failure.status||failure.status===408||
+      if(failure&&!failure.noRetry&&!stopRequested&&(!failure.status||failure.status===408||
           failure.status===429||failure.status>=500)){
         status.textContent='연결 복구 대기 · '+failure.message;
         retryTimer=setTimeout(()=>{

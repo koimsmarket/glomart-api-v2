@@ -82,19 +82,35 @@ async function request(pool, body) {
   const policy=await getPolicy(pool);
   if (reason==='offline' && !(policy.google===false && (policy.android||policy.model&&policy.model!=='off'))) return {invalid:true};
   const pivot=usesPivot(lang,policy);
-  const {rows}=await pool.query(`WITH requested AS (
+  // For a cached results page, accept only an exact current CPKR catalog match.
+  const fromCatalog=id==='gm-server-display';
+  const sources=fromCatalog?`
+    SELECT 'PRODUCT'::text AS type,'CPKR'::text AS mall_code,x.code,x.source_text
+      FROM jsonb_to_recordset($2::jsonb) AS x(type text,code text,source_text text)
+      JOIN public.gm_product p ON p.mall_code='CPKR' AND p.product_id=x.code
+      WHERE x.type='PRODUCT' AND x.code ~ '^[0-9]+$'
+        AND regexp_replace(btrim(p.product_name),'[[:space:]]+',' ','g')=x.source_text
+    UNION
+    SELECT 'OPTION'::text,'CPKR'::text,x.code,x.source_text
+      FROM jsonb_to_recordset($2::jsonb) AS x(type text,code text,source_text text)
+      JOIN public.gm_product_option o ON o.mall_code='CPKR' AND o.pi_ii_vi=x.code
+      WHERE x.type='OPTION' AND regexp_replace(btrim(o.option_display_name),'[[:space:]]+',' ','g')=x.source_text
+  `:`
     SELECT DISTINCT s.type,s.mall_code,s.code,s.source_text
     FROM gm_dynamic_search_source s
     JOIN jsonb_to_recordset($2::jsonb) AS x(type text,code text,source_text text)
       ON x.type=s.type AND x.code=s.code AND x.source_text=s.source_text
     WHERE s.search_id=$1 AND s.created_at>now()-interval '15 minutes'
+  `;
+  const {rows}=await pool.query(`WITH requested AS (
+    ${sources}
   ), related AS (
     SELECT * FROM requested
     UNION
     SELECT s.type,s.mall_code,s.code,s.source_text FROM gm_dynamic_search_source s
     JOIN jsonb_to_recordset($2::jsonb) AS x(type text,code text,source_text text)
       ON x.type='PRODUCT' AND x.code=s.parent_code
-    WHERE s.search_id=$1 AND s.type='OPTION' AND s.created_at>now()-interval '15 minutes'
+    WHERE $1<>'gm-server-display' AND s.search_id=$1 AND s.type='OPTION' AND s.created_at>now()-interval '15 minutes'
   ), candidates AS (
     SELECT *, $3::text lang, $4::smallint priority, $5::boolean AND source_text ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' pivot
     FROM related
@@ -142,7 +158,7 @@ async function stored(pool, job) {
 // GM_SEARCH_V002. Short-lived search terms use the existing Dynamic PC worker.
 // No product rows, durable logs or dictionary entries are created for these requests.
 const keywords=new Map(), keywordIds=new Map(), keywordRates=new Map();
-let pcSeenAt=0;
+
 function finishKeyword(job,ko){
   clearTimeout(job.timer);
   keywords.delete(job.key);keywordIds.delete(job.id);
@@ -150,7 +166,7 @@ function finishKeyword(job,ko){
 }
 function keywordRequest(lang,src,client){
   const now=Date.now();
-  if(!pcSeenAt||now-pcSeenAt>15000)return Promise.resolve('');
+  // Keep bounded jobs alive across PC reconnects, even before its first claim.
   for(const [ip,r] of keywordRates)if(r.until<=now)keywordRates.delete(ip);
   if(keywordRates.size>=1024&&!keywordRates.has(client))return Promise.resolve('');
   const rate=keywordRates.get(client)||{count:0,until:now+60000};
@@ -167,7 +183,6 @@ function keywordRequest(lang,src,client){
   return job.promise;
 }
 function claimKeywords(workerId,count,total=0){
-  pcSeenAt=Date.now();
   const active=[...keywords.values()].filter(j=>j.workerId);
   const free=Math.min(4,count-active.filter(j=>j.workerId===workerId).length,maxActive-total-active.length);
   const tasks=[];
@@ -190,7 +205,6 @@ function settleKeyword(body){
 async function claimOnce(pool, body) {
   const {workerId, count}=body || {};
   if(!uuid.test(workerId)||!Number.isInteger(count)||count<1||count>30)return {invalid:true};
-  pcSeenAt=Date.now();
   if(Date.now()>=cleanupAfter){
     cleanupAfter=Date.now()+60000;
     void pool.query(`WITH expired AS (
