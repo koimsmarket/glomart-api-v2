@@ -32,6 +32,9 @@ function waitForWork(ms,signal){
 async function maintainWorker(pool,body,release=false){
   const {workerId}=body||{};
   if(!uuid.test(workerId))return {invalid:true};
+  if(release)for(const job of keywords.values()){
+    if(job.workerId===workerId){job.workerId=null;job.token=null;wakeWorkers();}
+  }
   const sql=release
     ?`UPDATE gm_dynamic_translation_job SET state='waiting',available_at=now(),
        worker_id=NULL,lease_token=NULL,lease_until=NULL,updated_at=now()
@@ -135,9 +138,59 @@ async function stored(pool, job) {
     (job.lang==='en'||row?.translation_source?.[job.lang]!=='OFF')?text:''};
 }
 
+
+// GM_SEARCH_V002. Short-lived search terms use the existing Dynamic PC worker.
+// No product rows, durable logs or dictionary entries are created for these requests.
+const keywords=new Map(), keywordIds=new Map(), keywordRates=new Map();
+let pcSeenAt=0;
+function finishKeyword(job,ko){
+  clearTimeout(job.timer);
+  keywords.delete(job.key);keywordIds.delete(job.id);
+  job.resolve(ko);
+}
+function keywordRequest(lang,src,client){
+  const now=Date.now();
+  if(!pcSeenAt||now-pcSeenAt>15000)return Promise.resolve('');
+  for(const [ip,r] of keywordRates)if(r.until<=now)keywordRates.delete(ip);
+  if(keywordRates.size>=1024&&!keywordRates.has(client))return Promise.resolve('');
+  const rate=keywordRates.get(client)||{count:0,until:now+60000};
+  keywordRates.set(client,rate);
+  if(++rate.count>30)return Promise.resolve('');
+  const key=JSON.stringify([lang,src]);
+  const old=keywords.get(key);
+  if(old)return old.promise;
+  if(keywords.size>=32)return Promise.resolve('');
+  const job={key,id:'kw-'+randomUUID(),text:src,sourceLang:({tw:'zh-TW',zh:'zh-CN',ko:'auto'})[lang]||lang};
+  job.promise=new Promise(resolve=>{job.resolve=resolve;});
+  job.timer=setTimeout(()=>finishKeyword(job,''),8000);
+  keywords.set(key,job);keywordIds.set(job.id,job);wakeWorkers();
+  return job.promise;
+}
+function claimKeywords(workerId,count,total=0){
+  pcSeenAt=Date.now();
+  const active=[...keywords.values()].filter(j=>j.workerId);
+  const free=Math.min(4,count-active.filter(j=>j.workerId===workerId).length,maxActive-total-active.length);
+  const tasks=[];
+  for(const job of keywords.values()){
+    if(tasks.length>=free)break;
+    if(job.workerId)continue;
+    job.workerId=workerId;job.token=randomUUID();
+    tasks.push({id:job.id,token:job.token,lang:'ko',sourceLang:job.sourceLang,text:job.text});
+  }
+  return tasks;
+}
+function settleKeyword(body){
+  const job=keywordIds.get(body.id);
+  if(!job||!job.workerId||job.workerId!==body.workerId||job.token!==body.token)return {expired:true};
+  const ko=typeof body.text==='string'?body.text.trim():'';
+  const valid=ko.length<=120&&/[가-힣]/.test(ko)&&!/[<>\x00-\x1f]/.test(ko)&&ko!==job.text;
+  finishKeyword(job,valid?ko:'');
+  return {completed:valid};
+}
 async function claimOnce(pool, body) {
   const {workerId, count}=body || {};
   if(!uuid.test(workerId)||!Number.isInteger(count)||count<1||count>30)return {invalid:true};
+  pcSeenAt=Date.now();
   if(Date.now()>=cleanupAfter){
     cleanupAfter=Date.now()+60000;
     void pool.query(`WITH expired AS (
@@ -156,6 +209,14 @@ async function claimOnce(pool, body) {
   try{
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('gm_dynamic_translation_claim'))");
+    if(keywords.size){
+      const leases=await client.query("SELECT count(*)::int AS total,count(*) FILTER (WHERE worker_id=$1)::int AS mine FROM gm_dynamic_translation_job WHERE state='leased' AND lease_until>now()",[workerId]);
+      const {mine,total}=leases.rows[0];
+      const urgent=claimKeywords(workerId,count-mine,total);
+      if(urgent.length){await client.query('COMMIT');return {tasks:urgent};}
+    }
+    const inFlight=[...keywords.values()].filter(j=>j.workerId);
+    const remaining=count-inFlight.filter(j=>j.workerId===workerId).length;
     const {rows}=await client.query(`WITH capacity AS (
       SELECT LEAST($2, $3-count(*)::int, $2-(count(*) FILTER(WHERE worker_id=$1))::int) AS capacity
       FROM gm_dynamic_translation_job WHERE state='leased' AND lease_until>now()
@@ -172,7 +233,7 @@ async function claimOnce(pool, body) {
     )
     UPDATE gm_dynamic_translation_job j SET state='leased', worker_id=$1, lease_token=$4,
       lease_until=now()+interval '8 seconds',updated_at=now()
-    FROM picked WHERE j.id=picked.id RETURNING j.*,picked.pivot_text,picked.pivot_state`,[workerId,count,maxActive,token]);
+    FROM picked WHERE j.id=picked.id RETURNING j.*,picked.pivot_text,picked.pivot_state`,[workerId,remaining,maxActive-inFlight.length,token]);
     jobs=rows;
     await client.query('COMMIT');
   }catch(error){await client.query('ROLLBACK');throw error;}
@@ -206,6 +267,7 @@ async function claim(pool,body,signal){
 
 async function settle(pool, body) {
   const {workerId,token,id,internal}=body;
+  if(typeof id==='string'&&id.startsWith('kw-'))return settleKeyword(body);
   if(!uuid.test(workerId)||!uuid.test(token)||!/^\d{1,18}$/.test(String(id)))return {invalid:true};
   const text=norm(body.text);
   if(text.length>10000||(!text&&!body.error))return {invalid:true};
@@ -246,6 +308,6 @@ async function settle(pool, body) {
   finally{client.release();}
 }
 
-module.exports={noteInserted,request,claim,settle,usesPivot,searchId,
+module.exports={keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
   heartbeat:(pool,body)=>maintainWorker(pool,body),
   release:(pool,body)=>maintainWorker(pool,body,true)};

@@ -133,6 +133,17 @@ router.post('/api/gm/product/i18n/search-lookup',async(req,res)=>{
   return res.json({ok:true,results});
  }catch(e){console.error('[GM_PRODUCT_I18N_SEARCH_LOOKUP]',e.code||e.message);return fail(res,500,'LOOKUP_FAILED');}
 });
+// GM_SEARCH_V002. Only short explicit product searches can enter the PC queue.
+router.post('/api/gm/product/i18n/keyword-ko',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const {lang,text}=req.body||{};
+ if(!LANGS.includes(lang)||typeof text!=='string'||!text.trim()||text.length>80||
+    /[<>\x00-\x1f@]|https?:\/\/|\d{9,}|\[\d{4}\]/i.test(text))return fail(res,400,'INVALID_KEYWORD');
+ try{
+  const ko=await require('../../services/product/dynamic_translation').keywordRequest(lang,norm(text),req.ip);
+  return res.json({ok:true,keyword_ko:ko});
+ }catch(_){return fail(res,503,'KEYWORD_UNAVAILABLE');}
+});
 router.post('/api/gm/product/i18n/dynamic',async(req,res)=>{
  res.set('Cache-Control','no-store');
  try{
