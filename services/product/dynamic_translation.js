@@ -205,7 +205,12 @@ function settleKeyword(body){
 async function claimOnce(pool, body) {
   const {workerId, count}=body || {};
   if(!uuid.test(workerId)||!Number.isInteger(count)||count<1||count>30)return {invalid:true};
-  if(Date.now()>=cleanupAfter){
+  // Defer new bulk work under pressure; do not delay heartbeat, settle or release.
+  const free=(pool.options?.max??10)-(pool.totalCount||0)+(pool.idleCount||0);
+  if(pool.waitingCount||free<=0)return {tasks:[]};
+  const searchBusy=pool.__gmSearchPriorityActive>0||pool.__gmSearchPriorityQuietUntil>Date.now();
+  if(searchBusy&&free<=2&&!keywords.size)return {tasks:[]};
+  if(!searchBusy&&free>=2&&Date.now()>=cleanupAfter){
     cleanupAfter=Date.now()+60000;
     void pool.query(`WITH expired AS (
       SELECT ctid FROM gm_dynamic_search_source WHERE created_at<now()-interval '1 hour' LIMIT 5000

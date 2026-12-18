@@ -283,11 +283,16 @@ function searchCache(keyword, page=1, pageSize=40){
 }
 
 function makePool(){
+  // Bound pool checkout time, without imposing a global SQL deadline on orders or scans.
+  const ms=Number(process.env.GM_POOL_WAIT_MS);
+  const limits={connectionTimeoutMillis:Number.isInteger(ms)&&ms>=1000&&ms<=30000?ms:3500,
+    keepAlive:true,keepAliveInitialDelayMillis:10000};
   const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.PG_URL || '';
   if(connectionString){
-    return new Pool({ connectionString, ssl: process.env.PGSSL === '1' ? { rejectUnauthorized:false } : false });
+    return new Pool({ ...limits, connectionString, ssl: process.env.PGSSL === '1' ? { rejectUnauthorized:false } : false });
   }
   return new Pool({
+    ...limits,
     host: process.env.PGHOST || process.env.POSTGRES_HOST || 'postgresql',
     port: Number(process.env.PGPORT || process.env.POSTGRES_PORT || 5432),
     user: process.env.PGUSER || process.env.POSTGRES_USER || 'root',
@@ -297,7 +302,47 @@ function makePool(){
 }
 
 const pool = makePool();
+// Log pressure and PostgreSQL backend IDs only. No SQL, parameters or credentials.
+const checkedOut = new Map();
+pool.on('acquire',client=>checkedOut.set(client,Date.now()));
+pool.on('release',(_error,client)=>checkedOut.delete(client));
+pool.on('remove',client=>checkedOut.delete(client));
+pool.on('error',error=>console.warn('[GM_POOL_IDLE_ERROR]',error.code||error.name));
+let lastPressureLog=0;
+setInterval(()=>{
+  const now=Date.now();
+  if(now-lastPressureLog<30000)return;
+  const held=[];
+  for(const [client,since] of checkedOut){
+    if(now-since>=10000)held.push({pid:client.processID,ms:now-since});
+  }
+  if(pool.waitingCount||held.length){
+    lastPressureLog=now;
+    console.warn('[GM_POOL_PRESSURE]',JSON.stringify({total:pool.totalCount,idle:pool.idleCount,
+      waiting:pool.waitingCount,held}));
+  }
+},2000).unref();
 app.locals.pool = pool;
+// Compare API time with the WebView and search_local's acquire_ms/sql_ms.
+app.use((req,res,next)=>{
+  const route=req.path;
+  if(route==='/api/gm/search/local'||route==='/api/gm/search/upsert-policy'){
+    const start=Date.now();
+    let reported=false;
+    const report=event=>{
+      if(reported)return;
+      reported=true;
+      const ms=Date.now()-start;
+      if(ms>=1000||event==='close'||res.statusCode>=400){
+        console.warn('[GM_SEARCH_API_V006]',JSON.stringify({route,event,ms,status:res.statusCode,
+          waiting:pool.waitingCount,idle:pool.idleCount,total:pool.totalCount}));
+      }
+    };
+    res.once('finish',()=>report('finish'));
+    res.once('close',()=>report('close'));
+  }
+  next();
+});
 let dbReady = false;
 let dbError = '';
 

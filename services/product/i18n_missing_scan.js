@@ -175,7 +175,9 @@ async function run(pool,jobs,languages){
     let last=0;
     const progress=async(kind,mall,n)=>{
       stats[kind]+=n;
-      if(!full||Date.now()-last<1500||pool.options?.max===1)return;
+      // Progress reporting must not queue behind a saturated pool while holding the scan lock.
+      if(!full||Date.now()-last<1500||pool.options?.max===1||pool.waitingCount||
+        pool.__gmSearchPriorityActive||(!pool.idleCount&&pool.totalCount>=pool.options?.max-1))return;
       last=Date.now();
       await pool.query(`UPDATE ${control} SET progress=$1`,[JSON.stringify({...stats,kind,mall})]);
     };
@@ -216,6 +218,10 @@ function startWorker(pool,jobs,languages){
   }
   async function tick(){
     if(busy){again=true;return;}
+    // Leave room for customer reads. A manual request remains persisted in gm_scan_control.
+    if(pool.waitingCount||(!pool.idleCount&&pool.totalCount>=pool.options?.max)){
+      schedule(2000);return;
+    }
     busy=true;
     let delay=5000;
     try{await run(pool,jobs,languages);}

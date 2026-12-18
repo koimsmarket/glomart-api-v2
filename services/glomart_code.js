@@ -36,19 +36,39 @@ async function loadMaps(db){
 
 async function loadHistory(db,maps){
   const pair=new Map(),keyword=new Map(),category=new Map();
-  const r=await db.query(`SELECT glomart_code,category_keyword,keyword FROM gm_product WHERE COALESCE(glomart_code,'')<>''`);
-  let learned=0,skippedMulti=0,skippedUnknown=0;
-  for(const p of r.rows){
-    const codes=splitCodes(p.glomart_code);
-    if(codes.length!==1){if(codes.length>1)skippedMulti++;continue;}
-    const code=codes[0];
-    if(!maps.gm.has(norm(code))){skippedUnknown++;continue;}
-    const ck=norm(p.category_keyword),kw=norm(p.keyword);
-    if(ck&&kw)addHistory(pair,ck+'\u0001'+kw,code);
-    if(kw)addHistory(keyword,kw,code);
-    if(ck)addHistory(category,ck,code);
-    learned++;
+  // product_uid is the immutable primary key. Release the pool connection between pages.
+  const size=1000, started=Date.now();
+  let learned=0,skippedMulti=0,skippedUnknown=0,after=null,pages=0;
+  for(;;){
+    const first=after===null;
+    const result=await db.query({
+      text:`SELECT product_uid,glomart_code,category_keyword,keyword
+        FROM gm_product WHERE COALESCE(glomart_code,'')<>''
+        ${first?'':'AND product_uid > $1'}
+        ORDER BY product_uid LIMIT ${size}`,
+      values:first?[]:[after],
+      query_timeout:10000
+    });
+    pages++;
+    for(const p of result.rows){
+      const codes=splitCodes(p.glomart_code);
+      if(codes.length!==1){if(codes.length>1)skippedMulti++;continue;}
+      const code=codes[0];
+      if(!maps.gm.has(norm(code))){skippedUnknown++;continue;}
+      const ck=norm(p.category_keyword),kw=norm(p.keyword);
+      if(ck&&kw)addHistory(pair,ck+'\u0001'+kw,code);
+      if(kw)addHistory(keyword,kw,code);
+      if(ck)addHistory(category,ck,code);
+      learned++;
+    }
+    if(result.rows.length<size)break;
+    const next=result.rows[result.rows.length-1].product_uid;
+    if(next==null||next===after)throw Error('GM_HISTORY_CURSOR_STALLED');
+    after=next;
+    await new Promise(resolve=>setImmediate(resolve));
   }
+  const elapsed=Date.now()-started;
+  if(elapsed>=3000)console.warn('[GM_HISTORY_SLOW]',{pages,elapsed});
   return {pair,keyword,category,learned,skippedMulti,skippedUnknown};
 }
 

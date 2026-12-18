@@ -10,7 +10,7 @@ const {normalizeOptionJson,makeProductOptionLinkJson,upsertProductOptions,reconc
 const {recordCoupangIids}=require('./iid_history');
 const {resetProductName,withSourceTransaction,norm:sourceNorm}=require('./i18n_source_sync');
 const {normalizeThumbJson,normalizeDetailJson,detailSignalStats,applyDetailPatch}=require('./detail');
-const {cleanText,toInt,resolveUnitPriceSource,normalizeProductPayload,pickPrice,pickNormalPrice,pickFinalSupplyPrice,pickDiscountPrice,pickDeliveryFee,pickDeliveryText,pickDeliveryType,pickReviewCount,pickMallSalesCount,pickRatingScore,cleanDupMallProductName,pickProductUrl,buildProductUrlFromId,pickThumbUrl,pickSupplierName,pickSupplierId,isStandardCoupangSupplier,pickAny,sourceMallFrom,sourceUidFrom,safeJsonString,compactError,pickTaxType,ensureProductLightJsonColumns,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,pickReturnShippingFee,normalizeUrl}=shared;
+const {cleanText,toInt,resolveUnitPriceSource,normalizeProductPayload,pickPrice,pickNormalPrice,pickFinalSupplyPrice,pickDiscountPrice,pickDeliveryFee,pickDeliveryText,pickDeliveryType,pickReviewCount,pickMallSalesCount,pickRatingScore,cleanDupMallProductName,pickProductUrl,buildProductUrlFromId,pickThumbUrl,pickSupplierName,pickSupplierId,isStandardCoupangSupplier,pickAny,sourceMallFrom,sourceUidFrom,safeJsonString,compactError,pickTaxType,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,pickReturnShippingFee,normalizeUrl}=shared;
 
 function normalizeProductSaleState(p){
   p=p||{};
@@ -121,7 +121,6 @@ async function upsertProduct(pool, raw, parent={}){
   const cpMatch = decideCpMatch(p, id.mallCode, cpFixCode, cpSelectedCode);
   // cp_selected_code는 검색어 기준 후보 코드다. 상세 leaf(cp_fix_code)가 확인되어도 selected를 leaf로 덮어쓰지 않는다.
   // 예: 푸룬 검색은 selected=432516(건자두/푸룬), fix=445867(셀러가 올린 실제 leaf)로 함께 보관한다.
-  await ensureProductLightJsonColumns(pool);
   p.deliveryCollectedAt=p.deliveryCollectedAt||p.collectedAt||p.collected_at||parent.deliveryCollectedAt||parent.collectedAt||parent.collected_at||Date.now();
   const optionJson = normalizeOptionJson(p, id);
   const thumbJson = normalizeThumbJson(p);

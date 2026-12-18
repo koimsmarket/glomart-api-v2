@@ -691,24 +691,6 @@ function pickTaxType(p){
   if(/영세/.test(blob)) return 'ZERO';
   return '';
 }
-let __gmLightJsonColumnsEnsured = false;
-async function ensureProductLightJsonColumns(pool){
-  if(__gmLightJsonColumnsEnsured) return;
-  __gmLightJsonColumnsEnsured = true;
-  // 빈 option_json/detail_json을 SQL NULL로 저장하기 위한 안전 보정.
-  // migration 파일은 건드리지 않고, 서버 실행 시 필요한 컬럼만 NOT NULL/DEFAULT를 해제한다.
-  const stmts = [
-    `ALTER TABLE gm_product ALTER COLUMN option_json DROP NOT NULL`,
-    `ALTER TABLE gm_product ALTER COLUMN option_json DROP DEFAULT`,
-    `ALTER TABLE gm_product ALTER COLUMN detail_json DROP NOT NULL`,
-    `ALTER TABLE gm_product ALTER COLUMN detail_json DROP DEFAULT`
-  ];
-  for(const sql of stmts){
-    try{ await pool.query(sql); }
-    catch(e){ try{ console.warn('[GM_PRODUCT_LIGHT_JSON_DDL_SKIP]', { sql, message:e && e.message, code:e && e.code }); }catch(_l){} }
-  }
-}
-
 function pickBuyableQty(p){
   const v = firstNonEmpty(p, ['buyable_qty','buyableQty','buyableQuantity','availableQuantity','available_qty']);
   return v ? toInt(v, null) : null;
@@ -751,4 +733,4 @@ function pickReturnShippingFee(p, mallSalePrice){
 }
 
 
-module.exports={cleanText,toInt,pickUnitPriceText,resolveUnitPriceSource,firstNonEmpty,parseMoney,parseCount,parseRating,bestProductName,normalizeUrl,normalizeQueueItems,makeRequestId,isPlainObject,parseIncomingPayloadBody,parseMaybeJsonAny,collectPayloadContainers,flattenDetailPayload,ids,pickFinalSupplyPrice,pickProductName,pickPrice,pickNormalPrice,pickDiscountPrice,pickDeliveryFee,pickReviewCount,pickMallSalesCount,pickRatingScore,cleanDupMallProductName,pickProductUrl,buildProductUrlFromId,pickThumbUrl,pickOptionName,pickOptionValue,pickDeliveryText,pickDeliveryType,pickSupplierName,pickSupplierId,isStandardCoupangSupplier,pickAny,sourceMallFrom,sourceUidFrom,normalizeProductPayload,jsonCleanText,safeJsonString,jsonArrayLengthSafe,compactError,pickTaxType,ensureProductLightJsonColumns,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,pickReturnShippingFee};
+module.exports={cleanText,toInt,pickUnitPriceText,resolveUnitPriceSource,firstNonEmpty,parseMoney,parseCount,parseRating,bestProductName,normalizeUrl,normalizeQueueItems,makeRequestId,isPlainObject,parseIncomingPayloadBody,parseMaybeJsonAny,collectPayloadContainers,flattenDetailPayload,ids,pickFinalSupplyPrice,pickProductName,pickPrice,pickNormalPrice,pickDiscountPrice,pickDeliveryFee,pickReviewCount,pickMallSalesCount,pickRatingScore,cleanDupMallProductName,pickProductUrl,buildProductUrlFromId,pickThumbUrl,pickOptionName,pickOptionValue,pickDeliveryText,pickDeliveryType,pickSupplierName,pickSupplierId,isStandardCoupangSupplier,pickAny,sourceMallFrom,sourceUidFrom,normalizeProductPayload,jsonCleanText,safeJsonString,jsonArrayLengthSafe,compactError,pickTaxType,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,pickReturnShippingFee};
