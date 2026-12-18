@@ -31,7 +31,14 @@ function saveRelationAfterResponse(pool,p,mallCode,keyword){
   if(mallCode!=='CPKR'||(idx!==0&&idx!==1))return;
   const meta=keywordService.pickKeywordMeta(p);
   if(!meta.relatedKeywords.length)return;
-  setImmediate(async()=>{let saved=0,skipped=0;for(const relatedKo of meta.relatedKeywords){try{const x=await keywordService.saveKeywordRelationRow(pool,meta.mainKeyword||keyword,relatedKo,{categoryMainKeywordKo:meta.categoryMainKeywordKo});if(x)saved++;else skipped++;}catch(e){skipped++;}}console.log('[GM_KEYWORD_RELATION_SAVE] keyword='+(meta.mainKeyword||keyword)+' received='+meta.relatedKeywords.length+' saved='+saved+' skipped='+skipped);});
+  setImmediate(async()=>{
+    let saved=0;
+    try{
+      const ok=await keywordService.saveKeywordRelationRow(pool,meta.mainKeyword||keyword,meta.relatedKeywords,{categoryMainKeywordKo:meta.categoryMainKeywordKo});
+      if(ok)saved=meta.relatedKeywords.length;
+    }catch(e){console.warn('[GM_RELATION_QUEUE_FAILED]',{code:e.code});}
+    console.log('[GM_KEYWORD_RELATION_SAVE] received='+meta.relatedKeywords.length+' saved='+saved+' skipped='+(meta.relatedKeywords.length-saved));
+  });
 }
 router.post('/api/gm/product/queue',async(req,res)=>{
   const routeT0=Date.now();

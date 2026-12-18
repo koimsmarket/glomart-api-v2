@@ -116,44 +116,6 @@ function normalizeCpMatch(v){
   if(['F','FALSE','N','NO','0','INFER','AI','PROPAGATED','SEARCH'].includes(s)) return 'F';
   return '';
 }
-async function ensureProductCpColumns(pool){
-  try{ await pool.query(`ALTER TABLE gm_product ADD COLUMN IF NOT EXISTS cp_selected_code TEXT`); }catch(_e){}
-  try{ await pool.query(`ALTER TABLE gm_product ADD COLUMN IF NOT EXISTS cp_fix_code TEXT`); }catch(_e){}
-  try{ await pool.query(`ALTER TABLE gm_product ADD COLUMN IF NOT EXISTS cp_match TEXT NOT NULL DEFAULT 'F'`); }catch(_e){ try{ await pool.query(`ALTER TABLE gm_product ADD COLUMN IF NOT EXISTS cp_match TEXT`); }catch(_e2){} }
-}
-async function ensureDynamicCategoryTable(pool){
-  try{
-    await pool.query(`CREATE TABLE IF NOT EXISTS gm_category_dynamic (
-      id BIGSERIAL PRIMARY KEY,
-      mall_code TEXT NOT NULL DEFAULT 'CPKR',
-      gm_code TEXT NOT NULL,
-      cp_code TEXT NOT NULL,
-      gm_parent_code TEXT,
-      cp_parent_code TEXT,
-      cp_id TEXT,
-      parent_name_ko TEXT,
-      depth INTEGER NOT NULL DEFAULT 1,
-      leaf_yn TEXT NOT NULL DEFAULT 'Y',
-      display_yn TEXT NOT NULL DEFAULT 'Y',
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      name_ko TEXT NOT NULL,
-      keyword TEXT,
-      category_path TEXT,
-      source_keyword TEXT,
-      source_product_id TEXT,
-      source_item_id TEXT,
-      source_vendor_item_id TEXT,
-      source TEXT NOT NULL DEFAULT 'detail_auto',
-      active_yn TEXT NOT NULL DEFAULT 'Y',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      UNIQUE (mall_code, cp_code)
-    )`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_gm_category_dynamic_keyword ON gm_category_dynamic(keyword)`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_gm_category_dynamic_name_ko ON gm_category_dynamic(name_ko)`);
-    await pool.query(`CREATE INDEX IF NOT EXISTS idx_gm_category_dynamic_parent ON gm_category_dynamic(cp_parent_code)`);
-  }catch(e){ try{ console.warn('[GM_CATEGORY_DYNAMIC_DDL_FAIL]', compactError(e)); }catch(_l){} }
-}
 function normalizeCategoryNameForMatch(v){ return cleanText(v).replace(/[／]/g,'/').replace(/\s+/g,'').toLowerCase(); }
 function classifySelectedCode(v){
   const s=cleanText(v);
@@ -584,7 +546,6 @@ async function updateExistingCategoryTranslations(pool, row, existing){
 }
 
 async function insertDynamicFallbackRow(pool, row){
-  await ensureDynamicCategoryTable(pool);
   const tr = row.translations || translationFallback(row.name_ko);
   const keywordText = row.keyword || translationKeywordString(tr) || row.name_ko;
   const vals = [
@@ -765,7 +726,6 @@ async function ensureDynamicCategoriesFromDetail(pool, p, meta){
   // 3) If no cp_code in the path exists in gm_category, create the whole path under XX temporary tree.
   // Service badges such as 로켓프레시 are removed before this decision.
   meta=meta||{}; p=p||{};
-  await ensureDynamicCategoryTable(pool);
   let tree=sanitizeCoupangCategoryTree(parseCategoryTreeFromPayload(p));
   try{ console.log('[GM_CATEGORY_TREE_RECEIVE]', { version:'V055', rule:'cp_code_only_else_xa_to_zz', tree_count:tree.length, leaf:cleanText(p.cp_fix_code || p.cpFixCode || ''), keyword:cleanText(meta.keyword || p.keyword || ''), sample:tree.slice(0,10).map(x=>({depth:x.depth, cp_code:x.cp_code, name_ko:x.name_ko})) }); }catch(_l){}
   if(!tree.length) return { applied:false, reason:'no_category_tree' };
@@ -864,7 +824,6 @@ async function ensureDynamicCategoriesFromDetail(pool, p, meta){
 async function findCategoryCandidatesForKeyword(pool, keyword){
   const kw=cleanText(keyword);
   if(!kw) return [];
-  await ensureDynamicCategoryTable(pool);
   try{
     const r=await pool.query(`
       WITH allcat AS (
@@ -1058,7 +1017,6 @@ async function applyCpFixLearning(pool, args){
   const match=normalizeCpMatch(args.cp_match);
   const productUid=cleanText(args.product_uid);
   if(!fix) return { applied:false, reason:'no_cp_fix_code' };
-  await ensureProductCpColumns(pool);
   const out={ applied:true, current:0, propagated:0, selected_replaced:0, protected_t:0 };
   try{
     // 상세 Path에서 확정된 임시 카테고리는 각 단계의 실제 cp_code로 개별 치환한다.
@@ -1141,8 +1099,6 @@ module.exports = {
   pickCpSelectedCode,
   pickCpFixCode,
   normalizeCpMatch,
-  ensureProductCpColumns,
-  ensureDynamicCategoryTable,
   parseCategoryTreeFromPayload,
   classifySelectedCode,
   normalizeCategoryNameForMatch,

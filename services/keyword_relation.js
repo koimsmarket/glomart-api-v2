@@ -20,57 +20,6 @@ function pickMeta(payload){
   const related=uniq(m.relatedKeywords||m.related_keywords||p.relatedKeywords||p.related_keywords||p.suggestKeywords||p.suggest_keywords||p.recommendKeywords||p.recommend_keywords||[]);
   return {gm_lang,keyword_ko,related};
 }
-let relationSchemaReadyPromise = null;
-async function reconcileRelationTable(pool){
-  // GM_KEYWORD_RELATION_THREE_COL_V006
-  // Final runtime policy: never DROP relation columns/table here.
-  // The one-time V002 cleanup is finished; runtime now only ensures the 3-column target.
-  const client=await pool.connect();
-  try{
-    await client.query('BEGIN');
-    await client.query(`CREATE TABLE IF NOT EXISTS gm_keyword_relation (
-      category_main_keyword_ko TEXT NOT NULL DEFAULT '',
-      keyword_ko TEXT NOT NULL,
-      related_keyword_ko TEXT NOT NULL,
-      PRIMARY KEY (keyword_ko,related_keyword_ko)
-    )`);
-    try{await client.query(`ALTER TABLE gm_keyword_relation ADD COLUMN IF NOT EXISTS category_main_keyword_ko TEXT NOT NULL DEFAULT ''`);}catch(_add){}
-    try{
-      await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_gm_keyword_relation_pair
-        ON gm_keyword_relation(keyword_ko,related_keyword_ko)`);
-    }catch(indexErr){
-      console.warn('[GM_KEYWORD_RELATION_PAIR_INDEX_SKIP]', {
-        message:indexErr&&indexErr.message,
-        code:indexErr&&indexErr.code,
-        reason:'existing duplicate pair preserved'
-      });
-    }
-    await client.query('COMMIT');
-    console.log('[GM_KEYWORD_RELATION_THREE_COL_READY]', {
-      columns:['category_main_keyword_ko','keyword_ko','related_keyword_ko'],
-      translation_columns:0,
-      destructive_ddl:false
-    });
-  }catch(err){
-    try{await client.query('ROLLBACK');}catch(_rollback){}
-    console.error('[GM_KEYWORD_RELATION_THREE_COL_ERROR]', {
-      message:err&&err.message,
-      code:err&&err.code
-    });
-    throw err;
-  }finally{
-    client.release();
-  }
-}
-async function ensureRelationTable(pool){
-  if(!relationSchemaReadyPromise){
-    relationSchemaReadyPromise=reconcileRelationTable(pool).catch(err=>{
-      relationSchemaReadyPromise=null;
-      throw err;
-    });
-  }
-  return relationSchemaReadyPromise;
-}
 function normalizeRows(params){
   const p=params||{}; const meta=pickMeta(p); const rows=[]; const seen=new Set();
   const inputRows=Array.isArray(p.rows)?p.rows:(Array.isArray(p.relatedKeywordRows)?p.relatedKeywordRows:[]);
@@ -88,25 +37,34 @@ function normalizeRows(params){
   meta.related.forEach(v=>push({keyword_ko:meta.keyword_ko,related_keyword_ko:v}));
   return rows.slice(0,100);
 }
+// Standalone pair upsert only. A concurrent insert can first hit the legacy
+// three-column primary key. Retry that exact conflict once, never counters.
+async function writeRelationPairs(pool, sql, values){
+  try{return await pool.query(sql,values);}
+  catch(e){
+    if(e.code!=='23505'||e.constraint!=='gm_keyword_relation_pkey')throw e;
+    return pool.query(sql,values);
+  }
+}
 async function saveRelations(pool, params){
-  await ensureRelationTable(pool);
   const rows=normalizeRows(params); let saved=0,updated=0;
-  for(const row of rows){
-    const r=await pool.query(`INSERT INTO gm_keyword_relation (category_main_keyword_ko,keyword_ko,related_keyword_ko)
-      VALUES ($1,$2,$3)
+  if(rows.length){
+    const r=await writeRelationPairs(pool,`INSERT INTO gm_keyword_relation (category_main_keyword_ko,keyword_ko,related_keyword_ko)
+      SELECT category,kw,word FROM unnest($1::text[],$2::text[],$3::text[]) AS batch(category,kw,word)
+      ORDER BY kw,word
       ON CONFLICT (keyword_ko,related_keyword_ko) DO UPDATE SET
         category_main_keyword_ko=CASE
           WHEN EXCLUDED.category_main_keyword_ko='' THEN gm_keyword_relation.category_main_keyword_ko
           ELSE EXCLUDED.category_main_keyword_ko
         END
       RETURNING (xmax = 0) AS inserted`,
-      [row.category_main_keyword_ko,row.keyword_ko,row.related_keyword_ko]);
-    if(r.rows[0]&&r.rows[0].inserted) saved++; else updated++;
+      [rows.map(x=>x.category_main_keyword_ko),rows.map(x=>x.keyword_ko),rows.map(x=>x.related_keyword_ko)]);
+    saved=r.rows.filter(x=>x.inserted).length;
+    updated=r.rows.length-saved;
   }
   return {ok:true,received:rows.length,saved,updated,mode:'three-fields'};
 }
 async function relationStatus(pool, params){
-  await ensureRelationTable(pool);
   const meta=pickMeta(params||{}); const related=meta.related;
   if(!meta.keyword_ko||!related.length) return {ok:true,keyword_ko:meta.keyword_ko,related_count:related.length,pending:[],complete:[],missing:[]};
   const r=await pool.query(`SELECT v.related_keyword_ko,
@@ -128,22 +86,6 @@ async function captureProductKeywordMeta(pool, productUid, payload){
   });
 }
 
-async function ensureTranslateTable(pool){
-  await pool.query(`CREATE TABLE IF NOT EXISTS gm_keyword_translate (
-    lang TEXT NOT NULL,
-    input_keyword TEXT NOT NULL,
-    main_keyword_ko TEXT NOT NULL,
-    keyword_ko TEXT,
-    device_lang TEXT NOT NULL DEFAULT '',
-    hit_count INTEGER NOT NULL DEFAULT 1,
-    updated_at DATE NOT NULL DEFAULT CURRENT_DATE,
-    created_at DATE NOT NULL DEFAULT CURRENT_DATE,
-    translate_complete CHAR(1) NOT NULL DEFAULT 'F',
-    PRIMARY KEY (lang,input_keyword)
-  )`);
-  try{await pool.query(`ALTER TABLE gm_keyword_translate ADD COLUMN IF NOT EXISTS device_lang TEXT NOT NULL DEFAULT ''`);}catch(_e){}
-  for(const l of LANGS){ try{await pool.query(`ALTER TABLE gm_keyword_translate ADD COLUMN IF NOT EXISTS keyword_${l} TEXT`);}catch(_e){} }
-}
 function pickTranslations(p){
   p=p||{};
   // 모바일 payload는 mainKeywordTranslations를 최상위에도 보내고,
@@ -172,7 +114,8 @@ function pickTranslations(p){
   return out;
 }
 async function saveKeywordTranslate(pool,payload){
-  await ensureTranslateTable(pool); const p=payload||{}; const meta=pickMeta(p);
+
+  const p=payload||{}; const meta=pickMeta(p);
   const main=cleanText(p.main_keyword_ko||p.mainKeywordKo||p.keyword_ko||p.keywordKo||meta.keyword_ko||p.keyword||'');
   const input=cleanText(p.input_keyword||p.inputKeyword||p.keyword||main); const lang=normalizeLang(p.gm_lang||p.lang||'ko');
   // device_lang is the Android/browser BCP-47 tag captured at search time.
@@ -208,4 +151,4 @@ async function saveKeywordTranslate(pool,payload){
   return {mainKeyword:main,inputKeyword:input,lang,device_lang:deviceLang,alias_saved:1,relation_saved:relation.saved,relation_existing:relation.updated,related_count:relation.received,relation_mode:'three-fields-no-translation'};
 }
 
-module.exports={LANGS,normalizeLang,pickMeta,ensureRelationTable,saveRelations,relationStatus,captureProductKeywordMeta,ensureTranslateTable,saveKeywordTranslate};
+module.exports={writeRelationPairs,LANGS,normalizeLang,pickMeta,saveRelations,relationStatus,captureProductKeywordMeta,saveKeywordTranslate};

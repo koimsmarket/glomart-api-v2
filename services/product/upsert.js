@@ -32,7 +32,7 @@ function normalizeProductSaleState(p){
   // 정상 외부 수집이 다시 들어오면 기존 inactive 상품도 자동으로 active 복구된다.
   return {sale_status:'active', soldout_yn:'N'};
 }
-const {pickSearchKeyword,pickCategoryKeyword,pickRelatedKeywords,pickKeywordMeta,uniqClean,ensureKeywordRelationSchema,saveKeywordTranslatePayload,saveProductKeywordMeta,updateSearchLogCategoryByKeyword}=keyword;
+const {pickSearchKeyword,pickCategoryKeyword,pickRelatedKeywords,pickKeywordMeta,uniqClean,saveKeywordTranslatePayload,saveProductKeywordMeta,updateSearchLogCategoryByKeyword}=keyword;
 async function upsertProduct(pool, raw, parent={}){
   // GM_CPKR_IDENTITY_V001: HTTP 403 and transport errors are NEVER sale stops.
   const rawState=raw||{};

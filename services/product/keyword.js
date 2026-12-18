@@ -1,5 +1,6 @@
 'use strict';
 // GM_PRODUCT_SPLIT_V003_KEYWORD
+const {writeRelationPairs}=require('../keyword_relation');
 const {cleanText,toInt,parseIncomingPayloadBody,compactError}=require('./shared');
 function normalizeKeywordValue(v){
   return cleanText(v).toLowerCase().replace(/\s+/g, '');
@@ -115,27 +116,10 @@ function enrichTranslationKo(t, ko){
   return t;
 }
 
-async function ensureKeywordTranslateTable(pool){
-  await pool.query(`CREATE TABLE IF NOT EXISTS gm_keyword_translate (
-    lang TEXT NOT NULL,
-    input_keyword TEXT NOT NULL,
-    main_keyword_ko TEXT NOT NULL,
-    hit_count INTEGER NOT NULL DEFAULT 1,
-    updated_at DATE NOT NULL DEFAULT CURRENT_DATE,
-    PRIMARY KEY (lang, input_keyword)
-  )`);
-}
 function pickLang(p){
   return cleanText(p.lang || p.gm_lang || p.ui_lang_code || p.lang_code || p.country_lang || (p.searchKeywordMeta && (p.searchKeywordMeta.lang || p.searchKeywordMeta.gm_lang)) || 'ko').toLowerCase() || 'ko';
 }
 
-async function ensureSearchLogSchema(pool){
-  // 검색로그는 분석용 최소 데이터만 저장한다. raw_json은 운영/백업 부담이 커서 제거한다.
-  try{ await pool.query(`ALTER TABLE gm_search_log DROP COLUMN IF EXISTS raw_json`); }
-  catch(e){ try{ console.warn('[GM_SEARCH_LOG_RAW_JSON_DROP_SKIP]', { message:e && e.message, code:e && e.code }); }catch(_l){} }
-  try{ await pool.query(`ALTER TABLE gm_search_log ALTER COLUMN cache_used TYPE CHAR(1) USING CASE WHEN COALESCE(cache_used::text,'') IN ('true','t','T','Y','y','1') THEN 'T' ELSE 'F' END`); }
-  catch(e){ try{ console.warn('[GM_SEARCH_LOG_CACHE_TF_SKIP]', { message:e && e.message, code:e && e.code }); }catch(_l){} }
-}
 async function lookupCategoryNameByCode(pool, cpCode){
   cpCode = cleanText(cpCode);
   if(!cpCode) return '';
@@ -154,7 +138,6 @@ async function updateSearchLogCategoryByKeyword(pool, args){
   const keyword = cleanText(args.keyword);
   const fix = cleanText(args.cp_fix_code);
   if(!keyword || !fix) return { applied:false, reason:'keyword_or_fix_missing' };
-  await ensureSearchLogSchema(pool);
   const name = cleanText(args.category_name || await lookupCategoryNameByCode(pool, fix));
   const selected = cleanText(args.cp_selected_code || keyword);
   const r = await pool.query(`
@@ -165,6 +148,10 @@ async function updateSearchLogCategoryByKeyword(pool, args){
         cache_used=CASE WHEN COALESCE(cache_used::text,'') IN ('true','t','T','Y','y','1') THEN 'T' ELSE 'F' END
     WHERE (keyword_normalized=$1 OR keyword_original=$1 OR keyword_canonical=$1)
       AND (category_code IS NULL OR category_code::text='' OR category_code::text=$2)
+      AND (category_code IS DISTINCT FROM $2
+           OR category_name IS DISTINCT FROM COALESCE(NULLIF($3,''),category_name)
+           OR category_no IS DISTINCT FROM COALESCE(NULLIF(category_no,''),$4)
+           OR cache_used IS NULL OR cache_used NOT IN ('T','F'))
   `, [keyword, fix, name, selected]);
   return { applied:true, updated:r.rowCount||0, category_name:name };
 }
@@ -181,7 +168,6 @@ async function upsertKeywordTranslate(pool, lang, inputKeyword, mainKeywordKo, i
 }
 async function saveKeywordTranslatePayload(pool, payload){
   payload = payload || {};
-  await ensureKeywordTranslateTable(pool);
   const meta = pickKeywordMeta(payload);
   const mainKeywordKo = meta.mainKeyword;
   const inputKeyword = meta.inputKeyword || payload.inputKeyword || payload.input_keyword || '';
@@ -224,29 +210,13 @@ async function saveKeywordTranslatePayload(pool, payload){
     relation_mode: 'three-fields-no-translation'
   };
 }
-async function ensureKeywordRelationSchema(pool){
-  // GM_KEYWORD_RELATION_THREE_COL_V006
-  // Final runtime policy: relation table is non-destructive.
-  // Never DROP table/columns here. Only ensure the final 3-column shape exists.
-  await pool.query(`CREATE TABLE IF NOT EXISTS gm_keyword_relation (
-    category_main_keyword_ko TEXT NOT NULL DEFAULT '',
-    keyword_ko TEXT NOT NULL,
-    related_keyword_ko TEXT NOT NULL,
-    PRIMARY KEY (keyword_ko,related_keyword_ko)
-  )`);
-  try{ await pool.query(`ALTER TABLE gm_keyword_relation ADD COLUMN IF NOT EXISTS category_main_keyword_ko TEXT NOT NULL DEFAULT ''`); }catch(e){}
-  try{ await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_gm_keyword_relation_pair ON gm_keyword_relation(keyword_ko,related_keyword_ko)`); }catch(e){
-    try{ console.warn('[GM_KEYWORD_RELATION_PAIR_INDEX_SKIP]', {message:e&&e.message, code:e&&e.code, reason:'existing rows preserved'}); }catch(_log){}
-  }
-}
 async function saveKeywordRelationRow(pool, keywordKo, relatedKo, options={}){
   keywordKo = cleanText(keywordKo);
-  relatedKo = cleanText(relatedKo);
-  if(!keywordKo || !relatedKo) return false;
-  await ensureKeywordRelationSchema(pool);
+  relatedKo = Array.isArray(relatedKo) ? relatedKo : [cleanText(relatedKo)].filter(Boolean);
+  if(!keywordKo || !relatedKo.length) return false;
   const categoryMainKeywordKo = cleanText(options.categoryMainKeywordKo || '');
-  await pool.query(`INSERT INTO gm_keyword_relation (category_main_keyword_ko,keyword_ko,related_keyword_ko)
-    VALUES ($1,$2,$3)
+  await writeRelationPairs(pool,`INSERT INTO gm_keyword_relation (category_main_keyword_ko,keyword_ko,related_keyword_ko)
+    SELECT $1,$2,word FROM unnest($3::text[]) AS batch(word) ORDER BY word
     ON CONFLICT (keyword_ko,related_keyword_ko) DO UPDATE SET
       category_main_keyword_ko=CASE
         WHEN EXCLUDED.category_main_keyword_ko='' THEN gm_keyword_relation.category_main_keyword_ko
@@ -256,8 +226,8 @@ async function saveKeywordRelationRow(pool, keywordKo, relatedKo, options={}){
   return true;
 }
 async function saveKeywordRelationStats(pool, keywordKo, relatedKo, categoryMainKeywordKo){
-  keywordKo = cleanText(keywordKo); relatedKo = cleanText(relatedKo);
-  if(!keywordKo || !relatedKo) return;
+  keywordKo = cleanText(keywordKo); relatedKo = Array.isArray(relatedKo) ? relatedKo : [cleanText(relatedKo)].filter(Boolean);
+  if(!keywordKo || !relatedKo.length) return;
   const d = new Date();
   const ym = String(d.getFullYear()) + String(d.getMonth()+1).padStart(2,'0');
   const yy = String(d.getFullYear());
@@ -266,12 +236,12 @@ async function saveKeywordRelationStats(pool, keywordKo, relatedKo, categoryMain
   const category = cleanText(categoryMainKeywordKo || '');
   try{
     await pool.query(`INSERT INTO gm_keyword_relation_${ym} (category_main_keyword_ko,keyword_ko,related_keyword_ko,${dayCol},month_total)
-      VALUES ($1,$2,$3,1,1)
+      SELECT $1,$2,word,1,1 FROM unnest($3::text[]) AS batch(word) ORDER BY word
       ON CONFLICT (keyword_ko, related_keyword_ko) DO UPDATE SET ${dayCol}=gm_keyword_relation_${ym}.${dayCol}+1, month_total=gm_keyword_relation_${ym}.month_total+1`, [category, keywordKo, relatedKo]);
   }catch(e){}
   try{
     await pool.query(`INSERT INTO gm_keyword_relation_${yy} (category_main_keyword_ko,keyword_ko,related_keyword_ko,${monCol},year_total)
-      VALUES ($1,$2,$3,1,1)
+      SELECT $1,$2,word,1,1 FROM unnest($3::text[]) AS batch(word) ORDER BY word
       ON CONFLICT (keyword_ko, related_keyword_ko) DO UPDATE SET ${monCol}=gm_keyword_relation_${yy}.${monCol}+1, year_total=gm_keyword_relation_${yy}.year_total+1`, [category, keywordKo, relatedKo]);
   }catch(e){}
 }
@@ -281,12 +251,16 @@ async function saveKeywordMetaPayload(pool, payload){
   const related = meta.relatedKeywords;
   let saved = 0, skipped = 0;
   if(!keywordKo) return { keyword_ko:'', saved, skipped, related_count:0 };
-  for(const rk of related){
+  // pickKeywordMeta already normalizes and deduplicates related words.
+  if(related.length){
     try{
-      const ok = await saveKeywordRelationRow(pool, keywordKo, rk, { categoryMainKeywordKo:meta.categoryMainKeywordKo });
-      if(ok){ saved++; await saveKeywordRelationStats(pool, keywordKo, rk, meta.categoryMainKeywordKo); }
-      else skipped++;
-    }catch(e){ skipped++; }
+      await saveKeywordRelationRow(pool, keywordKo, related, {categoryMainKeywordKo:meta.categoryMainKeywordKo});
+      saved = related.length;
+      await saveKeywordRelationStats(pool, keywordKo, related, meta.categoryMainKeywordKo);
+    }catch(e){
+      skipped = related.length - saved;
+      console.warn('[GM_RELATION_BATCH_FAILED]', {code:e.code, skipped});
+    }
   }
   return { keyword_ko:keywordKo, input_keyword:meta.inputKeyword, original_keyword:meta.originalKeyword, corrected_keyword:meta.correctedKeyword, related_count:related.length, saved, skipped };
 }
@@ -309,24 +283,8 @@ async function saveProductKeywordMeta(pool, productUid, mallCode, keyword, relat
 // GM_KEYWORD_TRANSLATE_WIDE_V043
 // 검색어 번역은 1개 한국어 키워드 = 1 row = 25개 언어 컬럼으로 저장한다.
 // 기존 PK(lang,input_keyword)를 유지하는 운영 DB에서도 lang='all', input_keyword=main_keyword_ko 로 1 row만 사용한다.
-const KEYWORD_WIDE_COLS = ['ko','en','zh','vi','ja','tw','th','uz','ne','km','id','tl','mn','my','kk','si','ru','bn','ur','lo','hi','tr','fa','es','fr'].map(l => 'keyword_' + l);
-async function ensureKeywordTranslateTable(pool){
-  await pool.query(`CREATE TABLE IF NOT EXISTS gm_keyword_translate (
-    lang TEXT NOT NULL,
-    input_keyword TEXT NOT NULL,
-    main_keyword_ko TEXT NOT NULL,
-    hit_count INTEGER NOT NULL DEFAULT 1,
-    updated_at DATE NOT NULL DEFAULT CURRENT_DATE,
-    PRIMARY KEY (lang, input_keyword)
-  )`);
-  try{ await pool.query(`ALTER TABLE gm_keyword_translate ADD COLUMN IF NOT EXISTS keyword_ko TEXT`); }catch(_e){}
-  for(const l of KEYWORD_LANGS.filter(x=>x !== 'ko')){
-    try{ await pool.query(`ALTER TABLE gm_keyword_translate ADD COLUMN IF NOT EXISTS keyword_${l} TEXT`); }catch(_e){}
-  }
-  try{ await pool.query(`ALTER TABLE gm_keyword_translate ADD COLUMN IF NOT EXISTS translate_complete CHAR(1) NOT NULL DEFAULT 'F'`); }catch(_e){}
-  try{ await pool.query(`ALTER TABLE gm_keyword_translate ADD COLUMN IF NOT EXISTS created_at DATE NOT NULL DEFAULT CURRENT_DATE`); }catch(_e){}
-  try{ await pool.query(`CREATE INDEX IF NOT EXISTS idx_gm_keyword_translate_main_keyword_ko ON gm_keyword_translate(main_keyword_ko)`); }catch(_e){}
-}
+const KEYWORD_LANGS = ['ko','en','zh','vi','ja','tw','th','uz','ne','km','id','tl','mn','my','kk','si','ru','bn','ur','lo','hi','tr','fa','es','fr'];
+const KEYWORD_WIDE_COLS = KEYWORD_LANGS.map(l => 'keyword_' + l);
 function keywordWideComplete(trans, mainKeywordKo){
   const t = trans || {};
   return KEYWORD_LANGS.every(l => !!cleanText(l === 'ko' ? (t.ko || mainKeywordKo) : t[l])) ? 'T' : 'F';
@@ -334,7 +292,6 @@ function keywordWideComplete(trans, mainKeywordKo){
 async function upsertKeywordTranslate(pool, lang, inputKeyword, mainKeywordKo, inc=1, translationsArg=null){
   mainKeywordKo = cleanText(mainKeywordKo || inputKeyword);
   if(!mainKeywordKo) return false;
-  await ensureKeywordTranslateTable(pool);
   const trans = Object.assign({}, translationsArg || {});
   trans.ko = cleanText(trans.ko || mainKeywordKo);
   // 단일어 호출 호환: 과거 방식으로 들어와도 해당 lang 컬럼만 보강한다.
@@ -360,7 +317,6 @@ async function upsertKeywordTranslate(pool, lang, inputKeyword, mainKeywordKo, i
 }
 async function saveKeywordTranslatePayload(pool, payload){
   payload = payload || {};
-  await ensureKeywordTranslateTable(pool);
   const meta = pickKeywordMeta(payload);
   const mainKeywordKo = cleanText(meta.mainKeyword || payload.main_keyword_ko || payload.mainKeywordKo || payload.keyword_ko || payload.keyword || '');
   const inputKeyword = cleanText(meta.inputKeyword || payload.inputKeyword || payload.input_keyword || mainKeywordKo);
@@ -384,4 +340,4 @@ async function saveKeywordTranslatePayload(pool, payload){
 
 
 
-module.exports={normalizeKeywordValue,firstKeywordText,pickSearchKeyword,pickCategoryKeyword,pickRelatedKeywords,uniqClean,pickKeywordMeta,ensureKeywordTranslateTable,updateSearchLogCategoryByKeyword,saveKeywordTranslatePayload,ensureKeywordRelationSchema,saveKeywordRelationRow,saveKeywordRelationStats,saveKeywordMetaPayload,saveProductKeywordMeta};
+module.exports={normalizeKeywordValue,firstKeywordText,pickSearchKeyword,pickCategoryKeyword,pickRelatedKeywords,uniqClean,pickKeywordMeta,updateSearchLogCategoryByKeyword,saveKeywordTranslatePayload,saveKeywordRelationRow,saveKeywordRelationStats,saveKeywordMetaPayload,saveProductKeywordMeta};

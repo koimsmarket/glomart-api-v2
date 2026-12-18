@@ -15,7 +15,6 @@ const {parseMaybeJsonObject}=require('../../services/product/option');
 router.post('/api/gm/keyword/relation/status', async (req,res)=>{
   const pool=db(req), p=req.body||{}; if(!pool) return fail(res,500,'DB pool is not attached');
   try{
-    await keyword.ensureKeywordRelationSchema(pool);
     const meta=keyword.pickKeywordMeta(p);
     const keywordKo=cleanText(p.keyword_ko||p.keywordKo||meta.mainKeyword||p.mainKeyword||p.keyword||'');
     const related=keyword.uniqClean(p.relatedKeywords||p.related_keywords||meta.relatedKeywords||[]);
@@ -36,7 +35,6 @@ router.post('/api/gm/keyword/translate', async (req,res)=>{
 router.get('/api/gm/keyword/lookup', async (req,res)=>{
   const pool=db(req); if(!pool) return fail(res,500,'DB pool is not attached');
   try{
-    await keyword.ensureKeywordTranslateTable(pool);
     const input=cleanText(req.query.input_keyword||req.query.keyword||req.query.q||'');
     const lang=cleanText(req.query.lang||req.query.gm_lang||'').toLowerCase();
     if(!input) return fail(res,400,'input_keyword required');

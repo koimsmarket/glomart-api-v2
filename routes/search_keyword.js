@@ -306,7 +306,6 @@ async function keywordLookupHandler(req,res){
   const lang = normalizeLang(params.lang || params.gm_lang || 'ko');
   if(!input) return fail(res, 400, 'input_keyword required');
   try{
-    await keywordRelation.ensureTranslateTable(pool);
     const r = await safeQuery(pool, `SELECT lang,input_keyword,main_keyword_ko,keyword_ko,device_lang,hit_count,updated_at
       FROM gm_keyword_translate
       WHERE input_keyword=$1 OR keyword_${lang}=$1 OR main_keyword_ko=$1 OR keyword_ko=$1
