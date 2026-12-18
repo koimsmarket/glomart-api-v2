@@ -55,6 +55,7 @@ function pcProductFetchError(error,stage){
     ?'응답 시간 초과'
     :navigator.onLine===false?'PC 네트워크 연결 끊김':'브라우저가 응답을 받지 못했습니다 (CORS 가능 · HTTP 상태 미확인)';
   const failure=Error(stage+' · '+detail,{cause:error});
+  failure.transient=true;
   if(error.name==='TypeError')failure.noRetry=true;
   return failure;
 }
@@ -296,6 +297,8 @@ async function retrySinglePcOperation(operation,run,status){
       if(count>=3){
         const stopped=Error(key+` · 동일 오류 ${count}회 · 자동 중단 (수동 재시작 필요)`);
         stopped.noRetry=true;
+        stopped.transient=error.status>=500||/통신|응답 시간|HTTP 50[234]|응답을 받지/.test(key);
+        if(stopped.transient&&run.continuous)stopped.message=key;
         throw stopped;
       }
       status.textContent=key+` · 오류 ${count}/3회 · 60초 후 자동 재시도 · 저장 ${run.saved}건`;
@@ -403,6 +406,94 @@ function stopPcProductRun(run,stop,message){
   message.textContent='현재 요청과 저장을 마친 뒤 중지합니다.';
 }
 
+// One missing-only page per language per round. A fresh cutoff starts after exhaustion.
+function pcAutoPause(run,ms){
+  return new Promise(resolve=>{
+    const timer=setTimeout(finish,ms);
+    function finish(){clearTimeout(timer);run.cancelRetryWait=null;resolve();}
+    run.cancelRetryWait=finish;
+    if(run.stopping)finish();
+  });
+}
+async function pcAutoStatus(){
+  const res=await fetch(API+'/api/gm/builder/config/product-translation-fill/status',
+    {cache:'no-store',signal:AbortSignal.timeout(20000)});
+  if(res.status===401||res.status===403)throw Object.assign(Error('관리자 로그인 후 다시 시작하세요.'),{status:res.status});
+  if(!res.ok)throw Error('집계 조회 HTTP '+res.status);
+  const data=await res.json();
+  if(!data.ok||!data.scan||!Array.isArray(data.counts))throw Error('집계 응답 확인 필요');
+  return data;
+}
+async function pcAutoLoop(run,password,status,first){
+  const cursors=new Map(),retryAt=new Map();
+  const languages=Object.keys(productFillLangNames);
+  let baseline=null;
+  while(!run.stopping){
+    let data;
+    try{data=await pcAutoStatus();}
+    catch(e){
+      if([401,403].includes(e.status))throw e;
+      status.textContent=e.message+' · 30초 후 재조회';
+      await pcAutoPause(run,30000);
+      continue;
+    }
+    const {scan,counts}=data;
+    if(run.stopping)break;
+    if(!scan.enabled||!scan.last_full||scan.requested||scan.running==='full'||scan.error){
+      const reason=scan.error?'집계 오류 '+scan.error:!scan.enabled?'자동 카운트를 켜주세요':
+        !scan.last_full&&!scan.requested&&!scan.running?'최초 전체 재카운트 필요':'전체 집계 완료 대기';
+      status.textContent='연속 번역 대기 · '+reason;
+      await pcAutoPause(run,15000);
+      continue;
+    }
+    if(baseline!==scan.last_full){baseline=scan.last_full;cursors.clear();retryAt.clear();}
+    if(counts.length!==languages.length||!languages.every(lang=>counts.some(c=>c.lang===lang&&
+      c.products!=null&&c.options!=null&&Number.isFinite(Number(c.products)+Number(c.options)))))
+      throw Error('24개 언어의 미번역 집계가 불완전합니다. 전체 재카운트를 확인하세요.');
+    const pending=new Map(counts.map(c=>[c.lang,Number(c.products)+Number(c.options)]));
+    let worked=false;
+    let checkedAt=Date.now();
+    for(const [i,lang] of languages.entries()){
+      if(run.stopping)break;
+      if(Date.now()-checkedAt>15000){
+        const latest=await pcAutoStatus().catch(e=>{if(e.status)throw e;return null;});
+        if(!latest)break;
+        if(!latest.scan.enabled||latest.scan.requested||latest.scan.running==='full'||latest.scan.error||latest.scan.last_full!==baseline)break;
+        checkedAt=Date.now();
+      }
+      if(run.stopping)break;
+      if(!pending.get(lang)){cursors.delete(lang);retryAt.delete(lang);continue;}
+      if(Date.now()<(retryAt.get(lang)||0))continue;
+      const priority=i<9?1:2;
+      const cursor=cursors.get(lang)||{priority,lang,filters:['missing'],slot:0,code:'',tie:''};
+      status.textContent='연속 번역 · '+productFillLangNames[lang]+' 조회 중 · 저장 '+run.saved+'건';
+      const batch=await retrySinglePcOperation(()=>pcProductRequest('next',password,{cursor},run,status),run,status);
+      if(run.stopping)break;
+      if(batch?.done===true){
+        cursors.delete(lang);
+        // The counter can lag a save. Don't spin on rejected rows.
+        retryAt.set(lang,Date.now()+60000);
+        continue;
+      }
+      if(batch?.done!==false||batch.filter!=='missing'||batch.cursor?.lang!==lang||
+        batch.cursor.priority!==priority||batch.priority!==priority||batch.languages?.length!==1||
+        batch.languages[0]!==lang||!Array.isArray(batch.items)||!batch.items.length||
+        !batch.cursor.missingPosition||JSON.stringify(batch.cursor.missingPosition)===JSON.stringify(cursor.missingPosition))
+        throw Error('연속 번역 응답 오류 · '+lang);
+      first.textContent='현재 번역 대상 · '+(batch.firstProduct||'');
+      await translatePcProductBatch(batch,password,run,status);
+      if(run.stopping)break;
+      cursors.set(lang,batch.cursor);
+      run.batches++;
+      worked=true;
+    }
+    if(!worked&&!run.stopping){
+      status.textContent='연속 번역 대기 · 신규 집계 자동 확인 · 저장 '+run.saved+'건 · 미확인 '+run.unconfirmed+'건 · 제외 '+run.skipped+'건';
+      await pcAutoPause(run,15000);
+    }
+  }
+}
+
 async function requestProductFillManual(action,controls){
   const lang=controls?action:undefined;
   const status=controls?.status||document.getElementById('gmProductFillManualState');
@@ -412,15 +503,20 @@ async function requestProductFillManual(action,controls){
       document.getElementById('gmProductFillManualMessage'));
     return;
   }
-  if(lang?pcProductLanguageRuns.has(lang):pcProductRun||![1,2].includes(action))return;
+  const continuous=action==='auto'&&!controls;
+  if(lang?pcProductLanguageRuns.has(lang):pcProductRun||(!continuous&&![1,2].includes(action)))return;
+  if((lang&&pcProductRun&&!pcProductRun.smartFit)||(!lang&&pcProductLanguageRuns.size)){
+    status.textContent='진행 중인 상품 번역을 먼저 중지하세요.';return;
+  }
   const priority=lang?(Object.keys(productFillLangNames).slice(0,9).includes(lang)?1:2):action;
   const lockName=lang?pcProductRunLock+'.'+lang:pcProductRunLock;
   try{
-    const start=()=>runPcProductGroup(priority,lang,controls);
+    const start=()=>runPcProductGroup(continuous?1:priority,lang,controls,continuous);
     if(navigator.locks?.request){
-      await navigator.locks.request(lockName,{ifAvailable:true},lock=>{
-        if(lock)return start();
-        status.textContent='다른 빌더 탭에서 이 번역 작업이 실행 중입니다.';
+      const busy=()=>{status.textContent='다른 빌더 탭에서 상품 번역을 실행 중입니다.';};
+      await navigator.locks.request(pcProductRunLock+'.groups',{mode:lang?'shared':'exclusive',ifAvailable:true},gate=>{
+        if(!gate)return busy();
+        return navigator.locks.request(lockName,{ifAvailable:true},lock=>lock?start():busy());
       });
     }else{
       await start();
@@ -430,36 +526,49 @@ async function requestProductFillManual(action,controls){
   }
 }
 
-async function runPcProductGroup(priority,lang,controls){
-  if(lang?pcProductLanguageRuns.has(lang):pcProductRun)return;
+async function runPcProductGroup(priority,lang,controls,continuous=false){
+  if(lang?pcProductLanguageRuns.has(lang)||(pcProductRun&&!pcProductRun.smartFit):pcProductRun||pcProductLanguageRuns.size)return;
   const message=controls?.message||document.getElementById('gmProductFillManualMessage');
   const status=controls?.status||document.getElementById('gmProductFillManualState');
   const first=controls?.first||document.getElementById('gmProductFillFirstProduct');
   const stop=controls?.stop||document.getElementById('gmProductFillManualStop');
   const startButtons=controls?[controls.start]:[
+    document.getElementById('gmProductFillContinuous'),
     document.getElementById('gmProductFillManualStart'),
     document.getElementById('gmProductFillSecondaryStart'),
     document.getElementById('gmSmartFitPcSpace'),
     document.getElementById('gmSmartFitPcTemplate')
   ];
-  const group=lang?productFillLangNames[lang]:pcProductGroupNames[priority];
-  const filters=Array.from(document.querySelectorAll('#gmProductFillFilters input:checked'),box=>box.value);
+  const group=continuous?'24개 언어 연속 번역':lang?productFillLangNames[lang]:pcProductGroupNames[priority];
+  const filters=continuous?['missing']:Array.from(document.querySelectorAll('#gmProductFillFilters input:checked'),box=>box.value);
   if(!filters.length){status.textContent='번역 대상을 하나 이상 선택하세요.';return;}
   let cursor=readPcProductCursor(priority,lang);
   if((cursor.filters||[]).join(',')!==filters.join(','))cursor={priority,lang,filters,slot:0,code:'',tie:''};
   const filterLabel={missing:'미번역',refresh:'번역 갱신',offline:'오프라인 교체'};
   let found=0;
-  const run={lang,stopping:false,saved:0,skipped:0,rejected:0,unconfirmed:0,batches:0};
+  const run={lang,continuous,stopping:false,saved:0,skipped:0,rejected:0,unconfirmed:0,batches:0};
   if(lang)pcProductLanguageRuns.set(lang,run);
   else pcProductRun=run;
   if(controls)controls.updateAllButtons();
-  startButtons.forEach(button=>button.disabled=true);
+  startButtons.forEach(button=>{if(button)button.disabled=true;});
   message.textContent='';
   try{
     const password=await requestPcProductPassword();
     if(!password||run.stopping)return;
     stop.disabled=false;
-    while(!run.stopping){
+    if(continuous&&pcGoogleTranslationHalted)throw Object.assign(Error('페이지 새로고침 후 다시 시작하세요.'),{status:429});
+    if(continuous){
+      while(!run.stopping){
+        try{await pcAutoLoop(run,password,status,first);}
+        catch(error){
+          if(run.stopping||error.status===429||[400,401,403].includes(error.status)||
+            (!error.transient&&error.status!==409&&!(error.status>=500)))throw error;
+          status.textContent=error.message+' · 연속 번역 60초 후 재확인';
+          await pcAutoPause(run,60000);
+        }
+      }
+    }
+    while(!continuous&&!run.stopping){
       const names=Object.keys(productFillLangNames).slice(priority===1?0:9,priority===1?9:24);
       const target=lang||cursor.target||names[0];
       status.textContent=`${productFillLangNames[target]||group} · ${filterLabel[filters[cursor.phase??0]]} 조회 중 · 대상 발견 ${found.toLocaleString()}건 · 저장 ${run.saved}건 · 미확인 ${run.unconfirmed}건 · 저장 제외 ${run.skipped}건`;
@@ -500,7 +609,7 @@ async function runPcProductGroup(priority,lang,controls){
     else pcProductRun=null;
     if(controls)controls.updateAllButtons();
     message.textContent='';
-    startButtons.forEach(button=>button.disabled=false);
+    startButtons.forEach(button=>{if(button)button.disabled=false;});
     stop.disabled=true;
     void loadProductFillProgress();
   }
@@ -607,7 +716,7 @@ async function runSmartFitPcTranslation(kind,status){
   if(pcProductRun)return;
   const run={smartFit:true,stopping:false,saved:0,skipped:0};
   pcProductRun=run;
-  const starts=['gmSmartFitPcSpace','gmSmartFitPcTemplate','gmProductFillManualStart','gmProductFillSecondaryStart']
+  const starts=['gmSmartFitPcSpace','gmSmartFitPcTemplate','gmProductFillContinuous','gmProductFillManualStart','gmProductFillSecondaryStart']
     .map(id=>document.getElementById(id));
   const stop=document.getElementById('gmSmartFitPcStop');
   const label=kind==='space'?'공간':'템플릿';
