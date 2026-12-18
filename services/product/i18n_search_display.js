@@ -1,4 +1,6 @@
  'use strict';
+const optionTextSql=require('./i18n_option_text');
+
 /* GM_PRODUCT_I18N_V013: search display-only enrichment.
  * Never runs translation in server. Never modifies product/option source.
  * Only translations matching the current original name are reusable.
@@ -31,7 +33,7 @@ async function attach(pool,rows,items,langInput){
  // Search results must carry their known VID options, including the representative VID.
  // Read-only; no source writes, translation queue or detail-page dependency.
  try{
-  const rr=await pool.query(`SELECT o.mall_code,o.product_id,o.pi_ii_vi,o.option_name,o.option_display_name,
+  const rr=await pool.query(`SELECT o.mall_code,o.product_id,o.pi_ii_vi,o.option_name,${optionTextSql('o')} AS option_display_name,
         o.vendor_item_id,o.item_id,o.option_sort_no,
         t."${lang}" AS translated_option_name,t.ko,t.en,t.translation_status,t.translation_source,t.translation_engines
       FROM (SELECT DISTINCT mall_code,product_id FROM UNNEST($1::text[],$2::text[]) AS k(mall_code,product_id)) k

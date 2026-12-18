@@ -1,4 +1,6 @@
 'use strict';
+const optionTextSql=require('../../services/product/i18n_option_text');
+
 
 /* GM_DETAIL_FAST_SERVER_V003_SPLIT
  * 2026-10-01
@@ -98,7 +100,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
        ORDER BY updated_at DESC NULLS LAST
        LIMIT 1`,[mall,pid]);
     const optionQuery=pool.query(`
-      SELECT product_id,item_id,vendor_item_id,pi_ii_vi,product_url,updated_at,option_name,option_display_name,option_image_url,
+      SELECT product_id,item_id,vendor_item_id,pi_ii_vi,product_url,updated_at,option_name,${optionTextSql('gm_product_option')} AS option_display_name,option_image_url,
              normal_price,discount_price,delivery_fee,delivery_eta_text,delivery_type,
              soldout_yn,sale_status,buyable_qty,min_order_qty,max_order_qty
         FROM gm_product_option
@@ -113,7 +115,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
                content_json->>'product_url',content_json->>'productUrl',
                content_json->>'detailUrl',content_json->>'url','') AS source_url
       FROM gm_cpkr_detail_content WHERE product_id=$1`,[pid]):Promise.resolve({rows:[]});
-    const translationQuery=OPTION_LANGS.has(targetLang)?pool.query(`SELECT o.pi_ii_vi,o.option_display_name,t.ko,t."${targetLang}" AS translated,
+    const translationQuery=OPTION_LANGS.has(targetLang)?pool.query(`SELECT o.pi_ii_vi,${optionTextSql('o')} AS option_display_name,t.ko,t."${targetLang}" AS translated,
         t.translation_source,t.translation_status
         FROM gm_product_option o LEFT JOIN gm_option_translation t
         ON t.mall_code=o.mall_code AND t.pi_vi=o.product_id||'_'||o.vendor_item_id

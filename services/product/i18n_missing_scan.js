@@ -1,4 +1,6 @@
 'use strict';
+const optionTextSql=require('./i18n_option_text');
+
 const {norm,origin}=require('./i18n_source_sync');
 const workers=new WeakMap();
 const control='public.gm_scan_control';
@@ -68,7 +70,7 @@ async function partition(db,job,keys,languages,counters,progress){
   await db.query(`DECLARE gm_source NO SCROLL CURSOR FOR
     WITH src AS (
       SELECT ${id} AS source_id,s.${source.code} AS code,${key} AS key,
-        s.${source.text} AS original,s.created_at::text AS registered_at,
+        ${source.type==='OPTION'?optionTextSql('s'):'s.'+source.text} AS original,s.created_at::text AS registered_at,
         ${product?'true AS active':"s.product_id AS pid,s.vendor_item_id AS vid,coalesce(s.active_yn,'Y')='Y' AS active"},
         count(*) OVER(PARTITION BY ${key}) AS copies
       FROM public.${source.table} s WHERE s.mall_code=$1

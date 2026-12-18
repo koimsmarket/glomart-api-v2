@@ -1,4 +1,6 @@
 'use strict';
+const optionTextSql=require('./i18n_option_text');
+
 /* V027: authoritative source validation and full reset on source changes; no translation queue. */
 const {LANGS,norm,origin,resolveOption,sourceChanged:hasSourceChanged,resetRow}=require('./i18n_source_sync');
 const TARGETS={PRODUCT:{table:'gm_product_translation',key:'product_id'},OPTION:{table:'gm_option_translation',key:'pi_vi'}};
@@ -32,7 +34,7 @@ async function save(pool,input,{onlyMissing=false,client=null,acceptExisting=nul
    if(norm(sourceRow.rows[0].product_name)!==requestOriginal)throw invalid('SOURCE_TEXT_MISMATCH');
   }
   if(x.type==='OPTION'){
-   const sourceRow=await db.query('SELECT option_display_name FROM public.gm_product_option WHERE mall_code=$1 AND pi_ii_vi=$2 LIMIT 2 FOR SHARE',[mall,code]);
+   const sourceRow=await db.query(`SELECT ${optionTextSql('o')} AS option_display_name FROM public.gm_product_option o WHERE mall_code=$1 AND pi_ii_vi=$2 LIMIT 2 FOR SHARE`,[mall,code]);
    if(sourceRow.rows.length!==1)throw invalid('SOURCE_NOT_FOUND_OR_AMBIGUOUS');
    const displayName=norm(sourceRow.rows[0].option_display_name);
    if(!/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(displayName))throw invalid('OPTION_NO_HANGUL');

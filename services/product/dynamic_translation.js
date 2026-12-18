@@ -1,4 +1,6 @@
 'use strict';
+const optionTextSql=require('./i18n_option_text');
+
 
 const { randomUUID } = require('node:crypto');
 const { LANGS, norm, origin, resolveOption } = require('./i18n_source_sync');
@@ -94,7 +96,7 @@ async function request(pool, body) {
     SELECT 'OPTION'::text,'CPKR'::text,x.code,x.source_text
       FROM jsonb_to_recordset($2::jsonb) AS x(type text,code text,source_text text)
       JOIN public.gm_product_option o ON o.mall_code='CPKR' AND o.pi_ii_vi=x.code
-      WHERE x.type='OPTION' AND regexp_replace(btrim(o.option_display_name),'[[:space:]]+',' ','g')=x.source_text
+      WHERE x.type='OPTION' AND regexp_replace(btrim(${optionTextSql('o')}),'[[:space:]]+',' ','g')=x.source_text
   `:`
     SELECT DISTINCT s.type,s.mall_code,s.code,s.source_text
     FROM gm_dynamic_search_source s
@@ -137,10 +139,10 @@ async function stored(pool, job) {
   const translationCode=option?mapping.pi_vi:job.code;
   const sourceTable=option?'gm_product_option':'gm_product';
   const sourceKey=option?'pi_ii_vi':'product_id';
-  const sourceField=option?'option_display_name':'product_name';
+  const sourceField=option?optionTextSql('s'):'s.product_name';
   const translationTable=option?'gm_option_translation':'gm_product_translation';
   const translationKey=option?'pi_vi':'product_id';
-  const {rows}=await pool.query(`SELECT s.${sourceField} AS original, to_jsonb(t) AS translated
+  const {rows}=await pool.query(`SELECT ${sourceField} AS original, to_jsonb(t) AS translated
     FROM public.${sourceTable} s LEFT JOIN public.${translationTable} t
        ON t.mall_code=s.mall_code AND t.${translationKey}=$3
     WHERE s.mall_code=$1 AND s.${sourceKey}=$2 LIMIT 2`,[job.mall_code,job.code,translationCode]);

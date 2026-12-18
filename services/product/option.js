@@ -1,4 +1,6 @@
 'use strict';
+const optionTextSql=require('./i18n_option_text');
+
 // GM_PRODUCT_SPLIT_V003_OPTION
 const {cleanText,parseMoney,parseMaybeJsonAny,collectPayloadContainers,normalizeUrl,pickPrice,pickNormalPrice,pickDeliveryType,pickDeliveryFee,pickDeliveryText,pickBuyableQty,pickMinOrderQty,pickMaxOrderQty,compactError,toInt}=require('./shared');
 const {recordCoupangIids}=require('./iid_history');
@@ -507,7 +509,7 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
       // title that did not change the actual translation source. ALKR keeps its
       // previous per-option commit semantics; CPKR already has a transaction.
       const writeOption=async db=>{
-        const before=['CPKR','ALKR'].includes(mall)?await db.query('SELECT option_display_name FROM public.gm_product_option WHERE mall_code=$1 AND pi_ii_vi=$2 FOR UPDATE',[opt.mall_code,opt.pi_ii_vi]):{rows:[]};
+        const before=['CPKR','ALKR'].includes(mall)?await db.query(`SELECT ${optionTextSql('o')} AS option_display_name FROM public.gm_product_option o WHERE mall_code=$1 AND pi_ii_vi=$2 FOR UPDATE`,[opt.mall_code,opt.pi_ii_vi]):{rows:[]};
         const r=await db.query(`
         INSERT INTO gm_product_option (
           mall_code, product_id, item_id, vendor_item_id, pi_ii_vi,
@@ -559,7 +561,7 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
           max_order_qty=COALESCE(EXCLUDED.max_order_qty, gm_product_option.max_order_qty),
           last_seen_at=now(),
           updated_at=now()
-        RETURNING (xmax = 0) AS inserted,mall_code,pi_ii_vi,option_display_name
+        RETURNING (xmax = 0) AS inserted,mall_code,pi_ii_vi,${optionTextSql('gm_product_option')} AS option_display_name
       `, [
         opt.mall_code, opt.product_id, opt.item_id, opt.vendor_item_id, opt.pi_ii_vi,
         opt.option_name, opt.option_image_url, opt.option_sort_no,

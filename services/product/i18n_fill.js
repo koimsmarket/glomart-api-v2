@@ -1,4 +1,6 @@
 'use strict';
+const optionTextSql=require('./i18n_option_text');
+
 
 const { LANGS, norm, origin } = require('./i18n_source_sync');
 const { save } = require('./i18n_upload');
@@ -52,7 +54,7 @@ async function recordProgress(db, activity, saved, byType = { PRODUCT: 0, OPTION
 }
 
 function normalizedName(source) {
-  return `btrim(regexp_replace(s.${source.text}, '[[:space:]]+', ' ', 'g'))`;
+  return `btrim(regexp_replace(${source.type==='OPTION'?optionTextSql('s'):'s.'+source.text}, '[[:space:]]+', ' ', 'g'))`;
 }
 
 const FILTERS=['missing','refresh','offline'];

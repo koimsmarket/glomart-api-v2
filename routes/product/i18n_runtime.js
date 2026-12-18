@@ -1,4 +1,6 @@
 'use strict';
+const optionTextSql=require('../../services/product/i18n_option_text');
+
 /* GM_PRODUCT_I18N_RUNTIME_V006: explicit, opt-in product/option translation API.
  * Mount under existing authenticated product router. Does NOT run translations.
  * Source identity must be derived from authoritative product/option DB rows.
@@ -20,7 +22,7 @@ async function current(dbh,x){
   if(r.rows.length!==1)return null;
   return {text:norm(r.rows[0].product_name), table:'gm_product_translation',key:'product_id'};
  }
- const r=await dbh.query('SELECT option_display_name FROM public.gm_product_option WHERE mall_code=$1 AND pi_ii_vi=$2 LIMIT 2',[mall,key]);
+ const r=await dbh.query(`SELECT ${optionTextSql('o')} AS option_display_name FROM public.gm_product_option o WHERE mall_code=$1 AND pi_ii_vi=$2 LIMIT 2`,[mall,key]);
  if(r.rows.length!==1)return null;
  // Resolve only unique PID_VID identities, using the exact source row.
  const mapping=await require('../../services/product/i18n_source_sync').resolveOption(dbh,mall,key);
@@ -99,7 +101,7 @@ router.post('/api/gm/product/i18n/search-lookup',async(req,res)=>{
         ) THEN o.product_id||'_'||o.vendor_item_id END
     FROM keys k
     JOIN LATERAL (
-     SELECT option_display_name,product_id,vendor_item_id FROM public.gm_product_option o
+     SELECT ${optionTextSql('o')} AS option_display_name,product_id,vendor_item_id FROM public.gm_product_option o
      WHERE o.mall_code=k.mall_code AND o.pi_ii_vi=k.code LIMIT 2
     ) o ON k.type='OPTION'
    )
