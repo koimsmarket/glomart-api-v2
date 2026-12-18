@@ -1,5 +1,5 @@
 'use strict';
-// GM_GLOMART_CODE_SERVICE_V010
+// GM_GLOMART_CODE_SERVICE_V011
 // Single server-side source of truth for gm_product.glomart_code classification.
 
 const GM_CODE_RE=/^[A-Z]{2}-\d{2}-\d{3}-\d{4}-\d{4}-\d{4}$/i;
@@ -84,6 +84,24 @@ function classify(p,m,h){
     if(hit&&hit.ambiguous&&!firstAmbiguous)firstAmbiguous={match_by:'AMBIGUOUS_CP_CODE',source_field:field,source_value:s,candidate_count:hit.count};
   }
 
+  // Only builder callers supply history. Live upserts accept one registered category.
+  if(!h){
+    if(firstAmbiguous)return {...firstAmbiguous,gm_code:'',category_name:'',history_count:0};
+    for(const field of ['category_keyword','keyword','cp_selected_code','cp_fix_code','category_code']){
+      const value=raw(p[field]);
+      if(!value||GM_CODE_RE.test(value))continue;
+      // token indexes complete dictionary entries split on delimiters, not substrings.
+      // It also contains full entries, so a collision across both indexes is ambiguous.
+      const hit=uniqueHit(m.token,value);
+      if(!hit)continue;
+      if(hit.ambiguous)return {gm_code:'',match_by:'AMBIGUOUS_KEYWORD',source_field:field,
+        source_value:value,category_name:'',history_count:0,candidate_count:hit.count};
+      return {gm_code:hit.row.gm_code,match_by:m.full.has(hit.key)?'KEYWORD_FULL_EXACT':'KEYWORD_TOKEN_UNIQUE',
+        source_field:field,source_value:value,category_name:hit.row.name_ko,history_count:0,candidate_count:1};
+    }
+    return {gm_code:'',match_by:'NO_MATCH',source_field:'',source_value:'',category_name:'',history_count:0,candidate_count:0};
+  }
+
   const ck=norm(p.category_keyword),kw=norm(p.keyword);
   if(ck&&kw){const z=historyWinner(h.pair,ck+'\u0001'+kw,2);if(z){const c=m.gm.get(norm(z.code));return {gm_code:z.code,match_by:'HISTORY_PAIR',source_field:'category_keyword+keyword',source_value:`${raw(p.category_keyword)} | ${raw(p.keyword)}`,category_name:c?c.name_ko:'',history_count:z.count,candidate_count:1};}}
   if(kw){const z=historyWinner(h.keyword,kw,2);if(z){const c=m.gm.get(norm(z.code));return {gm_code:z.code,match_by:'HISTORY_KEYWORD',source_field:'keyword',source_value:raw(p.keyword),category_name:c?c.name_ko:'',history_count:z.count,candidate_count:1};}}
@@ -113,7 +131,11 @@ function classify(p,m,h){
   return {gm_code:'',match_by:'NO_MATCH',source_field:'',source_value:'',category_name:'',history_count:0,candidate_count:0};
 }
 
-async function buildContext(db){const maps=await loadMaps(db);const history=await loadHistory(db,maps);return {maps,history,built_at:Date.now()};}
+// Cache only the category dictionary. Builder jobs call loadHistory explicitly.
+async function buildContext(db){
+  const maps=await loadMaps(db);
+  return {maps,built_at:Date.now()};
+}
 async function getContext(db,{fresh=false}={}){
   if(fresh)return buildContext(db);
   let c=cacheByDb.get(db);
@@ -125,6 +147,6 @@ async function getContext(db,{fresh=false}={}){
   return promise;
 }
 function invalidateContext(db){if(db&&typeof db==='object')cacheByDb.delete(db);}
-async function classifyProduct(db,p,{fresh=false}={}){const ctx=await getContext(db,{fresh});return classify(p,ctx.maps,ctx.history);}
+async function classifyProduct(db,p,{fresh=false}={}){const ctx=await getContext(db,{fresh});return classify(p,ctx.maps,null);}
 
 module.exports={GM_CODE_RE,MULTI_MAX,norm,raw,splitCodes,mergeCodes,loadMaps,loadHistory,classify,getContext,invalidateContext,classifyProduct};
