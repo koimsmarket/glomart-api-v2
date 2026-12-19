@@ -28,7 +28,17 @@ async function check(values,pool){
   }
   return available;
 }
-function handler(pool){
+async function glomartId(id,request){
+  const response=await request('https://m.glomart.kr/exec/front/Member/CheckId',{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(4000),
+    body:new URLSearchParams({member_id:id,Country:'ko_KR'})
+  });
+  if(!response.ok)throw Error('CHECK_UNAVAILABLE');
+  const data=await response.json();
+  if(!data||data.captcha_required||typeof data.passed!=='boolean')throw Error('CHECK_UNAVAILABLE');
+  return data.passed;
+}
+function handler(pool,request=globalThis.fetch){
   const quota=new Map();
   let minute=0,total=0;
   return async(req,res)=>{
@@ -41,7 +51,12 @@ function handler(pool){
     const used=quota.get(req.ip)||0;
     if(used>=30||total>=240)return res.status(429).json({ok:false});
     quota.set(req.ip,used+1);total++;
-    try{return res.json({ok:true,scope:"local",available:await check(values,pool)})}
+    try{
+      const available=await check(values,pool);
+      const cross=values.id && req.body.scope==='guppy-glomart';
+      if(cross && available.id)available.id=await glomartId(values.id,request);
+      return res.json({ok:true,scope:cross?'guppy-glomart':'local',available});
+    }
     catch{return res.status(503).json({ok:false,error:'CHECK_UNAVAILABLE'})}
   };
 }

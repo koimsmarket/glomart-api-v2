@@ -2,7 +2,7 @@ const {chromium}=require('playwright'),fs=require('fs'),assert=require('node:ass
 const life=process.argv[2],mobile=process.argv[3];
 const client=fs.readFileSync(path.join(life,'GM_SIGNUP_CHECK.js'),'utf8');
 const template=fs.readFileSync(mobile,'utf8');
-assert(template.includes(client));
+assert(template.replace(/\r\n/g,'\n').includes(client.replace(/\r\n/g,'\n')));
 const fixed=client.match(/var emailConflict="([^"]+)"/)[1];
 assert(!client.includes('var alternate='));
 const home=fs.readFileSync(path.join(life,'index.html'),'utf8');
@@ -20,10 +20,10 @@ for(const guppy of [false,true]){
  const url=new URL(r.request().url());
  if(url.pathname==='/api/gm/signup/check'){
   const body=r.request().postDataJSON();calls.push(body);
-  assert(Object.keys(body).every(k=>['check','id','email'].includes(k)));
+  assert(Object.keys(body).every(k=>['check','id','email','scope'].includes(k)));
   const available={id:reject!=='id',email:reject!=='email'};
   if(hold)await new Promise(done=>{hold=done});
-  return r.fulfill({status:reject==='network'?503:200,json:{ok:true,available}});
+  return r.fulfill({status:reject==='network'?503:200,json:{ok:true,scope:body.scope,available}});
  }
  if(url.pathname==='/join')return r.fulfill({contentType:'text/html; charset=utf-8',body:guppy?fs.readFileSync(path.join(life,'login.html'),'utf8'):mock});
  if(url.pathname.endsWith('.js')||url.pathname.endsWith('.css'))return r.fulfill({path:path.join(life,url.pathname.slice('/guppy/'.length))});
@@ -53,7 +53,7 @@ for(const guppy of [false,true]){
  assert.equal(await stats.nth(0).textContent(),'');
  if(!guppy)assert.equal(await p.evaluate(()=>window.joins),0);
  await p.click(submit);await expect(0,'사용 가능');
- assert.deepEqual(calls.at(-1),{check:'both',id:'test89',email:'other@example.com'});
+ assert.deepEqual(calls.at(-1),{check:'both',id:'test89',email:'other@example.com',...(guppy?{scope:'guppy-glomart'}:{})});
  if(guppy)assert.match(await p.textContent('#joinMsg'),/완료/);
  else assert.deepEqual(await p.evaluate(()=>[window.ids,window.joins]),[1,1]);
  assert.deepEqual(errors,[]);console.log('PASS',guppy?'Guppy':'Glomart fixture',calls.map(c=>c.check));await p.close();

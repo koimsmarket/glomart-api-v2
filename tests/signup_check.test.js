@@ -24,3 +24,23 @@ test('database failure stops submission',async()=>{
  await api({get:()=> 'https://m.glomart.kr',is:()=>true,body},res);
  a.equal(res.code,503);a.deepEqual(res.out,{ok:false,error:'CHECK_UNAVAILABLE'});
 });
+
+for(const [name,local,remote,expected] of [
+ ['available',false,{passed:true},true],['local duplicate',true,null,false],
+ ['shop duplicate',false,{passed:false},false],['captcha',false,{captcha_required:true,passed:true},null],
+ ['bad response',false,{},null],['timeout',false,null,null]
+])test('Guppy ID '+name,async()=>{
+ let calls=0;
+ const api=handler(pool(local,false),async(url,opts)=>{
+   calls++;
+   a.equal(url,'https://m.glomart.kr/exec/front/Member/CheckId');
+   a.deepEqual(Object.fromEntries(opts.body),{member_id:'test88',Country:'ko_KR'});
+   if(!remote)throw Error('timeout');
+   return {ok:true,json:async()=>remote};
+ });
+ const res={set(){},status(x){this.code=x;return this},json(x){this.out=x}};
+ await api({get:()=> 'https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app',is:()=>true,body:{...body,scope:'guppy-glomart'}},res);
+ a.equal(calls,local?0:1);
+ if(expected===null){a.equal(res.code,503);a.equal(res.out.ok,false)}
+ else a.deepEqual(res.out,{ok:true,scope:'guppy-glomart',available:{id:expected,email:true}});
+});
