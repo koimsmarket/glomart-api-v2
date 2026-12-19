@@ -59,16 +59,17 @@ function exportTableSpec(raw){
   return m?{table:m[1],order:null,readOnly:true}:null;
 }
 
-router.get('/api/gm/builder/export', async (req,res)=>{
-  const spec = exportTableSpec(req.query.table);
+router.get('/api/gm/builder/export',(req,res)=>exportFile(req,res,req.query));
+async function exportFile(req,res,query){
+  const spec = exportTableSpec(query.table);
   if (!spec) return fail(res, 400, 'invalid table');
 
-  const format = String(req.query.format || 'csv').toLowerCase();
+  const format = String(query.format || 'csv').toLowerCase();
   const db = dbFrom(req);
   // V017: 기본 export 제한 제거.
   // - limit 파라미터가 없으면 전체 다운로드
   // - limit 파라미터가 있으면 요청한 개수만 다운로드
-  const rawLimit = req.query.limit;
+  const rawLimit = query.limit;
   const limit = rawLimit === undefined || rawLimit === null || String(rawLimit).trim() === ''
     ? null
     : Math.min(Math.max(Math.floor(Number(rawLimit)||1), 1), 1000000000);
@@ -94,8 +95,9 @@ router.get('/api/gm/builder/export', async (req,res)=>{
   } catch(e) {
     fail(res, 500, 'export failed', { detail:String(e && e.message || e) });
   }
-});
-
+}
+router.exportFile=exportFile;
+router.exportTableSpec=exportTableSpec;
 
 // 전체 테이블 CSV를 한 번에 ZIP으로 다운로드한다.
 

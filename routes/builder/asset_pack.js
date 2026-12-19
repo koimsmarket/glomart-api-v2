@@ -34,14 +34,14 @@ const catMissing=CAT_LANGS.map(l=>`NULLIF(BTRIM(${catCol(l)}::text),'') IS NULL`
 const catAdmin=require('../admin_session_gate').middleware;
 const catKo=/[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/;
 function catSlots(v){return (v.match(/%[dsm]/g)||[]).join('|');}
-router.get('/api/gm/builder/asset-pack/category/client-missing',catAdmin,async(req,res)=>{
+router.get('/api/gm/builder/asset-pack/category/client-missing',catAdmin,router.runMissing=async(req,res)=>{
  try{
   const q=await dbFrom(req).query(`SELECT category_id::text AS category_id,gm_code,depth,display_yn,name_ko,${CAT_LANGS.map(catCol).join(',')} FROM gm_category WHERE NULLIF(BTRIM(name_ko),'') IS NOT NULL AND (${catMissing}) ORDER BY depth,category_id`);
   const items=q.rows.map(r=>({category_id:r.category_id,gm_code:r.gm_code,depth:r.depth,display_yn:r.display_yn,kr:r.name_ko,missing:CAT_LANGS.filter(l=>!String(r[catCol(l)]||'').trim())}));
   res.set('Cache-Control','no-store').json({ok:true,items,count:items.length,cells:items.reduce((n,r)=>n+r.missing.length,0),languages:CAT_LANGS});
  }catch(e){fail(res,500,'CATEGORY_MISSING_FAILED',{detail:String(e.message||e)});}
 });
-router.post('/api/gm/builder/asset-pack/category/client-upload',catAdmin,express.json({limit:'128kb'}),async(req,res)=>{
+router.post('/api/gm/builder/asset-pack/category/client-upload',catAdmin,express.json({limit:'128kb'}),router.runUpload=async(req,res)=>{
  const entries=req.body&&req.body.items;
  if(!Array.isArray(entries)||!entries.length||entries.length>50)return fail(res,400,'INVALID_BATCH_SIZE');
  const seen=new Set(),items=[];

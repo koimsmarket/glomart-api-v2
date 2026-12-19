@@ -14,6 +14,10 @@ const express = require('express');
 const router = express.Router();
 // Human-initiated table changes/exports are protected before any leaf router.
 router.use(require('./admin_reauth').requireBuilderReauth);
+const runs=require('./runs');
+router.post('/api/gm/builder/runs/start',runs.start);
+// Separate capability endpoint. Does not inherit or renew an administrator session.
+router.post('/api/gm/work-run/:action',runs.step);
 // GM_BUILDER_VECTOR_ROUTE_CONNECT_V001: reuse existing background module, no new worker algorithm.
 // Activation is scoped to a deliberate Builder vector API request, never ordinary Builder page loading.
 const gmVectorBackground = require('../../background/image-vector');

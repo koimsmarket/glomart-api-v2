@@ -19,7 +19,7 @@ router.get('/api/gm/builder/tables', async (req,res)=>{
       text:`SELECT c.relname AS tablename
             FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-            WHERE n.nspname='public' AND c.relkind IN ('r','p')
+            WHERE n.nspname='public' AND c.relkind IN ('r','p') AND c.relname <> 'builder_run_tickets'
             ORDER BY c.relname`,
       query_timeout:8000
     });
@@ -45,7 +45,7 @@ router.get('/api/gm/builder/tables', async (req,res)=>{
                      pg_total_relation_size(c.oid)::bigint AS total_bytes
               FROM pg_catalog.pg_class c
               JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-              WHERE n.nspname='public' AND c.relkind IN ('r','p')
+              WHERE n.nspname='public' AND c.relkind IN ('r','p') AND c.relname <> 'builder_run_tickets'
               ORDER BY c.relname`,
         query_timeout:30000
       });

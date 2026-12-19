@@ -758,7 +758,7 @@ router.post('/api/gm/builder/ui-dictionary-auto/v2/retry-translations' ,express.
 });
 
 // V036: server supplies ONLY missing cells; Google requests originate from client device.
-router.get('/api/gm/builder/ui-dictionary-auto/v2/client-missing', async(req,res)=>{
+router.get('/api/gm/builder/ui-dictionary-auto/v2/client-missing', router.runMissing=async(req,res)=>{
  const db=dbFrom(req);
  try{
   const limit=Math.max(1,Math.min(100,Number(req.query.limit)||20));
@@ -778,7 +778,7 @@ router.get('/api/gm/builder/ui-dictionary-auto/v2/client-missing', async(req,res
 // V038: repeat the existing mandatory admin session gate for this exact endpoint.
 // It independently verifies derzon's HttpOnly session cookie and same-origin POST.
 // No generic Builder write/delete permission is changed.
-router.post('/api/gm/builder/ui-dictionary-auto/v2/client-upload',require('../admin_session_gate').middleware,express.json({limit:'128kb'}),async(req,res)=>{
+router.post('/api/gm/builder/ui-dictionary-auto/v2/client-upload',require('../admin_session_gate').middleware,express.json({limit:'128kb'}),router.runUpload=async(req,res)=>{
  const db=dbFrom(req),entries=req.body&&req.body.items;
  if(!Array.isArray(entries)||!entries.length||entries.length>100)return res.status(400).json({ok:false,error:'INVALID_BATCH_SIZE'});
  const seen=new Set(),validated=[];

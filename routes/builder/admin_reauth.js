@@ -15,6 +15,7 @@ function protectedOperation(req) {
     path === '/api/gm/builder/cafe24-member-export'
   );
   if (method !== 'POST') return false;
+  if (/^\/api\/gm\/builder\/runs\/start\/?$/i.test(path)) return !['dynamic','dictionary','category'].includes(req.body?.type);
   if (/^\/api\/gm\/builder\/config\/smartfit-translation\/pc-(next|save)$/.test(path)) return true;
   if (['/api/gm/builder/config/product-translation-fill/start','/api/gm/builder/config/product-translation-fill/stop','/api/gm/builder/config/product-translation-fill/pc-next','/api/gm/builder/config/product-translation-fill/pc-save'].includes(path)) return true;
   // V034: only the new global badge switch uses existing per-save admin verification.

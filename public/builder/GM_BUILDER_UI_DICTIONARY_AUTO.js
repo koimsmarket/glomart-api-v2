@@ -194,17 +194,16 @@ async function gmUiTranslateGroup(rows,lang,onResult){
 // V043: automatically retry translation after transient server/session failures.
 // Existing server-side derzon authorization remains the only upload permission.
 // No per-cell password prompt or permanent client-side authentication block.
-async function gmClientAutoFetch(url,options){
-  const r=await fetch(url,{...options,credentials:'same-origin',cache:'no-store'});
-  if(r.status===401||r.status===403)throw Error('GM_UI_AUTO_SESSION_UNAVAILABLE_HTTP_'+r.status);
+let dictionaryTicket=null;
+async function gmClientAutoFetch(action,body){
+  const r=await workRequest(dictionaryTicket.token,action,body);
+  if(r.status===401||r.status===403){dictionaryTicket=null;throw Error('GM_UI_AUTO_SESSION_UNAVAILABLE_HTTP_'+r.status);}
   let j;try{j=await r.json();}catch(_){throw Error('GM_UI_AUTO_NON_JSON_HTTP_'+r.status);}
   if(!r.ok||!j.ok)throw Error(String(j.error||'HTTP_'+r.status)+': '+String(j.detail||r.status));
   return j;
 }
 async function gmClientUpload(items){
-  // Only the derzon Builder's existing valid server session can write.
-  return gmClientAutoFetch(API+'/api/gm/builder/ui-dictionary-auto/v2/client-upload',{
-   method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})});
+  return gmClientAutoFetch('save',{items});
 }
 async function gmClientFlush(){
  const a=gmClientQueueRead();if(!a.length)return true;
@@ -224,10 +223,11 @@ async function startClientTranslation(btn){
  gmClientRunning=true;gmClientStop=false;if(btn)btn.disabled=true;
  try{
   gmClientStatus('누락 번역 자동 조회 · 기기 번역 실행');
+  dictionaryTicket??={token:await beginBuilderRun({type:'dictionary'})};
   // First upload any translations persisted before navigation/refresh.
   while(gmClientQueueRead().length&&!gmClientStop)await gmClientFlush();
   for(let round=0;round<200&&!gmClientStop;round++){
-   const data=await gmClientAutoFetch(API+'/api/gm/builder/ui-dictionary-auto/v2/client-missing?limit=20&t='+Date.now());
+   const data=await gmClientAutoFetch('next',{});
    if(!data.items||!data.items.length){gmClientStatus('누락 셀 0건 · JSON 발행 상태 확인');break;}
    let produced=0,translationError=null;
    try{
@@ -253,7 +253,6 @@ async function startClientTranslation(btn){
     gmClientSchedule(15*60*1000);break;
    }
    if(!produced)break;
-   await loadV2();
   }
   await loadV2();
  }catch(e){
@@ -264,12 +263,14 @@ async function startClientTranslation(btn){
    const authUnavailable=/GM_UI_AUTO_SESSION_UNAVAILABLE_HTTP_|ADMIN_LOGIN_REQUIRED|ADMIN_SESSION_REQUIRED|ORIGIN_REJECTED/.test(message);
    console.warn('[GM_UI_CLIENT_AUTO_PAUSED_V043]',JSON.stringify({reason:authUnavailable?'SESSION_RECHECK':'RETRYABLE_FAILURE',pending:gmClientQueueRead().length,error:message}));
    gmClientSchedule(authUnavailable?30000:60000);
- }finally{gmClientRunning=false;if(btn)btn.disabled=false;}
+ }finally{
+   if(gmClientStop||!gmClientAutoTimer){finishBuilderRun(dictionaryTicket);dictionaryTicket=null;}
+   gmClientRunning=false;if(btn)btn.disabled=false;}
 }
 function gmClientSchedule(delay){
  gmClientNextAttemptAt=Date.now()+delay;
  if(gmClientAutoTimer)clearTimeout(gmClientAutoTimer);
- gmClientAutoTimer=setTimeout(()=>{gmClientAutoTimer=null;if(!document.hidden&&navigator.onLine)void startClientTranslation();},delay);
+ gmClientAutoTimer=setTimeout(()=>{gmClientAutoTimer=null;if((dictionaryTicket||!document.hidden)&&navigator.onLine)void startClientTranslation();},delay);
 }
 function gmClientAutoBoot(){
  gmClientStatus('자동 실행 준비 · 관리자 클라이언트가 열리면 번역을 시작합니다.');

@@ -223,17 +223,13 @@ function parseProductTags(data, count) {
   return {batches:productBatches,translate:schedule,enqueue};
 })();
 
-async function pcProductRequest(action,password,body,run,status,area='product-translation-fill'){
+async function pcProductRequest(action,body,run,status){
   const stage=action==='next'?'서버 번역 대상 조회':'서버 번역 결과 저장';
-  const url=`${API}/api/gm/builder/config/${area}/pc-${action}`;
   for(let attempt=0;attempt<3;attempt++){
     let failure;
     let response;
     try{
-      response=await fetch(url,{
-        method:'POST',headers:{'x-gm-builder-admin-password':password,'Content-Type':'application/json'},
-        body:JSON.stringify(body),signal:AbortSignal.timeout(45000)
-      });
+      response=await workRequest(run.token,action,body,AbortSignal.timeout(45000));
     }catch(error){
       failure=pcProductFetchError(error,stage);
     }
@@ -316,7 +312,7 @@ async function retrySinglePcOperation(operation,run,status){
   return null;
 }
 
-async function translatePcProductBatch(batch,password,run,status){
+async function translatePcProductBatch(batch,run,status){
   for(const lang of batch.languages){
     if(run.stopping)break;
     const candidates=batch.items.filter(item=>item.missing.includes(lang));
@@ -367,7 +363,7 @@ async function translatePcProductBatch(batch,password,run,status){
         }));
       });
       if(items.length){
-        const save=()=>pcProductRequest('save',password,{lang,items,firstProduct:batch.firstProduct,filter:batch.filter},run,status);
+        const save=()=>pcProductRequest('save',{lang,items,firstProduct:batch.firstProduct,filter:batch.filter},run,status);
         // Apply the same bounded save retry to single-language and group runs.
         // DB save is idempotent for already translated language values.
         const result=await retrySinglePcOperation(save,run,status);
@@ -388,16 +384,6 @@ async function translatePcProductBatch(batch,password,run,status){
 
 let pcGoogleTranslationHalted=false;
 const pcProductLanguageRuns=new Map();
-let pcProductPasswordPrompt=null;
-
-function requestPcProductPassword(){
-  if(!pcProductPasswordPrompt){
-    pcProductPasswordPrompt=Promise.resolve().then(()=>window.GMBuilderAskAdminPassword())
-      .finally(()=>{pcProductPasswordPrompt=null;});
-  }
-  return pcProductPasswordPrompt;
-}
-
 function stopPcProductRun(run,stop,message){
   if(!run||run.stopping)return;
   run.stopping=true;
@@ -415,22 +401,21 @@ function pcAutoPause(run,ms){
     if(run.stopping)finish();
   });
 }
-async function pcAutoStatus(){
-  const res=await fetch(API+'/api/gm/builder/config/product-translation-fill/status',
-    {cache:'no-store',signal:AbortSignal.timeout(20000)});
+async function pcAutoStatus(run){
+  const res=await workRequest(run.token,'status',{},AbortSignal.timeout(20000));
   if(res.status===401||res.status===403)throw Object.assign(Error('관리자 로그인 후 다시 시작하세요.'),{status:res.status});
   if(!res.ok)throw Error('집계 조회 HTTP '+res.status);
   const data=await res.json();
   if(!data.ok||!data.scan||!Array.isArray(data.counts))throw Error('집계 응답 확인 필요');
   return data;
 }
-async function pcAutoLoop(run,password,status,first){
+async function pcAutoLoop(run,status,first){
   const cursors=new Map(),retryAt=new Map();
   const languages=Object.keys(productFillLangNames);
   let baseline=null;
   while(!run.stopping){
     let data;
-    try{data=await pcAutoStatus();}
+    try{data=await pcAutoStatus(run);}
     catch(e){
       if([401,403].includes(e.status))throw e;
       status.textContent=e.message+' · 30초 후 재조회';
@@ -456,7 +441,7 @@ async function pcAutoLoop(run,password,status,first){
     for(const [i,lang] of languages.entries()){
       if(run.stopping)break;
       if(Date.now()-checkedAt>15000){
-        const latest=await pcAutoStatus().catch(e=>{if(e.status)throw e;return null;});
+        const latest=await pcAutoStatus(run).catch(e=>{if(e.status)throw e;return null;});
         if(!latest)break;
         if(!latest.scan.enabled||latest.scan.requested||latest.scan.running==='full'||latest.scan.error||latest.scan.last_full!==baseline)break;
         checkedAt=Date.now();
@@ -467,7 +452,7 @@ async function pcAutoLoop(run,password,status,first){
       const priority=i<9?1:2;
       const cursor=cursors.get(lang)||{priority,lang,filters:['missing'],slot:0,code:'',tie:''};
       status.textContent='연속 번역 · '+productFillLangNames[lang]+' 조회 중 · 저장 '+run.saved+'건';
-      const batch=await retrySinglePcOperation(()=>pcProductRequest('next',password,{cursor},run,status),run,status);
+      const batch=await retrySinglePcOperation(()=>pcProductRequest('next',{cursor},run,status),run,status);
       if(run.stopping)break;
       if(batch?.done===true){
         cursors.delete(lang);
@@ -481,7 +466,7 @@ async function pcAutoLoop(run,password,status,first){
         !batch.cursor.missingPosition||JSON.stringify(batch.cursor.missingPosition)===JSON.stringify(cursor.missingPosition))
         throw Error('연속 번역 응답 오류 · '+lang);
       first.textContent='현재 번역 대상 · '+(batch.firstProduct||'');
-      await translatePcProductBatch(batch,password,run,status);
+      await translatePcProductBatch(batch,run,status);
       if(run.stopping)break;
       cursors.set(lang,batch.cursor);
       run.batches++;
@@ -553,13 +538,13 @@ async function runPcProductGroup(priority,lang,controls,continuous=false){
   startButtons.forEach(button=>{if(button)button.disabled=true;});
   message.textContent='';
   try{
-    const password=await requestPcProductPassword();
-    if(!password||run.stopping)return;
+    run.token=await beginBuilderRun({type:continuous?'continuous':'product',priority,lang,filters});
+    if(!run.token||run.stopping)return;
     stop.disabled=false;
     if(continuous&&pcGoogleTranslationHalted)throw Object.assign(Error('페이지 새로고침 후 다시 시작하세요.'),{status:429});
     if(continuous){
       while(!run.stopping){
-        try{await pcAutoLoop(run,password,status,first);}
+        try{await pcAutoLoop(run,status,first);}
         catch(error){
           if(run.stopping||error.status===429||[400,401,403].includes(error.status)||
             (!error.transient&&error.status!==409&&!(error.status>=500)))throw error;
@@ -572,7 +557,7 @@ async function runPcProductGroup(priority,lang,controls,continuous=false){
       const names=Object.keys(productFillLangNames).slice(priority===1?0:9,priority===1?9:24);
       const target=lang||cursor.target||names[0];
       status.textContent=`${productFillLangNames[target]||group} · ${filterLabel[filters[cursor.phase??0]]} 조회 중 · 대상 발견 ${found.toLocaleString()}건 · 저장 ${run.saved}건 · 미확인 ${run.unconfirmed}건 · 저장 제외 ${run.skipped}건`;
-      const next=()=>pcProductRequest('next',password,{cursor},run,status);
+      const next=()=>pcProductRequest('next',{cursor},run,status);
       const batch=await retrySinglePcOperation(next,run,status);
       if(run.stopping||!batch)break;
       if(typeof batch.done!=='boolean'||!Array.isArray(batch.items)||
@@ -589,7 +574,7 @@ async function runPcProductGroup(priority,lang,controls,continuous=false){
       if(batch.items.length){
         first.textContent=batch.firstProduct?'현재 번역 대상 · '+batch.firstProduct:'';
         const before=run.saved;
-        await translatePcProductBatch(batch,password,run,status);
+        await translatePcProductBatch(batch,run,status);
         if(run.stopping)break;
         if(run.saved>before)run.batches++;
       }
@@ -605,6 +590,7 @@ async function runPcProductGroup(priority,lang,controls,continuous=false){
   }catch(error){
     status.textContent=group+' · '+(error.status===429?'Google HTTP 429 · 요청 제한 · 전체 PC 번역 중지':run.stopping?'PC 번역 중지':'PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
   }finally{
+    finishBuilderRun(run);
     if(lang)pcProductLanguageRuns.delete(lang);
     else pcProductRun=null;
     if(controls)controls.updateAllButtons();
@@ -720,16 +706,16 @@ async function runSmartFitPcTranslation(kind,status){
     .map(id=>document.getElementById(id));
   const stop=document.getElementById('gmSmartFitPcStop');
   const label=kind==='space'?'공간':'템플릿';
-  const area='smartfit-translation';
+
   starts.forEach(button=>button.disabled=true);
   try{
-    const password=await requestPcProductPassword();
-    if(!password)return;
+    run.token=await beginBuilderRun({type:'smartfit',kind});
+    if(!run.token||run.stopping)return;
     stop.disabled=false;
     let after=readSmartFitPcCursor(kind);
     while(!run.stopping){
       status.textContent=`${label} 미번역 조회 중 · 저장 ${run.saved}건`;
-      const page=await pcProductRequest('next',password,{kind,after},run,status,area);
+      const page=await pcProductRequest('next',{kind,after},run,status);
       for(const item of page.items){
         if(run.stopping)break;
         const languages=new Set(Object.values(item.fields).flatMap(field=>field.missing));
@@ -746,9 +732,9 @@ async function runSmartFitPcTranslation(kind,status){
             else if(!run.stopping)run.skipped++;
           }
           if(Object.keys(fields).length){
-            const result=await pcProductRequest('save',password,{
+            const result=await pcProductRequest('save',{
               kind,id:item.id,sourceLang:item.sourceLang,lang,fields
-            },run,status,area);
+            },run,status);
             run.saved+=Number(result.saved||0);
             run.skipped+=Number(result.skipped||0);
           }
@@ -765,6 +751,7 @@ async function runSmartFitPcTranslation(kind,status){
   }catch(error){
     status.textContent=`${label} 번역 중단 · 저장 ${run.saved}건 · ${error.status===429?'Google HTTP 429 · 요청 제한 · ':''}${error.message}`;
   }finally{
+    finishBuilderRun(run);
     pcProductRun=null;
     stop.disabled=true;
     starts.forEach(button=>button.disabled=false);
@@ -790,7 +777,10 @@ async function loadProductFillProgress(){
   if(!card||!activity||!card.getClientRects().length||document.hidden||productFillStatusLoading)return;
   productFillStatusLoading=true;
   try{
-    const response=await fetch(`${API}/api/gm/builder/config/product-translation-fill/status`,{cache:'no-store'});
+    const active=pcProductRun?.token&&!pcProductRun.smartFit?pcProductRun:
+      Array.from(pcProductLanguageRuns.values()).find(task=>task.token);
+    const response=active?await workRequest(active.token,'status',{},AbortSignal.timeout(20000)):
+      await fetch(API+'/api/gm/builder/config/product-translation-fill/status',{cache:'no-store'});
     const data=await response.json();
     if(!response.ok||!data.ok){
       const code=data?.error||'STATUS_UNAVAILABLE';
@@ -1220,12 +1210,10 @@ window.addEventListener('DOMContentLoaded',()=>{
   let stopRequested=false;
   let run=null;
   let retryTimer=null;
-  const endpoint='/api/gm/builder/config/product-translation-dynamic/';
+  let ticket=null;
   async function call(action,body,signal){
-    const response=await fetch(endpoint+action,{
-      method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(18000)]):AbortSignal.timeout(18000)
-    });
+    const response=await workRequest(ticket.token,action,body,
+      signal?AbortSignal.any([signal,AbortSignal.timeout(18000)]):AbortSignal.timeout(18000));
     let result;
     try{result=await response.json();}
     catch(cause){
@@ -1278,7 +1266,7 @@ window.addEventListener('DOMContentLoaded',()=>{
   }
   stop.addEventListener('click',()=>{
     if(retryTimer!==null){
-      clearTimeout(retryTimer);retryTimer=null;
+      clearTimeout(retryTimer);retryTimer=null;finishBuilderRun(ticket);ticket=null;
       stopRequested=true;start.disabled=false;slots.disabled=false;stop.disabled=true;
       status.textContent='중지';
       return;
@@ -1293,9 +1281,15 @@ window.addEventListener('DOMContentLoaded',()=>{
     if(pcGoogleTranslationHalted){status.textContent='PC Google 429 · 제한 해제 후 빌더 새로고침 필요';return;}
     const count=Number(slots.value);
     if(!Number.isInteger(count)||count<1||count>30)return;
-    const workerId=crypto.randomUUID();
+    const workerId=ticket?.workerId||crypto.randomUUID();
     start.disabled=true;slots.disabled=true;stop.disabled=false;stopRequested=false;
     const controller=new AbortController();
+    if(!ticket){
+      stop.disabled=true;
+      try{ticket={workerId,token:await beginBuilderRun({type:'dynamic',workerId,count})};}
+      catch(error){status.textContent=error.message;start.disabled=false;slots.disabled=false;return;}
+      stop.disabled=false;
+    }
     run={workerId,claim:controller};
     let saved=0, active=0, failure=null, renewing=false, missed=0, lastError='';
     const batches=new Set();
@@ -1342,6 +1336,7 @@ window.addEventListener('DOMContentLoaded',()=>{
     }catch(error){if(!stopRequested&&!failure)failure=error;}
     finally{
       clearInterval(heartbeat);
+      await Promise.allSettled(batches);
       await call('release',{workerId},AbortSignal.timeout(2000)).catch(()=>{});
       run=null;
       if(failure&&!failure.noRetry&&!stopRequested&&(!failure.status||failure.status===408||
@@ -1354,6 +1349,7 @@ window.addEventListener('DOMContentLoaded',()=>{
         },2000);
         stop.disabled=false;
       }else{
+        finishBuilderRun(ticket);ticket=null;
         status.textContent=failure?'연결 중단 · '+failure.message:`중지 · 완료 ${saved}건`;
         start.disabled=false;slots.disabled=false;stop.disabled=true;
       }
