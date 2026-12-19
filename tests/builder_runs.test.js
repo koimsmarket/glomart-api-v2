@@ -153,3 +153,18 @@ test('24-language click uses one prompt, one approval and distinct scoped runs, 
  assert.equal(finished.at(-1),'continuous-ticket');
  assert.equal(require('../routes/builder/admin_reauth').protectedOperation({method:'POST',path:gatePath,body:{type:'product-group'}}),true);
 });
+
+test('missing run table and approval timeout stop before translation with distinct messages',async()=>{
+ const vm=require('node:vm'),fs=require('node:fs');
+ const context={AbortSignal,window:{GMBuilderAskAdminPassword:async()=>'fixture'}};
+ vm.runInNewContext(fs.readFileSync(require.resolve('../public/builder/GM_BUILDER_RUN.js'),'utf8'),context);
+ const group={type:'product-group',langs,filters:['missing']};
+ const pool={query:async()=>{throw Object.assign(Error('missing'),{code:'42P01'})}};
+ const res={set(){},status(n){this.code=n;return this},json(body){this.data=body}};
+ await runs.start({body:group,app:{locals:{pool}}},res);
+ assert.equal(res.code,409);
+ context.fetch=async()=>({ok:false,status:res.code,json:async()=>res.data});
+ await assert.rejects(context.beginBuilderRun(group),/156/);
+ context.fetch=async()=>{throw Object.assign(Error('signal timed out'),{name:'TimeoutError'})};
+ await assert.rejects(context.beginBuilderRun(group),/30초/);
+});

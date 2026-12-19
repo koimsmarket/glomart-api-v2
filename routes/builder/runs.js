@@ -77,7 +77,9 @@ function failure(res,e){
   if(e.runDenied)return res.status(403).json({ok:false,error:'RUN_SCOPE_DENIED'});
   if(e.message==='FULL_SCAN_REQUIRED')return res.status(409).json({ok:false,error:'FULL_SCAN_REQUIRED'});
   console.warn('[GM_BUILDER_RUN]',e.code||e.name);
-  return res.status(503).json({ok:false,error:e.code==='42P01'?'RUN_MIGRATION_REQUIRED':'RUN_UNAVAILABLE'});
+  // A missing relation requires operator intervention. Retrying a 503 cannot fix it.
+  if(e.code==='42P01')return res.status(409).json({ok:false,error:'RUN_MIGRATION_REQUIRED'});
+  return res.status(503).json({ok:false,error:'RUN_UNAVAILABLE'});
 }
 async function start(req,res){
   res.set('Cache-Control','no-store');

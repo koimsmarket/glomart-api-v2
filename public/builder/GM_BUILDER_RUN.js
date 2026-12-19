@@ -6,9 +6,17 @@ async function beginBuilderRun(scope){
     if(!password)return null;
     headers['x-gm-builder-admin-password']=password;
   }
-  const res=await fetch('/api/gm/builder/runs/start',{method:'POST',headers,credentials:'same-origin',
+  let res,data;
+  try{
+    res=await fetch('/api/gm/builder/runs/start',{method:'POST',headers,credentials:'same-origin',
     body:JSON.stringify(scope),signal:AbortSignal.timeout(30000)});
-  const data=await res.json();
+    data=await res.json();
+  }catch(error){
+    if(error.name==='TimeoutError')throw Error('작업 승인 응답이 30초 안에 도착하지 않았습니다. 서버 로그를 확인하세요.');
+    throw error;
+  }
+  if(data.error==='RUN_MIGRATION_REQUIRED')throw Object.assign(
+    Error('빌더 작업 테이블 누락 · 운영 DB의 156번 적용 여부를 확인하세요.'),{status:res.status,code:data.error});
   if(scope.type==='product-group'&&res.ok&&data.ok&&
      scope.langs.every(l=>/^[a-f0-9]{64}$/.test(data.tickets?.[l])))return data.tickets;
   if(!res.ok||!data.ok||!data.token||scope.type==='product-group')throw Object.assign(Error(data.error||'작업 승인 실패'),{status:res.status});
