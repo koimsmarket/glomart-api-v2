@@ -203,12 +203,12 @@ function parseProductTags(data, count) {
     const {task,resolve,reject,run}=waiting.shift();
     if(run?.stopping){resolve(null);dispatch();return;}
     active=1;
+    nextAllowedAt=Date.now()+GAP_MS; // One in-flight call, starts at least two seconds apart.
     void Promise.resolve().then(task).then(resolve,error=>{
       if(error?.status===429)haltAllGoogleRuns();
       reject(error);
     }).finally(()=>{
       active=0;
-      nextAllowedAt=Date.now()+GAP_MS;
       dispatch();
     });
   }
@@ -312,50 +312,77 @@ async function retrySinglePcOperation(operation,run,status){
   return null;
 }
 
-async function translatePcProductBatch(batch,run,status){
+// Keep only identifiers and page positions. The server must authorize a fresh
+// page before retrying: a run ticket never grants access to an older batch.
+function pcRetryKey(item){return JSON.stringify([item.type,item.mall_code,item.code]);}
+async function retryPcPage(run,status,lang){
+  const queue=run.deferred?.get(lang);
+  if(!queue?.length||run.stopping)return false;
+  const {cursor,keys,filter}=queue[0];
+  const page=await retrySinglePcOperation(()=>pcProductRequest('next',{cursor},run,status),run,status);
+  if(run.stopping||!page)return false;
+  if(!page.done&&page.filter===filter&&page.languages?.length===1&&page.languages[0]===lang){
+    const items=page.items.filter(item=>keys.has(pcRetryKey(item)));
+    if(items.length){
+      await translatePcProductBatch({...page,items,firstProduct:items[0].source_text},run,status,cursor,true);
+    }
+  }
+  if(run.stopping)return false;
+  queue.shift();
+  run.deferredPages--;
+  if(!queue.length)run.deferred.delete(lang);
+  return true;
+}
+async function drainPcRetries(run,status){
+  while(!run.stopping&&run.deferred?.size){
+    for(const lang of [...run.deferred.keys()]){
+      if(!await retryPcPage(run,status,lang))return;
+    }
+  }
+}
+async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
   for(const lang of batch.languages){
     if(run.stopping)break;
     const candidates=batch.items.filter(item=>item.missing.includes(lang));
-    const pending=productPcTranslation.batches(candidates,lang);
-    run.unconfirmed+=candidates.length-pending.reduce((count,phrases)=>
+    const missed=new Set();
+    let singleBudget=5; // Only after grouped retries, per page, with no recursion.
+    const groups=productPcTranslation.batches(candidates,lang);
+    const pending=retrying?groups.flatMap(group=>{
+      const chunks=[];
+      for(let j=0;j<group.length;j+=10)chunks.push(group.slice(j,j+10));
+      return chunks;
+    }):groups;
+    if(!retrying)run.unconfirmed+=candidates.length-pending.reduce((count,phrases)=>
       count+phrases.reduce((size,phrase)=>size+phrase.items.length,0),0);
     while(pending.length&&!run.stopping){
       const phrases=pending.shift();
-      status.textContent=`PC 번역 중 · ${batch.priority||1}순위 · ${run.batches+1}번째 묶음 · ${productFillLangNames[lang]||lang} · 저장 ${run.saved}건`;
+      status.textContent=`${retrying?'누락 묶음 재번역':'PC 번역 중'} · ${batch.priority||1}순위 · ${run.batches+1}번째 묶음 · ${productFillLangNames[lang]||lang} · 저장 ${run.saved}건`;
       let texts;
       try{
-        texts=await retrySinglePcOperation(()=>productPcTranslation.translate(phrases,lang,undefined,{run}),run,status);
+        texts=await retrySinglePcOperation(()=>productPcTranslation.translate(phrases,lang,undefined,{run,plain:retrying&&phrases.length===1}),run,status);
         if(!texts)break;
       }catch(error){
         if(error.status!==400)throw error;
         if(phrases.length===1){
-          run.unconfirmed+=phrases[0].items.length;
+          if(!retrying)run.unconfirmed+=phrases[0].items.length;
           continue;
         }
         const middle=Math.ceil(phrases.length/2);
         pending.unshift(phrases.slice(0,middle),phrases.slice(middle));
         continue;
       }
-      for(const [index,phrase] of phrases.entries()){
-        if(run.stopping)break;
-        // A nonempty identical result is valid for brand/model/specification names.
-        // Retry only missing or unparseable batch responses, never unchanged text.
-        if(texts[index])continue;
-        const fallback=()=>productPcTranslation.translate([phrase],lang,undefined,{plain:true,run});
-        try{
-          const response=await retrySinglePcOperation(fallback,run,status);
-          texts[index]=response?.[0]||'';
-        }catch(error){
-          if(error.status!==400)throw error;
-          texts[index]='';
-        }
-      }
       const items=phrases.flatMap((phrase,index)=>{
         const text=texts[index];
         // Identical source/target text is a legitimate translation result.
         // Send it to pc-save so the DB can mark the language as translated.
         if(!text){
-          run.unconfirmed+=phrase.items.length;
+          if(!retrying){
+            run.unconfirmed+=phrase.items.length;
+            for(const item of phrase.items)missed.add(pcRetryKey(item));
+          }else if(phrases.length>1&&singleBudget>0){
+            singleBudget--;
+            pending.push([phrase]);
+          }
           return [];
         }
         return phrase.items.map(item=>({
@@ -369,6 +396,7 @@ async function translatePcProductBatch(batch,run,status){
         const result=await retrySinglePcOperation(save,run,status);
         if(!result)break;
         run.saved+=Number(result.saved||0);
+        if(retrying)run.unconfirmed=Math.max(0,run.unconfirmed-Number(result.saved||0));
         run.skipped+=Number(result.skipped||0);
         run.rejected+=Number(result.rejected||0);
         if(result.rejectReasons){
@@ -377,6 +405,16 @@ async function translatePcProductBatch(batch,run,status){
             run.rejectReasons[code]=(run.rejectReasons[code]||0)+Number(value||0);
           status.textContent+=' · 저장 제외 사유 '+Object.entries(run.rejectReasons).map(([code,n])=>code+':'+n).join(', ');
         }
+      }
+    }
+    if(missed.size&&!run.stopping&&cursor){
+      run.deferred??=new Map();
+      run.deferredPages??=0;
+      // Bound tab memory. Overflow remains missing on the server for the next sweep.
+      if(run.deferredPages<1000){
+        if(!run.deferred.has(lang))run.deferred.set(lang,[]);
+        run.deferred.get(lang).push({cursor:{...cursor,missingCutoff:batch.cursor?.missingCutoff},keys:missed,filter:batch.filter});
+        run.deferredPages++;
       }
     }
   }
@@ -410,7 +448,7 @@ async function pcAutoStatus(run){
   return data;
 }
 async function pcAutoLoop(run,status,first){
-  const cursors=new Map(),retryAt=new Map();
+  const cursors=new Map(),retryAt=new Map(),exhausted=new Set();
   const languages=Object.keys(productFillLangNames);
   let baseline=null;
   while(!run.stopping){
@@ -431,7 +469,7 @@ async function pcAutoLoop(run,status,first){
       await pcAutoPause(run,15000);
       continue;
     }
-    if(baseline!==scan.last_full){baseline=scan.last_full;cursors.clear();retryAt.clear();}
+    if(baseline!==scan.last_full){baseline=scan.last_full;cursors.clear();retryAt.clear();exhausted.clear();run.deferred?.clear();run.deferredPages=0;}
     if(counts.length!==languages.length||!languages.every(lang=>counts.some(c=>c.lang===lang&&
       c.products!=null&&c.options!=null&&Number.isFinite(Number(c.products)+Number(c.options)))))
       throw Error('24개 언어의 미번역 집계가 불완전합니다. 전체 재카운트를 확인하세요.');
@@ -447,7 +485,16 @@ async function pcAutoLoop(run,status,first){
         checkedAt=Date.now();
       }
       if(run.stopping)break;
-      if(!pending.get(lang)){cursors.delete(lang);retryAt.delete(lang);continue;}
+      if(!pending.get(lang)){
+        cursors.delete(lang);retryAt.delete(lang);exhausted.delete(lang);
+        if(run.deferred?.has(lang)){run.deferredPages-=run.deferred.get(lang).length;run.deferred.delete(lang);}
+        continue;
+      }
+      if(exhausted.has(lang)){
+        if(await retryPcPage(run,status,lang)){worked=true;continue;}
+        exhausted.delete(lang);
+        retryAt.set(lang,Date.now()+60000);
+      }
       if(Date.now()<(retryAt.get(lang)||0))continue;
       const priority=i<9?1:2;
       const cursor=cursors.get(lang)||{priority,lang,filters:['missing'],slot:0,code:'',tie:''};
@@ -456,6 +503,7 @@ async function pcAutoLoop(run,status,first){
       if(run.stopping)break;
       if(batch?.done===true){
         cursors.delete(lang);
+        if(run.deferred?.has(lang)){exhausted.add(lang);worked=true;continue;}
         // The counter can lag a save. Don't spin on rejected rows.
         retryAt.set(lang,Date.now()+60000);
         continue;
@@ -466,7 +514,7 @@ async function pcAutoLoop(run,status,first){
         !batch.cursor.missingPosition||JSON.stringify(batch.cursor.missingPosition)===JSON.stringify(cursor.missingPosition))
         throw Error('연속 번역 응답 오류 · '+lang);
       first.textContent='현재 번역 대상 · '+(batch.firstProduct||'');
-      await translatePcProductBatch(batch,run,status);
+      await translatePcProductBatch(batch,run,status,cursor);
       if(run.stopping)break;
       cursors.set(lang,batch.cursor);
       run.batches++;
@@ -594,6 +642,8 @@ async function runPcProductGroup(priority,lang,controls,continuous=false,approve
         throw Error('선택한 언어 그룹의 서버 응답을 확인할 수 없습니다.');
       }
       if(batch.done){
+        await drainPcRetries(run,status);
+        if(run.stopping)break;
         checkpointPcProductCursor(priority,null,lang);
         break;
       }
@@ -601,7 +651,7 @@ async function runPcProductGroup(priority,lang,controls,continuous=false,approve
       if(batch.items.length){
         first.textContent=batch.firstProduct?'현재 번역 대상 · '+batch.firstProduct:'';
         const before=run.saved;
-        await translatePcProductBatch(batch,run,status);
+        await translatePcProductBatch(batch,run,status,cursor);
         if(run.stopping)break;
         if(run.saved>before)run.batches++;
       }

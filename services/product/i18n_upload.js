@@ -48,24 +48,30 @@ async function save(pool,input,{onlyMissing=false,client=null,acceptExisting=nul
   if(!sourceLang||entries.some(e=>e.lang===sourceLang))throw invalid('SOURCE_LANGUAGE_CANNOT_BE_TRANSLATED');
   // Translation service alone initializes translation rows. The first INSERT
   // already contains a genuine translated value: no committed source-only row.
+  let lockedRow;
   if(acceptExisting){
    const existing=await db.query(`SELECT * FROM public.${t.table} WHERE mall_code=$1 AND ${t.key}=$2 FOR UPDATE`,[mall,actual]);
-   if(!acceptExisting(existing.rows[0]||null,requestOriginal)){
+   lockedRow=existing.rows[0];
+   if(!acceptExisting(lockedRow||null,requestOriginal)){
     if(!client)await db.query('COMMIT');
     return {ok:true,changed:0,skipped:entries.length};
    }
   }
   const first=entries[0];
   const firstMeta=JSON.stringify({[first.lang]:first.source,['__original_'+first.lang]:currentOriginal});
-  const inserted=await db.query(`INSERT INTO public.${t.table}
-    (mall_code,${t.key},"${sourceLang}","${first.lang}",translation_source,translation_engines,translation_status${delta?',source_lang':''})
-    VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,DEFAULT${delta?',$7':''})
-    ON CONFLICT(mall_code,${t.key}) DO NOTHING
-    RETURNING ${t.key}`,[mall,actual,currentOriginal,first.text,firstMeta,first.engine?JSON.stringify({[first.lang]:first.engine}):null].concat(delta?[sourceLang]:[]));
-  const newlyCreated=inserted.rows.length===1;
-  const existing=await db.query(`SELECT * FROM public.${t.table} WHERE mall_code=$1 AND ${t.key}=$2 FOR UPDATE`,[mall,actual]);
-  if(existing.rows.length!==1)throw invalid('TRANSLATION_ROW_NOT_FOUND_AFTER_INSERT');
-  const row=existing.rows[0];
+  // A row locked above cannot disappear in this transaction.
+  let row=lockedRow,newlyCreated=false;
+  if(!row){
+   const inserted=await db.query(`INSERT INTO public.${t.table}
+     (mall_code,${t.key},"${sourceLang}","${first.lang}",translation_source,translation_engines,translation_status${delta?',source_lang':''})
+     VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,DEFAULT${delta?',$7':''})
+     ON CONFLICT(mall_code,${t.key}) DO NOTHING
+     RETURNING ${t.key}`,[mall,actual,currentOriginal,first.text,firstMeta,first.engine?JSON.stringify({[first.lang]:first.engine}):null].concat(delta?[sourceLang]:[]));
+   newlyCreated=inserted.rows.length===1;
+   const existing=await db.query(`SELECT * FROM public.${t.table} WHERE mall_code=$1 AND ${t.key}=$2 FOR UPDATE`,[mall,actual]);
+   if(existing.rows.length!==1)throw invalid('TRANSLATION_ROW_NOT_FOUND_AFTER_INSERT');
+   row=existing.rows[0];
+  }
   const sourceChanged=hasSourceChanged(row,currentOriginal,sourceLang);
   if(sourceChanged){
    // Covers legacy mismatches and non-collector source changes. resetRow also
