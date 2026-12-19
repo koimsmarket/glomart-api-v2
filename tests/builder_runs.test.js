@@ -105,3 +105,51 @@ test('browser sends password only at approval and omits admin cookie on every co
    assert.ok(!JSON.stringify(opts).includes('fixture'));
  }
 });
+
+test('24-language click uses one prompt, one approval and distinct scoped runs, cancel starts none',async()=>{
+ const vm=require('node:vm'),fs=require('node:fs');
+ const status={},requests=[],finished=[],jobs=[];
+ let prompts=0,starts=0,cancel=false,continuous=0;
+ const ctx={AbortSignal,navigator:{locks:{request:async(name,opts,f)=>f({})}},console,
+   document:{getElementById:()=>status,querySelectorAll:()=>[{value:'missing'}]},
+   window:{addEventListener(){},GMBuilderAskAdminPassword:async()=>{prompts++;return cancel?null:'fixture'}},
+   fetch:async(url,opts)=>{
+     if(url.endsWith('/start')){
+       starts++;
+       const body=JSON.parse(opts.body);
+       if(body.type==='continuous')return {ok:true,json:async()=>({ok:true,token:'continuous-ticket'})};
+       assert.equal(body.type,'product-group');
+       assert.equal(opts.headers['x-gm-builder-admin-password'],'fixture');
+       const pool={query:async(sql,args)=>{
+         if(sql.startsWith('INSERT'))for(let i=1;i<args.length;i+=2)jobs.push(JSON.parse(args[i]));
+       }};
+       const res={ok:true,set(){},json(data){this.data=data}};
+       await runs.start({body,app:{locals:{pool}}},res);
+       return {ok:true,json:async()=>res.data};
+     }
+     const key=opts.headers['x-gm-run'];
+     if(url.endsWith('/finish'))finished.push(key);
+     else if(url.endsWith('/next'))requests.push(key);
+     else throw Error(url);
+     return {ok:true,status:200,json:async()=>({ok:true,done:true,items:[]})};
+   }};
+ vm.createContext(ctx);
+ for(const file of ['RUN','RUNTIME_CONFIG']){
+   vm.runInContext(fs.readFileSync(require.resolve('../public/builder/GM_BUILDER_'+file+'.js'),'utf8'),ctx);
+ }
+ vm.runInContext('loadProductFillProgress=async()=>{};readPcProductCursor=()=>({});checkpointPcProductCursor=()=>{};',ctx);
+ const rows=new Map(langs.map(lang=>[lang,{status:{},start:{},stop:{},message:{},first:{},updateAllButtons(){}}]));
+ const click=()=>ctx.startAllProductLanguages(rows,()=>{});
+ await Promise.all([click(),click()]);
+ assert.equal(prompts,1);assert.equal(starts,1);
+ assert.deepEqual(jobs.map(j=>j.lang),langs);
+ assert.equal(new Set(requests).size,24,JSON.stringify([...rows.values()][0]));
+ assert.deepEqual(finished.sort(),requests.sort());
+ cancel=true;await click();assert.equal(prompts,2);assert.equal(starts,1);
+ cancel=false;
+ ctx.pcAutoLoop=async run=>{assert.equal(run.token,'continuous-ticket');continuous++;run.stopping=true};
+ await ctx.requestProductFillManual('auto');
+ assert.equal(prompts,3);assert.equal(starts,2);assert.equal(continuous,1);
+ assert.equal(finished.at(-1),'continuous-ticket');
+ assert.equal(require('../routes/builder/admin_reauth').protectedOperation({method:'POST',path:gatePath,body:{type:'product-group'}}),true);
+});

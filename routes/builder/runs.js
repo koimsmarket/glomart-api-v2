@@ -82,7 +82,26 @@ function failure(res,e){
 async function start(req,res){
   res.set('Cache-Control','no-store');
   try{
-    const job=scope(req.body,fill().scanLanguages);
+    const languages=fill().scanLanguages;
+    if(req.body?.type==='product-group'){
+      const {langs,filters}=req.body;
+      if(!Array.isArray(langs)||!langs.length||langs.length>languages.length||
+         new Set(langs).size!==langs.length||!langs.every(l=>languages.includes(l)))denied();
+      const tickets={},params=[];
+      const values=langs.map((lang,i)=>{
+        const priority=languages.indexOf(lang)<9?1:2;
+        const job=scope({type:'product',priority,lang,filters},languages);
+        const token=randomBytes(32).toString('hex');
+        tickets[lang]=token;
+        params.push(hash(token),JSON.stringify(job));
+        return '($'+(2*i+1)+',$'+(2*i+2)+')';
+      });
+      const pool=req.app.locals.pool;
+      await pool.query("DELETE FROM "+table+" WHERE last_used <= now()-interval '24 hours'");
+      await pool.query('INSERT INTO '+table+' (token_hash,scope) VALUES '+values.join(','),params);
+      return res.json({ok:true,tickets});
+    }
+    const job=scope(req.body,languages);
     const token=randomBytes(32).toString('hex'),db=req.app.locals.pool;
     await db.query("DELETE FROM "+table+" WHERE last_used <= now()-interval '24 hours'");
     await db.query('INSERT INTO '+table+' (token_hash,scope) VALUES ($1,$2)',[hash(token),JSON.stringify(job)]);

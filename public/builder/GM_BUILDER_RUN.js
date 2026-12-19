@@ -9,7 +9,9 @@ async function beginBuilderRun(scope){
   const res=await fetch('/api/gm/builder/runs/start',{method:'POST',headers,credentials:'same-origin',
     body:JSON.stringify(scope),signal:AbortSignal.timeout(30000)});
   const data=await res.json();
-  if(!res.ok||!data.ok||!data.token)throw Object.assign(Error(data.error||'작업 승인 실패'),{status:res.status});
+  if(scope.type==='product-group'&&res.ok&&data.ok&&
+     scope.langs.every(l=>/^[a-f0-9]{64}$/.test(data.tickets?.[l])))return data.tickets;
+  if(!res.ok||!data.ok||!data.token||scope.type==='product-group')throw Object.assign(Error(data.error||'작업 승인 실패'),{status:res.status});
   return data.token;
 }
 function workRequest(token,action,body,signal){
