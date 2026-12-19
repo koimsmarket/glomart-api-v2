@@ -142,14 +142,21 @@ async function nextPc(pool, input) {
   const job=jobs[slot];
   const filter=filters[phase];
   if(filter==='missing'){
-    const {rows,done}=await missingScan.nextMissing(pool,target,position,cutoff);
+    let source=input?.fillPhrases===true?(input.missingSource==='en'?'en':'ko'):null;
+    let page=await missingScan.nextMissing(pool,target,position,cutoff,source);
+    if(page.done&&source==='ko'&&target!=='en'){
+      source='en';
+      page=await missingScan.nextMissing(pool,target,null,cutoff,source);
+    }
+    const {rows,done}=page;
     if(!done){
+      if(source)cursor.missingSource=source;
       const last=rows.at(-1);
       if(last)cursor.missingPosition=[last.registered_at,last.type,last.mall_code,last.source_id];
       else if(position)cursor.missingPosition=position;
       return {done:false,priority,items:rows.map(row=>({...row,missing:[target]})),
         languages:[target],filter,found:rows.length,cursor,firstProduct:rows[0]?.source_text||null,
-        scanning:!rows.length};
+        scanning:!rows.length,batchReason:page.reason};
     }
   }else{
     const rows=await scan(pool,job.source,{...cursor,mall:job.mall},target,filter);

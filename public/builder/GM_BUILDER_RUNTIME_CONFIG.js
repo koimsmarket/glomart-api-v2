@@ -260,6 +260,7 @@ function parseProductTags(data, count) {
 })();
 
 async function pcProductRequest(action,body,run,status){
+  if(action==='next'&&body.cursor)body={...body,cursor:{...body.cursor,fillPhrases:true}};
   const stage=action==='next'?'서버 번역 대상 조회':'서버 번역 결과 저장';
   for(let attempt=0;attempt<3;attempt++){
     let failure;
@@ -394,8 +395,12 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
     // all saves finish. Retry waits remain serial and share the original stop logic.
     const translateGroup=group=>productPcTranslation.translate(group,lang,undefined,{run,plain:retrying&&group.length===1});
     let ahead=null,pageSaved=0;
+    const reason={length:'요청 길이 제한',rows:'원본 400건 한도',end:'원문 언어별 마지막 묶음'}[batch.batchReason];
     const describe=group=> (retrying?'누락 재번역':'PC 번역')+' · '+(productFillLangNames[lang]||lang)+
-      ' · 대상 '+candidates.length+'건 · 요청 '+group.length+'문구 · 이번 묶음 저장 '+pageSaved+'건 · 누적 '+run.saved+'건';
+      ' · 대상 '+candidates.length+'건 · 요청 '+group.length+'문구'+
+      (!retrying&&group.length<100&&reason?' ('+reason+')':'')+
+      ' · 이번 묶음 저장 '+pageSaved+'건 · 누적 '+run.saved+'건 · 기존값 등 제외 '+(run.skipped-run.rejected)+
+      '건 · 거절 '+run.rejected+'건 · 미확인 '+run.unconfirmed+'건';
     while(pending.length&&!run.stopping){
       const phrases=pending.shift();
       status.textContent=describe(phrases);
@@ -439,10 +444,12 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
         }));
       });
       if(items.length){
-        const save=()=>pcProductRequest('save',{lang,items,firstProduct:batch.firstProduct,filter:batch.filter},run,status);
+        // A single phrase may fan out to many source rows. Keep the authorized
+        // save limit and account for each successful chunk exactly once.
+        const save=chunk=>pcProductRequest('save',{lang,items:chunk,firstProduct:batch.firstProduct,filter:batch.filter},run,status);
         // Apply the same bounded save retry to single-language and group runs.
         // DB save is idempotent for already translated language values.
-        const saving=retrySinglePcOperation(save,run,status);
+        const saving=retrySinglePcOperation(()=>save(items.slice(0,100)),run,status);
         const next=pending[0];
         if(next&&!run.stopping){
           // Attach both handlers immediately, even if saving fails or is cancelled.
@@ -450,19 +457,21 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
             .then(texts=>({texts}),error=>({error}));
           status.textContent=describe(next)+' · 이전 결과 '+items.length+'건 저장 중';
         }else if(!run.stopping)status.textContent=describe(phrases)+' · '+items.length+'건 저장 중';
-        const result=await saving;
-        if(!result)break;
-        run.saved+=Number(result.saved||0);
-        pageSaved+=Number(result.saved||0);
-        if(!run.stopping)status.textContent=describe(next||phrases);
-        if(retrying)run.unconfirmed=Math.max(0,run.unconfirmed-Number(result.saved||0));
-        run.skipped+=Number(result.skipped||0);
-        run.rejected+=Number(result.rejected||0);
-        if(result.rejectReasons){
-          run.rejectReasons??={};
-          for(const [code,value] of Object.entries(result.rejectReasons))
-            run.rejectReasons[code]=(run.rejectReasons[code]||0)+Number(value||0);
-          status.textContent+=' · 저장 제외 사유 '+Object.entries(run.rejectReasons).map(([code,n])=>code+':'+n).join(', ');
+        for(let i=0;i<items.length;i+=100){
+          const result=await (i===0?saving:retrySinglePcOperation(()=>save(items.slice(i,i+100)),run,status));
+          if(!result)return;
+          run.saved+=Number(result.saved||0);
+          pageSaved+=Number(result.saved||0);
+          if(retrying)run.unconfirmed=Math.max(0,run.unconfirmed-Number(result.saved||0));
+          run.skipped+=Number(result.skipped||0);
+          run.rejected+=Number(result.rejected||0);
+          if(!run.stopping)status.textContent=describe(next||phrases);
+          if(result.rejectReasons&&Object.keys(result.rejectReasons).length){
+            run.rejectReasons??={};
+            for(const [code,value] of Object.entries(result.rejectReasons))
+              run.rejectReasons[code]=(run.rejectReasons[code]||0)+Number(value||0);
+            status.textContent+=' · 저장 제외 사유 '+Object.entries(run.rejectReasons).map(([code,n])=>code+':'+n).join(', ');
+          }
         }
       }
     }

@@ -1,7 +1,7 @@
 'use strict';
 const optionTextSql=require('./i18n_option_text');
 
-const {norm,origin}=require('./i18n_source_sync');
+const {LANGS,norm,origin}=require('./i18n_source_sync');
 const workers=new WeakMap();
 const control='public.gm_scan_control';
 
@@ -59,9 +59,13 @@ async function partition(db,job,keys,languages,counters,progress){
     // A single source_id may change its translation key across batch boundaries.
     // Remove its old contribution even if the old-key event is in a later batch.
     const previous=await db.query(`DELETE FROM public.gm_scan_inventory
-      WHERE kind=$1 AND mall=$2 AND (key=ANY($3::text[]) OR source_id IN (
-        SELECT ${id} FROM public.${source.table} s WHERE s.mall_code=$2 AND (${key})=ANY($3::text[])
-      )) RETURNING *`,[kind,mall,keys]);
+      WHERE kind=$1 AND mall=$2 AND key=ANY($3::text[]) RETURNING *`,[kind,mall,keys]);
+    // Use the source index separately for rows that changed their translation key.
+    const moved=await db.query(`DELETE FROM public.gm_scan_inventory i
+      USING public.${source.table} s
+      WHERE i.kind=$1 AND i.mall=$2 AND s.mall_code=$2 AND (${key})=ANY($3::text[])
+        AND i.source_id=${id} RETURNING i.*`,[kind,mall,keys]);
+    previous.rows.push(...moved.rows);
     for(const item of previous.rows)adjust(counters,kind,item,-1);
     total-=previous.rows.length;
     await db.query(`DELETE FROM public.gm_builder_missing WHERE kind=$1 AND mall_code=$2
@@ -103,10 +107,10 @@ async function partition(db,job,keys,languages,counters,progress){
 }
 
 const fields=['product_translated','product_missing','product_refresh','option_translated','option_missing','option_refresh'];
-async function reconcile(db,jobs,languages,full,includeSources,progress){
+async function reconcile(db,jobs,languages,full,includeSources,progress,limit){
   const dirty=full?[]:(await db.query(`DELETE FROM public.gm_scan_changes WHERE id IN
-    (SELECT id FROM public.gm_scan_changes WHERE ($1 OR saved) ORDER BY id LIMIT 2000)
-    RETURNING kind,mall,key`,[includeSources])).rows;
+    (SELECT id FROM public.gm_scan_changes WHERE ($1 OR saved) ORDER BY id LIMIT $2)
+    RETURNING kind,mall,key`,[includeSources,limit])).rows;
   if(full){
     // REPEATABLE READ deletes only events in this snapshot. Later commits survive.
     await db.query('DELETE FROM public.gm_scan_changes');
@@ -185,14 +189,15 @@ async function run(pool,jobs,languages){
     };
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
     await db.query("SET LOCAL statement_timeout='90s'");
-    const changed=await reconcile(db,jobs,languages,full,includeSources,progress);
+    const limit=state.error?.endsWith(': 57014')&&!full?200:2000;
+    const changed=await reconcile(db,jobs,languages,full,includeSources,progress,limit);
     await db.query('COMMIT');
     await db.query(`UPDATE ${control} SET running=NULL,finished=now(),progress=$1,
       requested=CASE WHEN $2 THEN false ELSE requested END,
       last_full=CASE WHEN $2 THEN now() ELSE last_full END,
       last_auto=CASE WHEN $2 OR $3 THEN NULL WHEN $4 THEN now() ELSE last_auto END,
       error=CASE WHEN error LIKE ($5::text||':%') THEN NULL ELSE error END`,
-    [JSON.stringify(stats),full,changed===2000,includeSources,mode]);
+    [JSON.stringify(stats),full,changed===limit,includeSources,mode]);
   }catch(e){
     if(mode){
       try{
@@ -256,16 +261,51 @@ async function status(pool){
   return {...s,byType:s.last_full?s.totals:{},counts:s.last_full?s.counts:[],total_at:s.finished};
 }
 
-async function nextMissing(pool,lang,position,cutoff){
-  // Never rewind within a pass. Rejected items remain available for the next run.
-  const {rows}=await pool.query(`
-    SELECT kind AS type,mall_code,source_id,code,original AS source_text,registered_at::text AS registered_at
-    FROM public.gm_builder_missing
-    WHERE langs @> ARRAY[$1::text] AND registered_at <= $2::timestamp
-      AND (registered_at,kind,mall_code,source_id)>($3::timestamp,$4::text,$5::text,$6::text)
-    ORDER BY registered_at,kind,mall_code,source_id LIMIT 100`,
-    [lang,cutoff,...(position||['-infinity','','',''])]);
-  return {rows,done:!rows.length};
+// Keep the client's reserved translation markers out of the phrase budget.
+// These rows still reach the client so they are counted as unconfirmed.
+const reservedTag=/[\[［【]\s*(?:GM\s*)?[0-9０-９०-९٠-٩۰-۹০-৯๐-๙០-៩၀-၉໐-໙෦-෯᠐-᠙႐-႙]{4}\s*[\]］】]/i;
+async function nextMissing(pool,lang,position,cutoff,source=null){
+  if(!LANGS.includes(lang)||lang==='ko')throw Error('INVALID_LANGUAGE');
+  // Only advance past consumed rows. The scan snapshot can lag committed translations.
+  const rows=[], unique=new Set();
+  const overhead=('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl='+
+    ({zh:'zh-CN',tw:'zh-TW'}[lang]||lang)+'&dt=t&q=').length;
+  let chars=0,bytes=overhead;
+  const sourceFilter=source==='ko'?"AND q.original COLLATE \"C\" ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]'":
+    source==='en'?"AND q.original COLLATE \"C\" ~ '^[ -~]+$'":'';
+  for(;;){
+    const page=await pool.query(`
+      SELECT q.kind AS type,q.mall_code,q.source_id,q.code,q.original AS source_text,q.registered_at::text AS registered_at
+      FROM public.gm_builder_missing q
+      WHERE q.langs @> ARRAY[$1::text] AND q.registered_at <= $2::timestamp
+        AND (q.registered_at,q.kind,q.mall_code,q.source_id)>($3::timestamp,$4::text,$5::text,$6::text)
+        ${sourceFilter}
+        AND CASE q.kind WHEN 'PRODUCT' THEN NOT EXISTS (
+          SELECT 1 FROM public.gm_product_translation t WHERE t.mall_code=q.mall_code
+            AND t.product_id=q.translation_code AND t."${lang}" ~ '[^[:space:]]')
+        WHEN 'OPTION' THEN NOT EXISTS (
+          SELECT 1 FROM public.gm_option_translation t WHERE t.mall_code=q.mall_code
+            AND t.pi_vi=q.translation_code AND t."${lang}" ~ '[^[:space:]]')
+        ELSE false END
+      ORDER BY q.registered_at,q.kind,q.mall_code,q.source_id LIMIT 100`,
+      [lang,cutoff,...(position||['-infinity','','',''])]);
+    for(const row of page.rows){
+      if(source&&!unique.has(row.source_text)&&!reservedTag.test(row.source_text)){
+        const part=(unique.size?'\n':'')+'['+(1001+unique.size)+'] '+row.source_text;
+        const encoded=encodeURIComponent(part).length;
+        const newline=unique.size?1:0;
+        if(part.length-newline<=4000&&overhead+encoded-3*newline<=12000){
+          if(chars+part.length>4000||bytes+encoded>12000)return {rows,done:false,reason:'length'};
+          chars+=part.length;bytes+=encoded;unique.add(row.source_text);
+        }
+      }
+      rows.push(row);
+      if(unique.size===100)return {rows,done:false};
+      if(rows.length===400)return {rows,done:false,reason:'rows'};
+      position=[row.registered_at,row.type,row.mall_code,row.source_id];
+    }
+    if(!source||page.rows.length<100)return {rows,done:!rows.length,reason:source?'end':undefined};
+  }
 }
 
 module.exports={classify,evaluate,nextMissing,request,status,startWorker,run,
