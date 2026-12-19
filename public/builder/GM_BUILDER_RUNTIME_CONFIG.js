@@ -261,8 +261,15 @@ function parseProductTags(data, count) {
 
 async function pcProductRequest(action,body,run,status){
   if(action==='next'&&body.cursor){
-    return withProductLookup(run,status,()=>sendProductRequest(action,
-      {...body,cursor:{...body.cursor,fillPhrases:true}},run,status));
+    let continuation;
+    do{
+      const page=await withProductLookup(run,status,()=>sendProductRequest(action,
+        {...body,cursor:{...body.cursor,fillPhrases:true},pack100:true,continuation},run,status));
+      if(!page?.continuation||run.stopping)return page;
+      continuation=page.continuation;
+      status.textContent='미번역 문구 모으는 중 · '+page.phraseCount+'/100 · 누적 저장 '+run.saved+'건';
+    }while(!run.stopping);
+    return null;
   }
   const result=await sendProductRequest(action,body,run,status);
   if(action==='save'&&body.items&&result.saved>0){
@@ -275,7 +282,7 @@ let productLookups=0;
 const lookupWaiters=[];
 async function withProductLookup(run,status,work){
   if(productLookups>=3){
-    status.textContent='번역 대상 조회 대기 · 누적 저장 '+run.saved+'건';
+    if(!status.textContent?.startsWith('미번역 문구 모으는 중'))status.textContent='번역 대상 조회 대기 · 누적 저장 '+run.saved+'건';
     await new Promise(resolve=>lookupWaiters.push(resolve));
   }else productLookups++;
   try{return run.stopping?null:await work();}
@@ -419,9 +426,11 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
     // all saves finish. Retry waits remain serial and share the original stop logic.
     const translateGroup=group=>productPcTranslation.translate(group,lang,undefined,{run,plain:retrying&&group.length===1});
     let ahead=null,pageSaved=0;
-    const reason={length:'요청 길이 제한',rows:'원본 400건 한도',window:'조회 범위 한도',end:'원문 언어별 마지막 묶음'}[batch.batchReason];
+    const phraseCount=groups.reduce((n,g)=>n+g.length,0);
+    const reason=groups.length>1?'요청 길이 제한':
+      {length:'요청 길이 제한',rows:'원본 건수 한도',window:'조회 범위 한도',end:'원문 언어별 마지막 묶음'}[batch.batchReason];
     const describe=group=> (retrying?'누락 재번역':'PC 번역')+' · '+(productFillLangNames[lang]||lang)+
-      ' · 대상 '+candidates.length+'건 · 요청 '+group.length+'문구'+
+      ' · 원본 '+candidates.length+'건 · 묶음 '+phraseCount+'문구 · 실제 요청 '+group.length+'문구'+
       (!retrying&&group.length<100&&reason?' ('+reason+')':'')+
       ' · 이번 묶음 저장 '+pageSaved+'건 · 누적 '+run.saved+'건 · 기존값 등 제외 '+(run.skipped-run.rejected)+
       '건 · 거절 '+run.rejected+'건 · 미확인 '+run.unconfirmed+'건';
@@ -943,6 +952,13 @@ function pcAdminAuthError(response,result,stage){
   return null;
 }
 let productSaveVersion=0,productCompleted=0;
+const recentProductSaves=[];
+function recentProductRate(saved=0,now=Date.now()){
+  if(saved>0)recentProductSaves.push({now,saved:Number(saved)});
+  while(recentProductSaves.length&&recentProductSaves[0].now<=now-60000)recentProductSaves.shift();
+  const total=recentProductSaves.reduce((sum,entry)=>sum+entry.saved,0);
+  return ' · 이 탭 최근 60초 저장 '+total.toLocaleString('ko-KR')+'건';
+}
 const shownCounts=new Map();
 const countFields=['translatedProducts','translatedOptions','products','options','refreshProducts','refreshOptions'];
 function reconcileShownCounts(rows,scan){
@@ -967,7 +983,7 @@ function showProductSave(body,result){
   const {lang,filter}=body;
   productSaveVersion++;
   productCompleted=Math.max(productCompleted,Number(result.completed??(productCompleted+result.saved)));
-  document.getElementById('gmProductFillActivity').textContent='PC에서 번역 · 누적 저장 완료 '+productCompleted.toLocaleString('ko-KR')+'건';
+  document.getElementById('gmProductFillActivity').textContent='PC에서 번역 · 누적 저장 완료 '+productCompleted.toLocaleString('ko-KR')+'건'+recentProductRate(result.saved);
   if(result.activityAt)document.getElementById('gmProductFillLast').textContent=
     '최근 저장 · '+(productFillLangNames[lang]||lang)+' · '+result.saved+'건 · '+productFillTime(result.activityAt);
   const row=shownCounts.get(lang);
@@ -1006,7 +1022,7 @@ async function loadProductFillProgress(){
     const progress=data.progress||{};
     const count=value=>Number(value||0).toLocaleString('ko-KR');
     productCompleted=Math.max(productCompleted,Number(progress.completed||0));
-    activity.textContent='PC에서 번역 · 누적 저장 완료 '+count(productCompleted)+'건';
+    activity.textContent='PC에서 번역 · 누적 저장 완료 '+count(productCompleted)+'건'+recentProductRate();
     const last=document.getElementById('gmProductFillLast');
     if(version===productSaveVersion)last.textContent=progress.trigger==='PC'&&data.activityAt?
       '최근 저장 · '+(productFillLangNames[progress.lang]||progress.lang)+' · '+count(progress.saved)+'건 · '+productFillTime(data.activityAt):'';

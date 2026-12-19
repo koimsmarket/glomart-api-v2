@@ -108,7 +108,7 @@ async function status(pool) {
 
 const jobs = ['CPKR','ALKR'].flatMap(mall => SOURCES.map(source => ({ source, mall })));
 
-async function nextPc(pool, input) {
+async function nextPc(pool, input, carry=null) {
   const priority = input?.priority ?? 1;
   const slot = input?.slot ?? 0;
   const code = input?.code ?? '';
@@ -145,10 +145,10 @@ async function nextPc(pool, input) {
   const filter=filters[phase];
   if(filter==='missing'){
     let source=input?.fillPhrases===true?(input.missingSource==='en'?'en':'ko'):null;
-    let page=await missingScan.nextMissing(pool,target,position,cutoff,source);
+    let page=await missingScan.nextMissing(pool,target,position,cutoff,source,carry);
     if(page.done&&source==='ko'&&target!=='en'){
       source='en';
-      page=await missingScan.nextMissing(pool,target,null,cutoff,source);
+      page=await missingScan.nextMissing(pool,target,null,cutoff,source,carry);
     }
     const {rows,done}=page;
     if(!done){
@@ -159,7 +159,7 @@ async function nextPc(pool, input) {
       else if(position)cursor.missingPosition=position;
       return {done:false,priority,items:rows.map(row=>({...row,missing:[target]})),
         languages:[target],filter,found:rows.length,cursor,firstProduct:rows[0]?.source_text||null,
-        scanning:!rows.length,batchReason:page.reason};
+        scanning:!rows.length,batchReason:page.reason,phraseCount:page.phraseCount};
     }
   }else{
     const rows=await scan(pool,job.source,{...cursor,mall:job.mall},target,filter);
@@ -192,24 +192,43 @@ async function savePc(pool, input) {
   const byType = { PRODUCT: 0, OPTION: 0 };
   let saved = 0, skipped = 0, rejected = 0, progress;
   const rejectReasons = Object.create(null);
+  // Use the same lock order across languages. Release the connection between
+  // small transactions so customer reads and other languages can make progress.
+  const key=item=>[item.type,item.mall_code,item.code].join(':');
+  const ordered=[...items].sort((a,b)=>key(a)<key(b)?-1:key(a)>key(b)?1:0);
   try {
-    for (const item of items) {
-      try {
-        const result = await save(pool, {
-          ...item, known_mask: 0, translations: [{ lang, text: item.text, source: 'ON', engine: 'G' }]
-        }, filter===undefined?{onlyMissing:true}:{
-          onlyMissing:filter==='missing',
-          acceptExisting:(row,original)=>classify(row,original,lang)===filter
-        });
-        saved += result.changed;
-        byType[item.type] += result.changed;
-        if (!result.changed) skipped++;
-      } catch (error) {
-        if (!skipCodes.has(error.code)) throw error;
-        skipped++;
-        rejected++;
-        rejectReasons[error.code] = (rejectReasons[error.code] || 0) + 1;
-      }
+    for(let i=0;i<ordered.length;i+=10){
+      const client=await pool.connect();
+      const committed={PRODUCT:0,OPTION:0};
+      let discard=false;
+      try{
+        await client.query('BEGIN');
+        for(const item of ordered.slice(i,i+10)){
+          try{
+            const result=await save(pool,{
+              ...item,known_mask:0,translations:[{lang,text:item.text,source:'ON',engine:'G'}]
+            },{
+              client,onlyMissing:filter===undefined||filter==='missing',
+              acceptExisting:filter===undefined?null:(row,original)=>classify(row,original,lang)===filter
+            });
+            committed[item.type]+=result.changed;
+            if(!result.changed)skipped++;
+          }catch(error){
+            // Only source validation errors raised before a write are skippable.
+            if(!skipCodes.has(error.code))throw error;
+            skipped++;
+            rejected++;
+            rejectReasons[error.code]=(rejectReasons[error.code]||0)+1;
+          }
+        }
+        await client.query('COMMIT');
+        saved+=committed.PRODUCT+committed.OPTION;
+        byType.PRODUCT+=committed.PRODUCT;
+        byType.OPTION+=committed.OPTION;
+      }catch(error){
+        try{await client.query('ROLLBACK');}catch{discard=true;}
+        throw error;
+      }finally{client.release(discard);}
     }
   } finally {
     if (saved) missingScan.notify(pool);

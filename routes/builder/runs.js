@@ -69,7 +69,7 @@ function validate(job,step,b,batch){
        (c.priority!==job.priority||(c.lang??null)!==job.lang))denied();
     return;
   }
-  if(step!=='save'||!job.languages.includes(b.lang)||!job.filters.includes(b.filter)||
+  if(step!=='save'||!Array.isArray(batch)||!job.languages.includes(b.lang)||!job.filters.includes(b.filter)||
      !Array.isArray(b.items)||!b.items.length||b.items.length>100||
      !b.items.every(i=>i&&batch.includes(productKey(i,b.lang,b.filter))))denied();
 }
@@ -109,6 +109,26 @@ async function start(req,res){
     await db.query('INSERT INTO '+table+' (token_hash,scope) VALUES ($1,$2)',[hash(token),JSON.stringify(job)]);
     res.json({ok:true,token});
   }catch(e){failure(res,e)}
+}
+// A partial page stays on the authorized ticket. Only the opaque continuation
+// travels to the browser. Never accept candidate rows supplied by the client.
+async function productPage(service,db,job,b,previous){
+  const pack=b.pack100===true&&b.cursor.fillPhrases===true;
+  let cursor=b.cursor,carry=pack?[]:null;
+  if(b.continuation){
+    if(!pack||!previous?.continuation||previous.continuation!==b.continuation)denied();
+    cursor=previous.cursor;
+    validate(job,'next',{cursor},[]);
+    carry=previous.items;
+  }
+  const result=await service.nextPc(db,cursor,carry);
+  if(result.invalid)return {result};
+  if(pack&&result.batchReason==='window'&&result.items.length){
+    const continuation=randomBytes(16).toString('hex');
+    const batch={continuation,items:result.items,cursor:{...result.cursor,fillPhrases:true}};
+    return {batch,result:{continuation,phraseCount:result.phraseCount}};
+  }
+  return {result,batch:allowedBatch(job,result)};
 }
 async function step(req,res){
   res.set('Cache-Control','no-store');
@@ -153,9 +173,12 @@ async function step(req,res){
     }else{
       const smart=job.type==='smartfit',service=smart?require('../../services/smartfit/pc_translation'):fill();
       if(action==='next'){
-        result=await service.nextPc(db,smart?b:b.cursor);
+        let keys;
+        if(smart){
+          result=await service.nextPc(db,b);
+          if(!result.invalid)keys=allowedBatch(job,result);
+        }else ({result,batch:keys}=await productPage(service,db,job,b,row.batch));
         if(!result.invalid){
-          const keys=allowedBatch(job,result);
           const updated=await db.query('UPDATE '+table+' SET batch=$2,last_used=now() WHERE token_hash=$1',[key,JSON.stringify(keys)]);
           if(!updated.rowCount)return res.status(403).json({ok:false,error:'RUN_ENDED'});
         }
@@ -165,4 +188,4 @@ async function step(req,res){
     return res.json({ok:true,...result});
   }catch(e){failure(res,e)}
 }
-module.exports={start,step,scope,validate,allowedBatch};
+module.exports={start,step,scope,validate,allowedBatch,productPage};

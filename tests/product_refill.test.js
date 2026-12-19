@@ -19,7 +19,7 @@ function fixture(texts){
     assert.equal(sql.split('t."'+lang+'"').length,3);
     after.push(+last);
     assert.ok(sql.indexOf('LIMIT $7')<sql.indexOf('gm_product_translation'));
-    assert.equal(limit,400);
+    assert.ok([100,400].includes(limit));
     return {rows:data.slice(+last,+last+limit).map(r=>({...r,needed:!saved.has(r.code)&&
       (!source||(source==='en'?/^[ -~]+$/.test(r.source_text):/[가-힣]/.test(r.source_text)))}))};
   }};
@@ -133,4 +133,93 @@ test('save ACK updates visible totals, refresh, product and option separately; p
   const final={...baseline,products:35,translatedProducts:107,options:28,translatedOptions:82,refreshProducts:8};
   poll([final],{saved_pending:false});
   assert.deepEqual(rows.get('en'),final);
+});
+test('rolling rate expires only successful saves outside the last minute',()=>{
+  const rate=new Function(src.slice(src.indexOf('const recentProductSaves='),src.indexOf('const shownCounts='))+';return recentProductRate')();
+  rate(7,0);assert.match(rate(93,30000),/100건$/);
+  assert.match(rate(0,60000),/93건$/);
+  assert.match(rate(0,90000),/ 0건$/);
+});
+const runs=require('../routes/builder/runs');
+async function simulateRequests(texts,stale){
+  const db=fixture(texts);
+  for(const n of stale)db.saved.add(String(n));
+  const job=runs.scope({type:'product',priority:1,lang:'en',filters:['missing']},fill.scanLanguages);
+  const log=[],sent=[],stored=[];
+  let ticket=[];
+  async function workRequest(token,action,b){
+    runs.validate(job,action,b,ticket);
+    if(action==='next'){
+      const next=await runs.productPage(fill,db,job,b,ticket);
+      ticket=JSON.parse(JSON.stringify(next.batch));
+      if(next.result.continuation){
+        log.push('carry '+next.result.phraseCount);
+        assert.throws(()=>runs.validate(job,'save',{lang:'en',filter:'missing',items:[ticket.items[0]]},ticket),/DENIED/);
+        await assert.rejects(runs.productPage(fill,db,job,{...b,continuation:'wrong'},ticket),/DENIED/);
+      }
+      return {ok:true,json:async()=>({ok:true,...next.result})};
+    }
+    stored.push(...b.items);
+    return {ok:true,json:async()=>({ok:true,saved:b.items.length})};
+  }
+  async function transport(url){
+    assert.ok(url.length<=12000);
+    const text=new URL(url).searchParams.get('q');
+    assert.ok(text.length<=4000);
+    const parts=text.split('\n');
+    log.push('send '+parts.length);sent.push(...parts);
+    return {ok:true,json:async()=>[[[text]]]};
+  }
+  const code=src.slice(src.indexOf('const productPcTranslation='),src.indexOf('let pcGoogleTranslationHalted'));
+  const api=new Function('workRequest','fetch','productFillLangNames','showProductSave',
+    'let pcGoogleTranslationHalted=false;'+code+';return {pcProductRequest,translatePcProductBatch}')(workRequest,transport,{},()=>{});
+  const run={token:'x',lang:'en',saved:0,skipped:0,rejected:0,unconfirmed:0},status={};
+  let cursor=start;
+  for(let i=0;i<30;i++){
+    const page=await api.pcProductRequest('next',{cursor},run,status);
+    if(page.done)return {log,sent,stored,run};
+    await api.translatePcProductBatch(page,run,status,cursor);
+    cursor=page.cursor;
+  }
+  throw Error('cursor did not finish');
+}
+test('actual request builder carries 5 across two sparse windows, sends 100, then 7 at EOF',async()=>{
+  const texts=Array.from({length:1902},(_,i)=>'값'+i);
+  const r=await simulateRequests(texts,Array.from({length:1795},(_,i)=>i+6));
+  assert.deepEqual(r.log,['carry 5','carry 5','send 100','send 7']);
+  assert.equal(r.run.saved,107);
+  assert.equal(new Set(r.stored.map(item=>item.code)).size,107);
+});
+test('100 long phrases are split only in transport and all are saved',async()=>{
+  const r=await simulateRequests(Array.from({length:100},(_,i)=>'상품'.repeat(24)+i),[]);
+  assert.equal(r.sent.length,100);assert.ok(r.log.length>1);
+  assert.equal(r.run.saved,100);
+});
+test('2400 short phrases send exactly 24 requests',async()=>{
+  const r=await simulateRequests(Array.from({length:2400},(_,i)=>'옵션'+i),[]);
+  assert.deepEqual(r.log,Array(24).fill('send 100'));
+  assert.equal(r.run.saved,2400);
+});
+test('100 saves use 10 commits and a failed transaction does not add to progress',async()=>{
+  for(const fail of [false,true]){
+    let commits=0,rollbacks=0,connections=0,progress=0;
+    const db={async connect(){connections++;return db},release(){},async query(sql,args){
+      if(sql.includes('FOR SHARE'))return {rows:[{product_name:'현미'}]};
+      if(sql.includes('FOR UPDATE'))return {rows:[{ko:'현미',source_lang:'ko'}]};
+      if(sql==='COMMIT'){
+        if(fail&&commits===2)throw Error('transaction failed');
+        commits++;
+      }
+      if(sql==='ROLLBACK')rollbacks++;
+      if(sql.includes('INSERT INTO gm_runtime_config'))progress=args[2];
+      return {rows:[]};
+    }};
+    const pending=fill.savePc(db,{lang:'en',filter:'missing',items:Array.from({length:100},(_,i)=>({
+      type:'PRODUCT',mall_code:'CPKR',code:String(i),source_text:'현미',text:'Rice'
+    }))});
+    if(fail)await assert.rejects(pending,/transaction failed/);
+    else assert.equal((await pending).saved,100);
+    assert.equal(progress,fail?20:100);
+    assert.equal(rollbacks,fail?1:0);assert.equal(connections,fail?3:10);
+  }
 });
