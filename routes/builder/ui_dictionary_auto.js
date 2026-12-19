@@ -327,6 +327,12 @@ function gmPendingSensitiveReason(row,raw){
   // Default bundled Guppy labels remain eligible; other values in those classes fail closed.
   if(s(row.source_file).toUpperCase()==='RUNTIME:GUPPY'){
     if(/(?:gmdictitem|gmdictmain|gmarchiveitem|gmarchivetext|gmgptitle|data-v-project-row|data-gm-translation-result|data-gm-stt-result|data-gm-tts-text|data-gpay-user-data|gmfemain|gmtmopen|gmfriendinfo|roomtext|gmrecordtreeroom|gpwthistory|gpwhitem|data-gm-dynamic|data-gm-user-data|gm-file-row|gm-file-item|data-gm-file-item|data-gm-user-category|data-gm-authored-label)/i.test(loc))return 'GUPPY_AUTHORED_ENTRY';
+    if(loc.startsWith('gpay-ledger:')){
+      const fixed=(loc==='gpay-ledger:balance'&&['잔액','잔액 확인 필요'].includes(t))||
+        (loc==='gpay-ledger:peer'&&['받는 사람','보낸 사람'].includes(t))||
+        (loc==='gpay-ledger:title'&&['선물','선물 받음','양수','양도','발행','수령','발행/수령','사용','환불','구입 신청','G-PAY 공급','고객 공급','G-PAY 수령','추가 충전','입금','신청','보유 G-PAY','거래'].includes(t));
+      if(!fixed)return 'GUPPY_LEDGER_DATA';
+    }else if(/gmledgerrow|gmledgermeta/.test(loc))return 'GUPPY_LEDGER_DATA';
     const defaults={
       gpwtopen:['포털','즐겨찾기','동영상','뉴스','방송','교육','스포츠','일반 웹','KBS 뉴스','MBC 뉴스','SBS 뉴스'],
       gmrecordtreetitle:["생활 지원", "일상생활", "일상대화", "가족·친구", "쇼핑·주문", "업무·학습"]

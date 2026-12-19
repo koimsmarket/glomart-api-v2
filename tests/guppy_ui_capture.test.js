@@ -91,3 +91,10 @@ test('simultaneous requests share a pending candidate after transaction lock',as
  assert.equal(replies[1].data.stats.reused,11);
  assert.equal(db.pending.length,11);
 });
+
+test('personal ledger only accepts fixed labels once; no amounts, recipients or raw ledger rows',async()=>{
+ const db=storage(),items=[['선물','title'],['잔액','balance'],['받는 사람','peer'],['선물 받음','title'],['잔액 1,000 G','balance'],['개인 이름','peer'],['선물','peer'],['보낸 사람','peer'],['잔액 확인 필요','balance']].map(([text,k])=>({text,locator:'gpay-ledger:'+k,page:'/guppy/',source_app:'GUPPY',source_surface:'GPAY'}));
+ items.push({text:'고객 이름',locator:'.gmLedgerRow header b',page:'/guppy/',source_app:'GUPPY'});
+ for(let i=0;i<2;i++)assert.equal((await call(capture,db,{items})).data.ok,true);
+ assert.deepEqual(db.pending.map(p=>p.source_text_ko),['선물','잔액','받는 사람','선물 받음','보낸 사람','잔액 확인 필요']);
+});
