@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
 const file=require.resolve('../routes/builder/ui_dictionary_auto'),routes={};
 const ui=require('../services/multilingual/ui/ui_dictionary_v2');
-const router={post:(p,...handlers)=>routes[p]=handlers.at(-1),use(){},get(){}};
+const router={post:(p,...handlers)=>routes[p]=handlers.at(-1),use(){},get:(p,...handlers)=>routes[p]=handlers.at(-1)};
 const loader=id=>id==='express'?{Router:()=>router,json:()=>{}}:id==='./core'?{dbFrom:req=>req.db}:id.endsWith('ui_dictionary_v2')?ui:id.endsWith('auto_publish')?{scheduleAutomation(){}}:id.startsWith('.')?{}:require(id);
 new Function('require','module','fetch',fs.readFileSync(file,'utf8'))(loader,{},async(url,opt)=>({ok:opt.headers['X-GM-Life-Token']==='valid',json:async()=>({ok:true})}));
 const capture='/api/gm/ui-dictionary/v2/runtime-capture';
@@ -21,6 +21,7 @@ function storage(old='기존 문구'){
  const [gm_code,source_text_ko,previous_text_ko,page_name,source_file,source_locator,source_type,change_type]=p;
  pending.push({pending_id:pending.length+1,gm_code,source_text_ko,previous_text_ko,page_name,source_file,source_locator,source_type,change_type});rows=pending.slice(-1);
  }
+ if(sql.startsWith('SELECT pending_id FROM gm_ui_dictionary_pending WHERE status='))rows=pending;
  if(sql.startsWith('SELECT * FROM gm_ui_dictionary_pending'))rows=pending.slice(0,1);
  return {rows,rowCount:rows.length};
  }};
@@ -97,4 +98,31 @@ test('personal ledger only accepts fixed labels once; no amounts, recipients or 
  items.push({text:'고객 이름',locator:'.gmLedgerRow header b',page:'/guppy/',source_app:'GUPPY'});
  for(let i=0;i<2;i++)assert.equal((await call(capture,db,{items})).data.ok,true);
  assert.deepEqual(db.pending.map(p=>p.source_text_ko),['선물','잔액','받는 사람','선물 받음','보낸 사람','잔액 확인 필요']);
+});
+
+test('message body and live values are never queued, but static controls and templates are',async()=>{
+ for(const path of [capture,capture.replace('/v2/','/')]){
+ const db=storage();
+ const items=[['대화 본문','div.gmDirectLongPart:161'],['대화 내용','.gmDirectLongContent'],['다운로드 중 57%','button'],['더보기 · 현재 24개','id:gmSearchMoreBtn'],['ko 언어팩 삭제','button'],['미설치 6개 전체 다운로드','button'],['전체 복사','button'],['%d명 선택','.gmGroupSheet'],['8개 언어 엔진·모델','span'],['직장·업무','.gmRecordDefaultCategory'],['개인 분류','.gmRecordDefaultCategory']].map(([text,locator])=>({text,locator,page:'/guppy/'}));
+ await call(path,db,{items});
+ assert.deepEqual(db.pending.map(r=>r.source_text_ko),['전체 복사','%d명 선택','8개 언어 엔진·모델','직장·업무']);
+ }
+});
+test('legacy pending rows blocked on list, selected approval and bulk approval',async()=>{
+ const prefix='/api/gm/builder/ui-dictionary-auto/';
+ for(const [app,text,locator,reason] of [
+ ['GUPPY','대화 내용','div.gmDirectLongPart:1','AUTHORED_CONVERSATION'],
+ ['GLOMART','더보기 · 현재 90개','id:gmSearchMoreBtn','UI_VARIABLE_INSTANCE'],
+ ['GLOMART','상품검색','h2','ALREADY_IN_DICTIONARY']]){
+ const db=storage('상품 검색');
+ db.pending.push({pending_id:1,source_text_ko:text,source_locator:locator,source_file:'RUNTIME:'+app,source_type:'RUNTIME',change_type:'NEW'});
+ const item=(await call(prefix+'pending',db,{})).data.items[0];
+ assert.equal(item.review_hold,reason);
+ if(reason==='AUTHORED_CONVERSATION')assert.equal(item.source_text_ko,'');
+ for(const auto_only of [true,false]){
+ const r=await call(prefix+'approve',db,{pending_ids:[1],auto_only});
+ assert.equal(r.data.applied,0);assert.equal(r.data.skipped[0].reason,reason);
+ }
+ assert.ok(!db.sqls.some(s=>/^(INSERT|UPDATE|DELETE)/.test(s)));
+ }
 });

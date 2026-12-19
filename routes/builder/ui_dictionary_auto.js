@@ -61,6 +61,9 @@ function gmPendingMatchKey(raw){
     if(x===old)break;
   }
   // GM_MATCH_ENGINE removeAllQuotesForMatch: comparison only; never alter inner quotes in the original text.
+  // Compare decorative status marks and spacing without changing the stored label.
+  x=x.replace(/^✓\s*/u,'').replace(/^(상품|전체)\s+(검색|게시판)$/u,'$1$2')
+     .replace(/\s+\(선택\)?$/u,'(선택');
   return gmPendingStripEdgeSymbols(x).replace(/['"\u2018\u2019\u201C\u201D]/g,'').replace(/\s+/g,' ').trim();
 }
 function gmPendingCanonicalText(raw){
@@ -293,11 +296,26 @@ router.post('/api/gm/builder/ui-dictionary-auto/pending-clean/delete-all',expres
  finally{client.release();}
 });
 
+// Same review decision for the list, selected approval and bulk promotion.
+function gmReviewHold(row,known){
+  const raw=row.source_text_ko;
+  const unsafe=gmPendingDynamicReason(row,raw)||
+    (row.source_type==='RUNTIME'||/^RUNTIME:/.test(row.source_file||'') ? gmPendingSensitiveReason(row,raw) : '');
+  if(unsafe)return unsafe;
+  if(row.change_type==='NEW'&&known.has(gmPendingMatchKey(raw)))return 'ALREADY_IN_DICTIONARY';
+  return '';
+}
 router.get('/api/gm/builder/ui-dictionary-auto/pending',async(req,res)=>{
   const db=dbFrom(req);
   try{
     const r=await db.query(`SELECT * FROM gm_ui_dictionary_pending WHERE status='PENDING' ORDER BY CASE change_type WHEN 'CHANGED' THEN 1 WHEN 'NEW' THEN 2 ELSE 3 END,last_seen_at DESC LIMIT 1000`);
-    res.json({ok:true,items:r.rows});
+    const known=new Set((await db.query("SELECT kr FROM gm_ui_dictionary WHERE active_yn='Y'")).rows.map(x=>gmPendingMatchKey(x.kr)));
+    const items=r.rows.map(row=>{
+      const review_hold=gmReviewHold(row,known);
+      if(review_hold==='AUTHORED_CONVERSATION')return {...row,review_hold,source_text_ko:'',previous_text_ko:'',review_note:null};
+      return {...row,review_hold};
+    });
+    res.json({ok:true,items});
   }catch(e){res.status(500).json({ok:false,error:String(e&&e.message||e)});}
 });
 
@@ -343,6 +361,7 @@ function gmPendingSensitiveReason(row,raw){
       bank:'은행·금융',housing:'주거·부동산',transport:'교통·여행',misc:'기타',unsorted:'미분류 기록'};
     if(loc.startsWith('guppy-record-default:')&&record[loc.slice('guppy-record-default:'.length)]!==t)return 'GUPPY_NONDEFAULT_RECORD_CATEGORY';
     if(/gpwtopen|guppy-web-default/i.test(loc)&&!defaults.gpwtopen.includes(t))return 'GUPPY_NONDEFAULT_CHANNEL';
+    if(/gmrecorddefaultcategory/i.test(loc)&&!Object.values(record).includes(t))return 'GUPPY_NONDEFAULT_RECORD_CATEGORY';
     if(/gmrecordtreetitle/i.test(loc)&&!defaults.gmrecordtreetitle.includes(t))return 'GUPPY_NONDEFAULT_RECORD_CATEGORY';
   }
   if(/(?:^|\s)[12]\d{3}[.\/-]\d{1,2}[.\/-]\d{1,2}\s+\d{1,2}:\d{2}/.test(t))return 'CALL_OR_HISTORY_TIMESTAMP';
@@ -457,6 +476,8 @@ router.post('/api/gm/builder/ui-dictionary-auto/pending-csv/upload',require('../
   const code=String(raw.gm_code||'').trim().toUpperCase(),kr=String(raw.kr||'').trim();
   if(!/^GM_\d{4,}$/.test(code)||!kr||kr.length>10000||seen.has(code))return res.status(400).json({ok:false,error:'INVALID_OR_DUPLICATE_CODE',row:i+1,code});
   seen.add(code);
+  const reason=gmPendingSensitiveReason(raw,kr)||gmPendingDynamicReason(raw,kr);
+  if(reason)return res.status(400).json({ok:false,error:reason,row:i+1});
   const row={gm_code:code,kr,page_name:String(raw.page_name||'').slice(0,240)};
   for(const lang of GM_CSV_LANGS){const value=raw[lang];if(typeof value!=='string'||!value.trim()||value.length>15000)return res.status(400).json({ok:false,error:'CSV_MISSING_TRANSLATION',row:i+1,lang});row[lang]=value;}
   clean.push(row);
@@ -556,7 +577,7 @@ router.post('/api/gm/builder/ui-dictionary-auto/pending-csv/reconcile',
        const row={gm_code:code,source_text_ko:raw,page_name:s(item.page_name),source_file:s(item.source_file)||'CSV_PENDING_RECONCILE',source_locator:s(item.source_locator).slice(0,500),source_type:s(item.source_type)||'RUNTIME'};
        // A fixed UI label with an attached variable is still a reviewable UI candidate.
        const fixedWithValue=/^(?:대화\s*설정\s*[·:]\s*[A-Za-z]{2,3}\s*↔\s*[A-Za-z]{2,3}|파일\s*보안등급\s*\d+)$/i.test(raw);
-       const rejection=gmUiStaticCapturePausedPath(row.source_file)||
+       const rejection=gmUiStaticCapturePausedPath(row.source_file)||(!fixedWithValue&&gmPendingSensitiveReason(row,raw))||
          (fixedWithValue?'':gmPendingDynamicReason(row,raw));
        if(rejection)fail(rejection);
        else if(kind==='CHANGED'&&!code)fail('CHANGED_REQUIRES_GM_CODE');
@@ -605,13 +626,8 @@ router.post('/api/gm/builder/ui-dictionary-auto/approve',express.json({limit:'1m
     for(const id of pendingIds){
       const pr=(await client.query(`SELECT * FROM gm_ui_dictionary_pending WHERE pending_id=$1 AND status='PENDING' FOR UPDATE`,[id])).rows[0];
       if(!pr)continue;
-      if(pr.source_file==='RUNTIME:GUPPY'){
-        const reason=gmPendingSensitiveReason(pr,pr.source_text_ko)||gmPendingDynamicReason({...pr,source_app:'GUPPY'},pr.source_text_ko);
-        if(reason){skipped.push({pending_id:id,reason});continue;}
-        if(!autoOnly&&pr.change_type==='NEW'&&knownKeys.has(gmPendingMatchKey(pr.source_text_ko))){
-          skipped.push({pending_id:id,reason:'ALREADY_IN_DICTIONARY'});continue;
-        }
-      }
+      const hold=gmReviewHold(pr,knownKeys);
+      if(hold){skipped.push({pending_id:id,reason:hold});continue;}
       if(autoOnly){
         const text=gmPendingCanonicalText(pr.source_text_ko);
         const key=gmPendingMatchKey(text);

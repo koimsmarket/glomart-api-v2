@@ -42,6 +42,16 @@ function dynamicNonUiReason(input,norm){
   const meta=[input.source_type,input.sourceType,input.kind,input.role,input.field,input.field_name,input.fieldName,input.semantic,input.value_type,input.valueType].map(s).join(' ').toLowerCase();
   const context=[page,surface,locator,meta].join(' ');
 
+  // Never collect the message payload. The overlay title and action buttons are UI.
+  if(/gmdirectlong(?:part|content)|gmrt(?:bubble|msg\b|messages?\b)|data-gm-authored-content/.test(locator))
+    return 'AUTHORED_CONVERSATION';
+  // Concrete instances must not create one dictionary entry per runtime value.
+  // Allow authored templates (%d, %s) and labels such as "8개 언어 엔진·모델".
+  if(/^(?:미설치\s*\d+개\s*전체 다운로드|더보기\s*·\s*현재\s*\d+개|다운로드 중\s*\(?\s*\d+|(?:번역 미완료\s*[:：]\s*)?\d+개 영역(?:\s*번역 실패|\s*·)|원본 유지 페이지\s*[:：]\s*\d+|\d+일 내 배송 예정|[a-z]{2,3}(?:[-_][a-z]{2,4})?\s*→\s*[a-z]{2,3}(?:[-_][a-z]{2,4})?\s*번역 방식 선택|[a-z]{2,3}(?:[-_][a-z]{2,4})?\s+언어팩\s*(?:삭제|다운로드)|(?:M2M-100|SMaLL-100|IndicTrans2)\s+삭제$)/iu.test(raw)||
+     /^[^%\n]+\s+ML Kit 언어팩을\s*삭제/u.test(raw))
+    return 'UI_VARIABLE_INSTANCE';
+  if(/^이미지 검색\s+이미지 검색$/.test(raw))return 'DUPLICATED_UI_LABEL';
+
   // GM_UI_CAPTURE_GUARD_V001: a positional calendar/order value is not a UI label.
   // Restrict rules by page/locator so static copy containing numerals stays valid.
   const guppyPage=/^\/guppy\/?/.test(page);
