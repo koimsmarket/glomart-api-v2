@@ -390,12 +390,25 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
     }):groups;
     if(!retrying)run.unconfirmed+=candidates.length-pending.reduce((count,phrases)=>
       count+phrases.reduce((size,phrase)=>size+phrase.items.length,0),0);
+    // Only one lookahead within the authorized page. No next-page request until
+    // all saves finish. Retry waits remain serial and share the original stop logic.
+    const translateGroup=group=>productPcTranslation.translate(group,lang,undefined,{run,plain:retrying&&group.length===1});
+    let ahead=null,pageSaved=0;
+    const describe=group=> (retrying?'누락 재번역':'PC 번역')+' · '+(productFillLangNames[lang]||lang)+
+      ' · 대상 '+candidates.length+'건 · 요청 '+group.length+'문구 · 이번 묶음 저장 '+pageSaved+'건 · 누적 '+run.saved+'건';
     while(pending.length&&!run.stopping){
       const phrases=pending.shift();
-      status.textContent=`${retrying?'누락 묶음 재번역':'PC 번역 중'} · ${batch.priority||1}순위 · ${run.batches+1}번째 묶음 · ${productFillLangNames[lang]||lang} · 저장 ${run.saved}건`;
+      status.textContent=describe(phrases);
       let texts;
       try{
-        texts=await retrySinglePcOperation(()=>productPcTranslation.translate(phrases,lang,undefined,{run,plain:retrying&&phrases.length===1}),run,status);
+        texts=await retrySinglePcOperation(async()=>{
+          if(!ahead)return translateGroup(phrases);
+          const buffered=ahead;
+          ahead=null;
+          const response=await buffered;
+          if(response.error)throw response.error;
+          return response.texts;
+        },run,status);
         if(!texts)break;
       }catch(error){
         if(error.status!==400)throw error;
@@ -429,9 +442,19 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
         const save=()=>pcProductRequest('save',{lang,items,firstProduct:batch.firstProduct,filter:batch.filter},run,status);
         // Apply the same bounded save retry to single-language and group runs.
         // DB save is idempotent for already translated language values.
-        const result=await retrySinglePcOperation(save,run,status);
+        const saving=retrySinglePcOperation(save,run,status);
+        const next=pending[0];
+        if(next&&!run.stopping){
+          // Attach both handlers immediately, even if saving fails or is cancelled.
+          ahead=Promise.resolve().then(()=>run.stopping?null:translateGroup(next))
+            .then(texts=>({texts}),error=>({error}));
+          status.textContent=describe(next)+' · 이전 결과 '+items.length+'건 저장 중';
+        }else if(!run.stopping)status.textContent=describe(phrases)+' · '+items.length+'건 저장 중';
+        const result=await saving;
         if(!result)break;
         run.saved+=Number(result.saved||0);
+        pageSaved+=Number(result.saved||0);
+        if(!run.stopping)status.textContent=describe(next||phrases);
         if(retrying)run.unconfirmed=Math.max(0,run.unconfirmed-Number(result.saved||0));
         run.skipped+=Number(result.skipped||0);
         run.rejected+=Number(result.rejected||0);
