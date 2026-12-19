@@ -253,6 +253,7 @@ async function request(pool,settings){
 
 async function status(pool){
   const {rows}=await pool.query(`SELECT c.*,
+    EXISTS(SELECT 1 FROM public.gm_scan_changes WHERE saved) AS saved_pending,
     (SELECT jsonb_object_agg(kind,jsonb_build_object('total',n,'scanned',n))
      FROM (SELECT kind,sum(total) n FROM public.gm_builder_missing_scan GROUP BY kind) totals) AS totals,
     (SELECT jsonb_agg(m ORDER BY lang) FROM public.gm_builder_missing_counts m) AS counts
@@ -271,25 +272,37 @@ async function nextMissing(pool,lang,position,cutoff,source=null){
   const overhead=('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl='+
     ({zh:'zh-CN',tw:'zh-TW'}[lang]||lang)+'&dt=t&q=').length;
   let chars=0,bytes=overhead;
-  const sourceFilter=source==='ko'?"AND q.original COLLATE \"C\" ~ '[가-힣ㄱ-ㅎㅏ-ㅣ]'":
-    source==='en'?"AND q.original COLLATE \"C\" ~ '^[ -~]+$'":'';
-  for(;;){
+  // Bound the ordered window BEFORE reading translation tables. A stale
+  // queue must never turn a single request into a full translation scan.
+  const windowSize=400;
+  for(let window=0;window<3;window++){
     const page=await pool.query(`
-      SELECT q.kind AS type,q.mall_code,q.source_id,q.code,q.original AS source_text,q.registered_at::text AS registered_at
-      FROM public.gm_builder_missing q
-      WHERE q.langs @> ARRAY[$1::text] AND q.registered_at <= $2::timestamp
-        AND (q.registered_at,q.kind,q.mall_code,q.source_id)>($3::timestamp,$4::text,$5::text,$6::text)
-        ${sourceFilter}
-        AND CASE q.kind WHEN 'PRODUCT' THEN NOT EXISTS (
-          SELECT 1 FROM public.gm_product_translation t WHERE t.mall_code=q.mall_code
-            AND t.product_id=q.translation_code AND t."${lang}" ~ '[^[:space:]]')
-        WHEN 'OPTION' THEN NOT EXISTS (
-          SELECT 1 FROM public.gm_option_translation t WHERE t.mall_code=q.mall_code
-            AND t.pi_vi=q.translation_code AND t."${lang}" ~ '[^[:space:]]')
+      WITH candidates AS MATERIALIZED (
+        SELECT kind,mall_code,source_id,code,original,registered_at,translation_code,langs
+        FROM public.gm_builder_missing
+        WHERE registered_at <= $2::timestamp
+          AND (registered_at,kind,mall_code,source_id)>($3::timestamp,$4::text,$5::text,$6::text)
+        ORDER BY registered_at,kind,mall_code,source_id LIMIT $7
+      )
+      SELECT q.kind AS type,q.mall_code,q.source_id,q.code,q.original AS source_text,q.registered_at::text AS registered_at,
+        CASE WHEN NOT ($1::text=ANY(q.langs)) THEN false
+        WHEN $8::text='ko' AND q.original COLLATE "C" !~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN false
+        WHEN $8::text='en' AND q.original COLLATE "C" !~ '^[ -~]+$' THEN false
+        WHEN q.kind='PRODUCT' THEN COALESCE((
+          SELECT t."${lang}" !~ '[^[:space:]]' FROM public.gm_product_translation t
+            WHERE t.mall_code=q.mall_code AND t.product_id=q.translation_code LIMIT 1),true)
+        WHEN q.kind='OPTION' THEN COALESCE((
+          SELECT t."${lang}" !~ '[^[:space:]]' FROM public.gm_option_translation t
+            WHERE t.mall_code=q.mall_code AND t.pi_vi=q.translation_code LIMIT 1),true)
         ELSE false END
-      ORDER BY q.registered_at,q.kind,q.mall_code,q.source_id LIMIT 100`,
-      [lang,cutoff,...(position||['-infinity','','',''])]);
+        AS needed FROM candidates q ORDER BY q.registered_at,q.kind,q.mall_code,q.source_id`,
+      [lang,cutoff,...(position||['-infinity','','','']),windowSize,source]);
     for(const row of page.rows){
+      if(!row.needed){
+        position=[row.registered_at,row.type,row.mall_code,row.source_id];
+        continue;
+      }
+      delete row.needed;
       if(source&&!unique.has(row.source_text)&&!reservedTag.test(row.source_text)){
         const part=(unique.size?'\n':'')+'['+(1001+unique.size)+'] '+row.source_text;
         const encoded=encodeURIComponent(part).length;
@@ -300,12 +313,13 @@ async function nextMissing(pool,lang,position,cutoff,source=null){
         }
       }
       rows.push(row);
-      if(unique.size===100)return {rows,done:false};
+      if(unique.size===100||(!source&&rows.length===100))return {rows,done:false};
       if(rows.length===400)return {rows,done:false,reason:'rows'};
       position=[row.registered_at,row.type,row.mall_code,row.source_id];
     }
-    if(!source||page.rows.length<100)return {rows,done:!rows.length,reason:source?'end':undefined};
+    if(page.rows.length<windowSize)return {rows,done:!rows.length,reason:source?'end':undefined};
   }
+  return {rows,done:false,position,reason:'window'};
 }
 
 module.exports={classify,evaluate,nextMissing,request,status,startWorker,run,

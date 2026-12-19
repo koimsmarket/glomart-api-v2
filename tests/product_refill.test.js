@@ -13,14 +13,15 @@ function fixture(texts){
   const saved=new Set(),after=[];
   return {saved,after,async query(sql,args){
     if(sql.includes('clock_timestamp'))return {rows:[{last_full:stamp,cutoff:stamp}]};
-    const [lang,cutoff,,,,last]=args;
+    const [lang,cutoff,,,,last,limit,source]=args;
     assert.equal(cutoff,stamp);
     assert.ok(sql.includes('t.product_id=q.translation_code')&&sql.includes('t.pi_vi=q.translation_code'));
     assert.equal(sql.split('t."'+lang+'"').length,3);
     after.push(+last);
-    const en=sql.includes('^[ -~]');
-    return {rows:data.slice(+last).filter(r=>!saved.has(r.code)&&
-      (en?/^[ -~]+$/.test(r.source_text):/[가-힣]/.test(r.source_text))).slice(0,100)};
+    assert.ok(sql.indexOf('LIMIT $7')<sql.indexOf('gm_product_translation'));
+    assert.equal(limit,400);
+    return {rows:data.slice(+last,+last+limit).map(r=>({...r,needed:!saved.has(r.code)&&
+      (!source||(source==='en'?/^[ -~]+$/.test(r.source_text):/[가-힣]/.test(r.source_text)))}))};
   }};
 }
 const start={priority:1,lang:'en',filters:['missing'],fillPhrases:true};
@@ -28,7 +29,7 @@ test('7 unique phrases + 93 from next page, 7 remaining, all 200 saves scoped to
   const db=fixture(Array.from({length:200},(_,i)=>'값'+(i<100?i%7:i)));
   const page=await fill.nextPc(db,start);
   assert.equal(page.items.length,193);
-  assert.deepEqual(db.after,[0,100]);
+  assert.deepEqual(db.after,[0]);
   assert.deepEqual(batches(page.items,'en').map(x=>x.length),[100]);
   const saved=[],run={saved:0,skipped:0,rejected:0,unconfirmed:0};
   const translate=new Function('pcProductRequest','productPcTranslation','retrySinglePcOperation','productFillLangNames',
@@ -70,4 +71,66 @@ test('length split preserves next record, old clients retain 100 row limit',asyn
   assert.equal(+next.items[0].code,first.items.length+1);
   assert.equal((await fill.nextPc(db,{...start,fillPhrases:false})).items.length,100);
   await assert.rejects(scan.nextMissing(db,'invalid',null,stamp),/INVALID_LANGUAGE/);
+});
+test('empty stale windows advance; no unbounded search or false completion',async()=>{
+  const db=fixture(Array.from({length:1300},(_,i)=>'항목'+i));
+  for(let n=1;n<=1200;n++)db.saved.add(String(n));
+  const page=await fill.nextPc(db,start);
+  assert.equal(page.done,false);
+  assert.equal(page.scanning,true);
+  assert.equal(page.cursor.missingPosition[3],'1200');
+  assert.deepEqual(db.after,[0,400,800]);
+  const next=await fill.nextPc(db,{...page.cursor,fillPhrases:true});
+  assert.equal(next.items[0].code,'1201');
+  assert.equal(next.items.length,100);
+});
+test('save response counts only committed changes, excluding an existing translation',async()=>{
+  const db={connect:async()=>db,release(){},async query(sql,args){
+    if(sql.includes('FOR SHARE'))return {rows:[{product_name:'현미'}]};
+    if(sql.includes('FOR UPDATE'))return {rows:[{ko:'현미',source_lang:'ko',en:args[1]==='old'?'rice':null}]};
+    if(sql.includes('INSERT INTO gm_runtime_config')){
+      assert.equal(args[2],1);assert.equal(args[4],1);assert.equal(args[6],0);
+      return {rows:[{completed:'1201',updated_at:stamp}]};
+    }
+    return {rows:[]};
+  }};
+  const result=await fill.savePc(db,{lang:'en',filter:'missing',items:['new','old'].map(code=>({
+    type:'PRODUCT',mall_code:'CPKR',code,source_text:'현미',text:'Brown rice'
+  }))});
+  assert.equal(result.saved,1);assert.equal(result.skipped,1);
+  assert.equal(result.completed,'1201');assert.equal(result.activityAt,stamp);
+  assert.deepEqual(result.byType,{PRODUCT:1,OPTION:0});
+});
+test('24 lookups share 3 slots and release them after failure or stop',async()=>{
+  const lookup=new Function(src.slice(src.indexOf('let productLookups='),src.indexOf('async function sendProductRequest'))+';return withProductLookup')();
+  let active=0,peak=0,called=0;
+  const results=await Promise.allSettled(Array.from({length:24},(_,i)=>lookup({stopping:i===7,saved:0},{},async()=>{
+    called++;peak=Math.max(peak,++active);await new Promise(r=>setImmediate(r));active--;
+    if(i===1)throw Error('test');
+    return i;
+  })));
+  assert.equal(peak,3);assert.equal(called,23);
+  assert.equal(results[1].status,'rejected');assert.equal(results[7].value,null);
+  assert.equal(results[23].value,23);
+});
+test('save ACK updates visible totals, refresh, product and option separately; poll never counts twice',()=>{
+  const cells=Array.from({length:12},()=>({})),els={};
+  const doc={getElementById:k=>els[k]??={},querySelector:()=>({querySelectorAll:()=>cells})};
+  const {showProductSave:save,reconcileShownCounts:poll,shownCounts:rows}=new Function('document',
+    src.slice(src.indexOf('let productSaveVersion='),src.indexOf('async function loadProductFillProgress'))+
+    ';return {showProductSave,reconcileShownCounts,shownCounts}')(doc);
+  const baseline={lang:'en',translatedProducts:100,translatedOptions:80,products:40,options:30,refreshProducts:10,refreshOptions:2};
+  poll([baseline],{});
+  save({lang:'en',filter:'missing'},{saved:7,completed:'1200',byType:{PRODUCT:5,OPTION:2}});
+  assert.deepEqual(cells.slice(4,10).map(c=>c.textContent),['105','82','35','28','10','2']);
+  save({lang:'en',filter:'refresh'},{saved:2,completed:'1193',byType:{PRODUCT:2,OPTION:0}});
+  assert.match(els.gmProductFillActivity.textContent,/1,200/);
+  assert.equal(cells[8].textContent,'8');
+  poll([baseline],{saved_pending:true});
+  assert.equal(rows.get('en').translatedProducts,107);
+  poll([{...baseline,products:35,translatedProducts:105}],{saved_pending:true});
+  assert.equal(rows.get('en').translatedProducts,107);
+  const final={...baseline,products:35,translatedProducts:107,options:28,translatedOptions:82,refreshProducts:8};
+  poll([final],{saved_pending:false});
+  assert.deepEqual(rows.get('en'),final);
 });

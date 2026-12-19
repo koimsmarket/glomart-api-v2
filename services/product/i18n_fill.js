@@ -34,7 +34,7 @@ async function recordProgress(db, activity, saved, byType = { PRODUCT: 0, OPTION
   const productKey = activity.lang + ':PRODUCT';
   const optionKey = activity.lang + ':OPTION';
   try {
-    await db.query(`INSERT INTO gm_runtime_config AS c
+    const result=await db.query(`INSERT INTO gm_runtime_config AS c
       (config_key,config_value,value_type,category,mode,enabled,description,updated_at)
       VALUES ($1,($2::jsonb || jsonb_build_object('completed',$3::bigint,'savedByTarget',
         jsonb_build_object($4::text,$5::bigint,$6::text,$7::bigint)))::text,
@@ -46,8 +46,10 @@ async function recordProgress(db, activity, saved, byType = { PRODUCT: 0, OPTION
             jsonb_build_object(
               $4::text,COALESCE((c.config_value::jsonb->'savedByTarget'->>$4::text)::bigint,0)+$5::bigint,
               $6::text,COALESCE((c.config_value::jsonb->'savedByTarget'->>$6::text)::bigint,0)+$7::bigint))
-      )::text, updated_at=clock_timestamp()`,
+      )::text, updated_at=clock_timestamp()
+      RETURNING config_value::jsonb->>'completed' AS completed,updated_at`,
     [PROGRESS, JSON.stringify(activity), saved, productKey, byType.PRODUCT, optionKey, byType.OPTION]);
+    return result.rows[0];
   } catch (error) {
     console.warn('[GM_PRODUCT_TRANSLATION_PROGRESS]', error.code || error.name);
   }
@@ -152,7 +154,8 @@ async function nextPc(pool, input) {
     if(!done){
       if(source)cursor.missingSource=source;
       const last=rows.at(-1);
-      if(last)cursor.missingPosition=[last.registered_at,last.type,last.mall_code,last.source_id];
+      if(page.position)cursor.missingPosition=page.position;
+      else if(last)cursor.missingPosition=[last.registered_at,last.type,last.mall_code,last.source_id];
       else if(position)cursor.missingPosition=position;
       return {done:false,priority,items:rows.map(row=>({...row,missing:[target]})),
         languages:[target],filter,found:rows.length,cursor,firstProduct:rows[0]?.source_text||null,
@@ -187,7 +190,7 @@ async function savePc(pool, input) {
     return { invalid: true };
   }
   const byType = { PRODUCT: 0, OPTION: 0 };
-  let saved = 0, skipped = 0, rejected = 0;
+  let saved = 0, skipped = 0, rejected = 0, progress;
   const rejectReasons = Object.create(null);
   try {
     for (const item of items) {
@@ -210,7 +213,7 @@ async function savePc(pool, input) {
     }
   } finally {
     if (saved) missingScan.notify(pool);
-    if (saved) await recordProgress(pool, {
+    if (saved) progress=await recordProgress(pool, {
       lang, trigger: 'PC', state: 'WAITING', saved, firstProduct: norm(firstProduct).slice(0, 4000)
     }, saved, byType);
   }
@@ -220,7 +223,7 @@ async function savePc(pool, input) {
       saved, skipped, rejected, rejectReasons
     }));
   }
-  return { saved, skipped, rejected, rejectReasons };
+  return { saved, skipped, rejected, rejectReasons, byType, completed:progress?.completed, activityAt:progress?.updated_at };
 }
 
 module.exports = {
