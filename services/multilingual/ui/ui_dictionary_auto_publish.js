@@ -113,10 +113,9 @@ async function restorePublished(db,version,hash){
  return null;
 }
 
-async function publish(db){
+async function publish(db,rows){
  if(running)return {ok:false,error:"ALREADY_PUBLISHING"};running=true;
  try{
-  const rows=await snapshot(db);
    const missing=rows.reduce((n,r)=>n+LANGS.filter(l=>!String(r[l]||'').trim()).length,0);
    const hash=fingerprint(rows),prevHash=await read(db,HASH),prev=await read(db,KEY);
   if(prevHash===hash && prev){
@@ -221,8 +220,7 @@ async function runAutomation(){
  autoState.state='VERIFYING';autoState.started_at=new Date().toISOString();autoState.error=null;
  let shouldRetryPublish=false,retryDelay=60000;
  try{
-  // Keep temp/ JSON ready after deploy and verified uploads, without publishing.
-  await prepareDraft(db);
+  // Only prepare a draft automatically after client translations finish.
   const remaining=await dbCompletion(db);
   autoState.remaining=remaining.phrases;autoState.remaining_cells=remaining.cells;
   if(remaining.cells>0){
@@ -247,6 +245,7 @@ async function runAutomation(){
    // GM_UI_ADMIN_RELEASE_V005: V041 continues accepting client translations
    // and verifying missing cells. Only a reauthenticated Builder operation
    // may call publishCompleted() and change the public dictionary version.
+   await prepareDraft(db);
    autoState.state='WAITING_FOR_ADMIN_RELEASE';
    autoState.version=await read(db,KEY);
    console.log('[GM_UI_RELEASE_PENDING_ADMIN_V005]',JSON.stringify({reason,version:autoState.version,remaining:remaining.phrases,missing_cells:remaining.cells}));
@@ -280,6 +279,6 @@ async function publishPreparedByAdmin(db){
  if(!meta||!meta.ready)return {ok:false,error:'UI_JSON_PREPARE_REQUIRED'};
  const rows=await snapshot(db);
  if(fingerprint(rows)!==meta.hash)return {ok:false,error:'UI_JSON_SOURCE_CHANGED_REPREPARE_REQUIRED'};
- return publish(db);
+ return publish(db,rows);
 }
 module.exports={queue,current,getPack,rehydrate,prepareDraft,publishPreparedByAdmin,LANGS,ROOT,scheduleAutomation,autoStatus,startManualTranslation,endManualTranslation};

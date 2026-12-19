@@ -170,7 +170,8 @@ async function observe(db,row){
   if(!text||!normalized||!hasKo(text))return {skip:true};
 
   let cur=null;
-  if(/^GM_\d{4,}$/.test(code)){
+  if(row._knownCodes)cur=row._knownCodes.get(code);
+  else if(/^GM_\d{4,}$/.test(code)){
     const r=await db.query(`SELECT gm_code,kr FROM gm_ui_dictionary WHERE gm_code=$1`,[code]);
     cur=r.rows[0]||null;
   }
@@ -185,7 +186,7 @@ async function observe(db,row){
   // existing Korean originals by GM_MATCH_ENGINE key. Existing known codes were
   // handled above so legitimate CHANGED proposals still work.
   const rows=row._gmKnownDictionary||[];
-  if(rows.some(x=>gmPendingMatchKey(x.kr)===normalized))return {sameText:true};
+  if(row._knownKeys?row._knownKeys.has(normalized):rows.some(x=>gmPendingMatchKey(x.kr)===normalized))return {sameText:true};
   await pendingUpsert(db,{...row,gm_code:code||null,source_text_ko:text,change_type:'NEW'});
   return {new:true};
 }
@@ -306,18 +307,36 @@ router.post('/api/gm/builder/ui-dictionary-auto/scan-static',(_req,res)=>res.sta
 // GM_UI_CAPTURE_PENDING_ONLY_V001: runtime capture MUST NOT mutate gm_ui_dictionary.
 // Both compatibility and V2 routes use the existing reviewable pending table.
 // V006: reject user content before PENDING SQL; UI fixed labels are not user records.
+async function verifyGuppyCapture(req,items){
+  const guppy=String(req.body.source_app||req.body.sourceApp||'').trim().toUpperCase()==='GUPPY'||
+    items.some(x=>s(x.source_app).toUpperCase()==='GUPPY'||/^\/(guppy|translation|call|face|group)(\/|$)/i.test(s(x.page||x.page_name)))||
+    req.get('origin')==='https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app';
+  if(!guppy)return true;
+  if(!items.every(x=>s(x.source_app).toUpperCase()==='GUPPY'))return false;
+  const token=req.get('X-GM-Life-Token');
+  if(!token||token.length>512)return false;
+  const response=await fetch('https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app/api/life/ui-capture/session',{
+    headers:{'X-GM-Life-Token':token},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(5000)
+  });
+  return response.ok&&(await response.json()).ok===true;
+}
 function gmPendingSensitiveReason(row,raw){
   const t=s(raw),loc=s(row.source_locator).toLowerCase(),page=s(row.page_name).toLowerCase();
   if(/(?:gmtalkrow|gmfriendrow|gmcontactrow|gmdirectrow|conversation-message|chat-bubble|message-item|\broom\.gmtalk)/i.test(loc))return 'PERSONAL_RECORD_LOCATOR';
   // GM_UI_V012: defend PENDING from authored Guppy lists and user file/call data.
   // Default bundled Guppy labels remain eligible; other values in those classes fail closed.
   if(s(row.source_file).toUpperCase()==='RUNTIME:GUPPY'){
-    if(/(?:gmfemain|gmtmopen|gm-file-row|gm-file-item|data-gm-file-item|data-gm-user-category|data-gm-authored-label)/i.test(loc))return 'GUPPY_AUTHORED_ENTRY';
+    if(/(?:gmdictitem|gmdictmain|gmarchiveitem|gmarchivetext|gmgptitle|data-v-project-row|data-gm-translation-result|data-gm-stt-result|data-gm-tts-text|data-gpay-user-data|gmfemain|gmtmopen|gmfriendinfo|roomtext|gmrecordtreeroom|gpwthistory|gpwhitem|data-gm-dynamic|data-gm-user-data|gm-file-row|gm-file-item|data-gm-file-item|data-gm-user-category|data-gm-authored-label)/i.test(loc))return 'GUPPY_AUTHORED_ENTRY';
     const defaults={
-      gpwtopen:["포털", "동영상", "뉴스", "방송", "일반 웹", "KBS 뉴스", "MBC 뉴스", "SBS 뉴스"],
+      gpwtopen:['포털','즐겨찾기','동영상','뉴스','방송','교육','스포츠','일반 웹','KBS 뉴스','MBC 뉴스','SBS 뉴스'],
       gmrecordtreetitle:["생활 지원", "일상생활", "일상대화", "가족·친구", "쇼핑·주문", "업무·학습"]
     };
-    if(/gpwtopen/i.test(loc)&&!defaults.gpwtopen.includes(t))return 'GUPPY_NONDEFAULT_CHANNEL';
+    const record={daily:'일상생활','daily-talk':'일상대화',family:'가족·친구',shopping:'쇼핑·주문',
+      work:'업무·학습',job:'직장·업무',school:'학교·수업',meeting:'회의·강연',support:'생활 지원',
+      immigration:'출입국·비자',labor:'고용·노동',hospital:'병원·건강',emergency:'긴급·필수 연락처',
+      bank:'은행·금융',housing:'주거·부동산',transport:'교통·여행',misc:'기타',unsorted:'미분류 기록'};
+    if(loc.startsWith('guppy-record-default:')&&record[loc.slice('guppy-record-default:'.length)]!==t)return 'GUPPY_NONDEFAULT_RECORD_CATEGORY';
+    if(/gpwtopen|guppy-web-default/i.test(loc)&&!defaults.gpwtopen.includes(t))return 'GUPPY_NONDEFAULT_CHANNEL';
     if(/gmrecordtreetitle/i.test(loc)&&!defaults.gmrecordtreetitle.includes(t))return 'GUPPY_NONDEFAULT_RECORD_CATEGORY';
   }
   if(/(?:^|\s)[12]\d{3}[.\/-]\d{1,2}[.\/-]\d{1,2}\s+\d{1,2}:\d{2}/.test(t))return 'CALL_OR_HISTORY_TIMESTAMP';
@@ -335,13 +354,29 @@ function gmPendingSensitiveReason(row,raw){
 
 async function captureRuntimeToPending(db,items){
   await ensure(db);
+  // Serialize only short runtime intake batches. No network I/O within the transaction.
+  const client=await db.connect();
+  try{
+    await client.query('BEGIN');
+    await client.query("SET LOCAL lock_timeout='2s'");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('gm_ui_dictionary_pending'),1)");
+    const stats=await captureBatch(client,items);
+    await client.query('COMMIT');
+    return stats;
+  }catch(error){
+    await client.query('ROLLBACK').catch(()=>{});
+    throw error;
+  }finally{client.release();}
+}
+async function captureBatch(db,items){
   const existing=(await db.query('SELECT gm_code,kr FROM gm_ui_dictionary')).rows;
   const known=new Set(existing.map(x=>gmPendingMatchKey(x.kr)));
+  const byCode=new Map(existing.map(x=>[x.gm_code,x]));
   const seen=new Set();
   // An older PENDING row may still contain symbols that the current canonical
   // text strips. Reuse its comparison key instead of inserting another row.
-  const pendingRows=(await db.query("SELECT gm_code,source_text_ko FROM gm_ui_dictionary_pending WHERE status='PENDING' AND change_type='NEW'")).rows;
-  const pendingKnown=new Set(pendingRows.map(x=>[s(x.gm_code).toUpperCase(),gmPendingMatchKey(x.source_text_ko)].join('|')));
+  const pendingRows=(await db.query("SELECT gm_code,source_text_ko,change_type FROM gm_ui_dictionary_pending WHERE status='PENDING' AND change_type IN ('NEW','CHANGED')")).rows;
+  const pendingKnown=new Set(pendingRows.map(x=>[x.change_type==='CHANGED'?s(x.gm_code).toUpperCase():'',gmPendingMatchKey(x.source_text_ko)].join('|')));
   const stats={received:items.length,created:0,changed:0,reused:0,skipped:0,ambiguous_number:0,translation_queued:0,skipped_reasons:{}};
   // Aggregate diagnostics only: never write captured text or member identifiers to logs.
   function skip(reason){stats.skipped++;reason=String(reason||'UNKNOWN').slice(0,60);stats.skipped_reasons[reason]=(stats.skipped_reasons[reason]||0)+1;}
@@ -354,12 +389,13 @@ async function captureRuntimeToPending(db,items){
       skip('FORBIDDEN_ADMIN_PAGE');continue;
     }
     const raw=cleanUiText(x.source_text_ko||x.text||x.kr||x.value||'');
-    const code=s(x.gm_code||x.gmCode).toUpperCase();
+    const requestedCode=s(x.gm_code||x.gmCode).toUpperCase();
+    const code=byCode.has(requestedCode)?requestedCode:'';
     const locator=s(x.locator||x.source_locator||'').slice(0,500);
     // V005: the existing pending DB accepts RUNTIME, not SMARTFIT_FIXED_UI.
     // Preserve the incoming page/locator for the strict SmartFit dynamic UI filter.
     const row={gm_code:code,source_text_ko:raw,page_name:page,source_file:'RUNTIME:'+app,
-      source_locator:locator,source_type:'RUNTIME',source_app:app,source_surface:surface,_gmKnownDictionary:existing};
+      source_locator:locator,source_type:'RUNTIME',source_app:app,source_surface:surface,_gmKnownDictionary:existing,_knownCodes:byCode,_knownKeys:known};
     const clean=gmPendingCanonicalText(raw),key=gmPendingMatchKey(raw);
     const sensitive=gmPendingSensitiveReason(row,raw);
     const dynamic=!sensitive?gmPendingDynamicReason(row,raw):'';
@@ -373,7 +409,7 @@ async function captureRuntimeToPending(db,items){
     // Existing unapproved candidate with the same GM_MATCH_ENGINE key is not new.
     if(pendingKnown.has([code,key].join('|'))){stats.reused++;continue;}
     const result=await observe(db,row);
-    if(result.new)pendingKnown.add([code,key].join('|'));
+    if(result.new||result.changed)pendingKnown.add([code,key].join('|'));
     if(result.new)stats.created++;
     else if(result.changed)stats.changed++;
     else if(result.same||result.sameText)stats.reused++;
@@ -390,6 +426,7 @@ router.post('/api/gm/ui-dictionary/runtime-capture',express.json({limit:'256kb'}
       source_app:(x&&x.source_app)||(x&&x.sourceApp)||baseApp||'GLOMART',
       source_surface:(x&&x.source_surface)||(x&&x.sourceSurface)||(x&&x.page)||'RUNTIME'
     }));
+    if(!await verifyGuppyCapture(req,items))return res.status(403).json({ok:false,error:'GUPPY_SESSION_REQUIRED'});
     const stats=await captureRuntimeToPending(dbFrom(req),items);
     console.info('[GM_UI_CAPTURE_V004]',JSON.stringify({route:'compat',...stats}));
     res.json({ok:true,stats});
@@ -557,11 +594,18 @@ router.post('/api/gm/builder/ui-dictionary-auto/approve',express.json({limit:'1m
     // Bulk action reads the entire PENDING table, not the page's LIMIT 1000 list.
     const out=[],skipped=[];
     const pendingIds=autoOnly?(await client.query(`SELECT pending_id FROM gm_ui_dictionary_pending WHERE status='PENDING' ORDER BY pending_id FOR UPDATE`)).rows.map(x=>Number(x.pending_id)):ids;
-    const known=autoOnly?(await client.query(`SELECT gm_code,kr FROM gm_ui_dictionary WHERE active_yn='Y'`)).rows:[];
+    const known=(await client.query(`SELECT gm_code,kr FROM gm_ui_dictionary WHERE active_yn='Y'`)).rows;
     const knownKeys=new Set(known.map(x=>gmPendingMatchKey(x.kr)).filter(Boolean));
     for(const id of pendingIds){
       const pr=(await client.query(`SELECT * FROM gm_ui_dictionary_pending WHERE pending_id=$1 AND status='PENDING' FOR UPDATE`,[id])).rows[0];
       if(!pr)continue;
+      if(pr.source_file==='RUNTIME:GUPPY'){
+        const reason=gmPendingSensitiveReason(pr,pr.source_text_ko)||gmPendingDynamicReason({...pr,source_app:'GUPPY'},pr.source_text_ko);
+        if(reason){skipped.push({pending_id:id,reason});continue;}
+        if(!autoOnly&&pr.change_type==='NEW'&&knownKeys.has(gmPendingMatchKey(pr.source_text_ko))){
+          skipped.push({pending_id:id,reason:'ALREADY_IN_DICTIONARY'});continue;
+        }
+      }
       if(autoOnly){
         const text=gmPendingCanonicalText(pr.source_text_ko);
         const key=gmPendingMatchKey(text);
@@ -590,11 +634,17 @@ router.post('/api/gm/builder/ui-dictionary-auto/approve',express.json({limit:'1m
            VALUES($1,$2,$3,'Y','NEW',$4)`,
           [code,pr.page_name||'',pr.source_text_ko,hasVariable(pr.source_text_ko)]
         );
+        knownKeys.add(gmPendingMatchKey(pr.source_text_ko));
       }else if(pr.change_type==='CHANGED'){
         code=code||s((await client.query(`SELECT gm_code FROM gm_ui_dictionary WHERE kr=$1 ORDER BY gm_code LIMIT 1`,[pr.previous_text_ko||''])).rows[0]?.gm_code);
         if(!code)throw new Error('CHANGED gm_code missing pending_id='+id);
         const old=(await client.query(`SELECT kr FROM gm_ui_dictionary WHERE gm_code=$1 FOR UPDATE`,[code])).rows[0];
         if(!old)throw new Error('dictionary row missing '+code);
+        if(pr.source_type==='RUNTIME'&&
+           (gmPendingMatchKey(old.kr)===gmPendingMatchKey(pr.source_text_ko)||
+            gmPendingMatchKey(old.kr)!==gmPendingMatchKey(pr.previous_text_ko))){
+          skipped.push({pending_id:id,reason:'SOURCE_CHANGED_REVIEW_REQUIRED'});continue;
+        }
         await client.query(
           `INSERT INTO gm_ui_dictionary_history(gm_code,old_kr,new_kr,change_type,source_file,source_locator,source_type)
            VALUES($1,$2,$3,'CHANGED',$4,$5,$6)`,
@@ -602,7 +652,7 @@ router.post('/api/gm/builder/ui-dictionary-auto/approve',express.json({limit:'1m
         );
         await client.query(
           `UPDATE gm_ui_dictionary
-           SET kr=$2,page_name=COALESCE(NULLIF($3,''),page_name),active_yn='Y',translation_status='RECHECK',has_variable=$4,updated_at=now()
+           SET kr=$2,${uiV2.FOREIGN.map(lang=>lang+"=''").join(',')},page_name=COALESCE(NULLIF($3,''),page_name),active_yn='Y',translation_status='RECHECK',has_variable=$4,updated_at=now()
            WHERE gm_code=$1`,
           [code,pr.source_text_ko,pr.page_name||'',hasVariable(pr.source_text_ko)]
         );
@@ -696,6 +746,7 @@ router.post('/api/gm/ui-dictionary/v2/runtime-capture',express.json({limit:'256k
       source_app:(x&&x.source_app)||(x&&x.sourceApp)||baseApp||'GLOMART',
       source_surface:(x&&x.source_surface)||(x&&x.sourceSurface)||(x&&x.page)||'RUNTIME'
     }));
+    if(!await verifyGuppyCapture(req,items))return res.status(403).json({ok:false,error:'GUPPY_SESSION_REQUIRED'});
     const stats=await captureRuntimeToPending(dbFrom(req),items);
     console.info('[GM_UI_CAPTURE_V004]',JSON.stringify({route:'v2',...stats}));
     res.json({ok:true,stats});
@@ -800,25 +851,27 @@ router.post('/api/gm/builder/ui-dictionary-auto/v2/client-upload',require('../ad
   const codes=[...new Set(validated.map(x=>x.code))].sort();const rows=new Map();
   for(const code of codes){
    const r=await handle.query(`SELECT gm_code,kr,${uiV2.FOREIGN.join(',')} FROM gm_ui_dictionary WHERE gm_code=$1 AND active_yn='Y' FOR UPDATE`,[code]);
-   if(r.rows.length!==1)throw Object.assign(Error('ROW_NOT_FOUND'),{http:409});
-   rows.set(code,r.rows[0]);
+   if(r.rows.length===1)rows.set(code,r.rows[0]);
   }
-  let saved=0,already=0;
+  let saved=0,already=0,stale=0;
+  const touched=new Set();
   for(const x of validated){
    const row=rows.get(x.code);
-   if(row.kr!==x.kr)throw Object.assign(Error('SOURCE_TEXT_CHANGED:'+x.code),{http:409});
+   // Old queued translations cannot block current cells or overwrite a new source.
+   if(!row||row.kr!==x.kr){stale++;continue;}
+   touched.add(x.code);
    if(String(row[x.lang]||'').trim()){already++;continue;}
    await handle.query(`UPDATE gm_ui_dictionary SET ${x.lang}=$2,updated_at=now() WHERE gm_code=$1`,[x.code,x.value]);
    row[x.lang]=x.value;saved++;
   }
-  for(const code of codes){
+  for(const code of touched){
    const row=rows.get(code),missing=uiV2.FOREIGN.filter(l=>!String(row[l]||'').trim());
    await handle.query('UPDATE gm_ui_dictionary SET translation_status=$2 WHERE gm_code=$1',[code,missing.length?'PARTIAL':'READY']);
   }
   await handle.query('COMMIT');inTx=false;
   if(saved)require('../../services/multilingual/ui/ui_dictionary_auto_publish').scheduleAutomation(db,'CLIENT_TRANSLATION_SAVED');
   console.log('[GM_UI_CLIENT_DB_SAVED_V038]',JSON.stringify({cells:saved,already,rows:codes.length,auth:'DERZON_ADMIN_SESSION',source:'BUILDER_CLIENT'}));
-  res.set('Cache-Control','no-store').json({ok:true,saved,already,rows:codes.length});
+  res.set('Cache-Control','no-store').json({ok:true,saved,already,stale,rows:touched.size});
  }catch(e){if(inTx)await handle.query('ROLLBACK').catch(()=>{});res.status(e.http||500).json({ok:false,error:'CLIENT_UPLOAD_FAILED',detail:String(e.message||e)});}
  finally{handle.release();}
 });

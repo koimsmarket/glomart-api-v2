@@ -1,0 +1,93 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
+const file=require.resolve('../routes/builder/ui_dictionary_auto'),routes={};
+const ui=require('../services/multilingual/ui/ui_dictionary_v2');
+const router={post:(p,...handlers)=>routes[p]=handlers.at(-1),use(){},get(){}};
+const loader=id=>id==='express'?{Router:()=>router,json:()=>{}}:id==='./core'?{dbFrom:req=>req.db}:id.endsWith('ui_dictionary_v2')?ui:id.endsWith('auto_publish')?{scheduleAutomation(){}}:id.startsWith('.')?{}:require(id);
+new Function('require','module','fetch',fs.readFileSync(file,'utf8'))(loader,{},async(url,opt)=>({ok:opt.headers['X-GM-Life-Token']==='valid',json:async()=>({ok:true})}));
+const capture='/api/gm/ui-dictionary/v2/runtime-capture';
+async function call(path,db,body,token='valid'){
+ const res={status(n){this.code=n;return this},json(data){this.data=data}};
+ await routes[path]({db,body:{member_id:'derzon',source_app:'GUPPY',...body},get:k=>k==='X-GM-Life-Token'?token:''},res);
+ return res;
+}
+function storage(old='기존 문구'){
+ const pending=[],sqls=[],db={pending,sqls,connect:async()=>db,release(){},async query(sql,p){
+ sqls.push(sql);let rows=[];
+ if(sql.startsWith('SELECT gm_code,kr'))rows=[{gm_code:'GM_1234',kr:old}];
+ if(sql.startsWith('SELECT kr FROM'))rows=[{kr:old}];
+ if(sql.startsWith('SELECT gm_code,source_text'))rows=pending;
+ if(sql.startsWith('INSERT INTO gm_ui_dictionary_pending')){
+ const [gm_code,source_text_ko,previous_text_ko,page_name,source_file,source_locator,source_type,change_type]=p;
+ pending.push({pending_id:pending.length+1,gm_code,source_text_ko,previous_text_ko,page_name,source_file,source_locator,source_type,change_type});rows=pending.slice(-1);
+ }
+ if(sql.startsWith('SELECT * FROM gm_ui_dictionary_pending'))rows=pending.slice(0,1);
+ return {rows,rowCount:rows.length};
+ }};
+ return db;
+}
+test('both endpoints require verified derzon before database access',async()=>{
+ for(const path of [capture,capture.replace('/v2/','/')]){
+ const db=storage();
+ for(const token of ['','invalid'])assert.equal((await call(path,db,{},token)).code,403);
+ assert.equal((await call(path,db,{member_id:'other'})).data.skipped,'NOT_DERZON');
+ assert.equal(db.sqls.length,0);
+ }
+});
+test('fixed defaults only, normalized duplicates within and across requests',async()=>{
+ const db=storage(),items=[['포털','guppy-web-default'],['포털','guppy-web-default'],['가족·친구','guppy-record-default:family'],['내 폴더','guppy-web-default'],['내 대화','guppy-record-default:family'],['개인 이름','.gmFriendInfo'],['내 기록','.roomText'],['내 문서.pdf','button'],['기존 문구','button']].map(([text,locator])=>({text,locator,page:'/guppy/'}));
+ for(let i=0;i<2;i++)assert.equal((await call(capture,db,{items})).data.ok,true);
+ assert.deepEqual(db.pending.map(p=>p.source_text_ko),['포털','가족·친구']);
+ assert.ok(db.sqls.some(s=>s.includes('pg_advisory_xact_lock')));
+});
+test('CHANGED deduplicates and requires fresh original before translation reset',async()=>{
+ for(const stale of [true,false]){
+ const db=storage(),items=[{text:'수정된 문구',gm_code:'GM_1234',locator:'button',page:'/guppy/'}];
+ for(let i=0;i<2;i++)await call(capture,db,{items});
+ assert.equal(db.pending.length,1);assert.equal(db.pending[0].change_type,'CHANGED');
+ if(stale)db.pending[0].previous_text_ko='다른 원문';
+ const r=await call('/api/gm/builder/ui-dictionary-auto/approve',db,{pending_ids:[1]});
+ assert.equal(r.data.applied,stale?0:1);
+ const updates=db.sqls.filter(s=>s.includes("translation_status='RECHECK'"));
+ assert.equal(updates.length,stale?0:1);
+ if(!stale)assert.ok(ui.FOREIGN.every(l=>updates[0].includes(l+"=''")));
+ }
+});
+
+test('late old cell does not block valid new translation',async()=>{
+ const db=storage(),items=['과거 문구','기존 문구'].map((kr,i)=>({gm_code:'GM_1234',lang:i?'en':'fr',kr,value:'translated'}));
+ let result;
+ await router.runUpload({db,body:{items}},{set(){return this},json(x){result=x}});
+ assert.equal(result.stale,1);assert.equal(result.saved,1);
+ assert.ok(!db.sqls.some(s=>s.includes('SET fr=')));
+});
+test('25 local JSON packs, changed source invalidates prepared draft',async t=>{
+ const dir=fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'guppy-test-'));
+ const prior=process.env.GM_UI_AUTO_PACK_ROOT;
+ process.env.GM_UI_AUTO_PACK_ROOT=dir;
+ t.after(()=>{if(prior===undefined)delete process.env.GM_UI_AUTO_PACK_ROOT;else process.env.GM_UI_AUTO_PACK_ROOT=prior;fs.rmSync(dir,{recursive:true,force:true})});
+ const pub=require('../services/multilingual/ui/ui_dictionary_auto_publish');
+ const row={gm_code:'GM_1000',kr:'포털',...Object.fromEntries(ui.FOREIGN.map(l=>[l,'portal-'+l]))};
+ const db={query:async sql=>({rows:sql.includes('FROM gm_ui_dictionary')?[row]:[]})};
+ await pub.prepareDraft(db);row.kr='검색';
+ assert.equal((await pub.publishPreparedByAdmin(db)).error,'UI_JSON_SOURCE_CHANGED_REPREPARE_REQUIRED');
+ row.kr='포털';const result=await pub.publishPreparedByAdmin(db);
+ assert.ok(result.ready);assert.equal(pub.LANGS.length,25);
+ for(const lang of pub.LANGS){
+ const pack=JSON.parse(fs.readFileSync(require('node:path').join(dir,result.version,lang+'.json'),'utf8'));
+ assert.equal(pack.items[0].value,row[lang]);
+ }
+});
+
+test('simultaneous requests share a pending candidate after transaction lock',async()=>{
+ const db=storage(),query=db.query;let tail=Promise.resolve();
+ db.connect=async()=>{let unlock;return {release(){},async query(sql,p){
+ if(sql.includes('pg_advisory_xact_lock')){const prev=tail;tail=new Promise(resolve=>{unlock=resolve});await prev;}
+ if(sql==='COMMIT'||sql==='ROLLBACK')unlock();
+ return query(sql,p);
+ }}};
+ const items=['포털','즐겨찾기','동영상','뉴스','방송','교육','스포츠','일반 웹','KBS 뉴스','MBC 뉴스','SBS 뉴스'].map(text=>({text,locator:'guppy-web-default',page:'/guppy/'}));
+ const replies=await Promise.all([call(capture,db,{items}),call(capture,db,{items})]);
+ assert.equal(replies[1].data.stats.reused,11);
+ assert.equal(db.pending.length,11);
+});

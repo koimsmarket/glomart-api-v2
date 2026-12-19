@@ -211,8 +211,10 @@ async function gmClientFlush(){
  gmClientStatus('서버에 자동 저장 중 · 대기 '+a.length+'셀');
  const result=await gmClientUpload(portion);
  // Remove only after server acknowledged a committed transaction.
- const sigs=new Set(portion.map(x=>x.gm_code+':'+x.lang));
- gmClientQueueWrite(gmClientQueueRead().filter(x=>!sigs.has(x.gm_code+':'+x.lang)));
+ const signature=x=>JSON.stringify([x.gm_code,x.lang,x.kr,x.value]);
+ const sigs=new Set(portion.map(signature));
+ gmClientQueueWrite(gmClientQueueRead().filter(x=>!sigs.has(signature(x))));
+ if(result.stale)console.info('[GM_UI_SOURCE_REFRESH]',{skipped:result.stale});
  gmClientSaved+=Number(result.saved||0);
  gmClientStatus('서버 DB 저장 '+gmClientSaved+'셀 · 브라우저 보관 '+gmClientQueueRead().length+'셀');
  console.log('[GM_UI_CLIENT_UPLOAD_ACK_V037]',JSON.stringify({saved:result.saved,already:result.already,waiting:gmClientQueueRead().length}));

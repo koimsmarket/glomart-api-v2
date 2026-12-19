@@ -17,7 +17,9 @@ const app = express();
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+  const guppyCapture=/^\/api\/gm\/ui-dictionary\/(?:v2\/)?runtime-capture$/.test(req.path)&&
+    req.get('origin')==='https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app';
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With'+(guppyCapture?', X-GM-Life-Token':''));
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
