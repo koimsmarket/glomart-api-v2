@@ -86,3 +86,30 @@ test('Google 429 stops pending requests across languages',async()=>{
  const result=await Promise.allSettled(['en','vi','ja'].map(lang=>api.translate([{text:'현미'}],lang)));
  assert.equal(calls,1);assert(result.every(r=>r.status==='rejected'&&r.reason.status===429));
 });
+
+test('gap controls default to zero, persist tenths, update a waiting queue and serialize requests',async()=>{
+ const code=src.slice(src.indexOf('const productPcTranslation='),src.indexOf('async function pcProductRequest'));
+ const saved=new Map(),storage={getItem:k=>saved.get(k),setItem:(k,v)=>saved.set(k,v)};
+ const make=()=>{
+  const controls=[0,1].map(()=>({addEventListener(name,fn){this[name]=fn;}}));
+  const doc={querySelectorAll:s=>s==='[data-gm-google-gap]'?controls:[]};
+  const api=new Function('document','localStorage','window','let pcGoogleTranslationHalted=false;'+code+';return productPcTranslation;')(doc,storage,{addEventListener(){}});
+  api.bindGap();return {api,controls};
+ };
+ const {api,controls:[a,b]}=make();
+ assert.equal(a.value,'0');assert.equal([...saved.values()][0],'0');
+ a.value='1.2';a.change();assert.equal(b.value,'1.2');assert.equal(make().controls[0].value,'1.2');
+ for(const bad of ['-1','0.15','']){b.value=bad;b.change();assert.equal(b.value,'1.2');}
+ const order=[];let release;
+ const first=api.enqueue(()=>new Promise(resolve=>{order.push(1);release=resolve}));
+ const second=api.enqueue(()=>order.push(2));
+ await Promise.resolve();assert.deepEqual(order,[1]);release();await first;
+ await new Promise(r=>setImmediate(r));assert.deepEqual(order,[1]);
+ b.value='0';b.change();await Promise.resolve();assert.deepEqual(order,[1,2]);await second;
+ assert.equal(a.value,'0');assert.equal(make().controls[1].value,'0');
+ let finish;
+ const third=api.enqueue(()=>new Promise(resolve=>{finish=resolve}));
+ const fourth=api.enqueue(()=>order.push(4));
+ await new Promise(r=>setImmediate(r));assert.deepEqual(order,[1,2]);
+ finish();await Promise.all([third,fourth]);assert.deepEqual(order,[1,2,4]);
+});

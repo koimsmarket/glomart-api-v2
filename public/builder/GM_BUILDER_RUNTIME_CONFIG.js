@@ -169,10 +169,46 @@ function parseProductTags(data, count) {
   }
   // One FIFO gate shared by product, option and SmartFit PC Google calls.
   let active = 0;
-  let nextAllowedAt = 0;
+  let lastStart=null, gapMs=0;
   let wake;
   const waiting = [];
-  const GAP_MS = 2000;
+  function bindGap(){
+    const key='gm.builder.googleGapSeconds';
+    const inputs=[...document.querySelectorAll('[data-gm-google-gap]')];
+    if(!inputs.length)return;
+    const read=v=>{
+      const seconds=Number(v);
+      const ticks=Math.round(seconds*10);
+      return seconds>=0&&Number.isSafeInteger(ticks)&&ticks/10===seconds?ticks*100:null;
+    };
+    function apply(ms,note){
+      gapMs=ms;
+      for(const input of inputs)input.value=String(ms/1000);
+      for(const el of document.querySelectorAll('[data-gm-gap-status]'))el.textContent=note;
+      dispatch();
+    }
+    function store(ms){
+      try{
+        localStorage.setItem(key,String(ms/1000));
+        apply(ms,'이 브라우저에 저장됨');
+      }catch{apply(ms,'저장할 수 없어 현재 탭에만 적용됨');}
+    }
+    let saved;
+    try{saved=localStorage.getItem(key);}catch{}
+    if(saved==null||read(saved)===null)store(0);
+    else apply(read(saved),'');
+    for(const input of inputs){
+      input.addEventListener('change',()=>{
+        const ms=read(input.value);
+        if(input.value===''||ms===null){apply(gapMs,'0초 이상 0.1초 단위로 입력하세요. 기존 값이 유지됩니다.');return;}
+        store(ms);
+      });
+      input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();input.blur();}});
+    }
+    window.addEventListener('storage',e=>{
+      if(e.key===key||e.key===null)apply(read(e.newValue)??0,'다른 탭에서 변경됨');
+    });
+  }
   function haltedError(){
     const error=Error('Google HTTP 429 · 요청 제한 · 전체 PC 번역 중지 (수동 재시작 필요)');
     error.status=429;
@@ -198,12 +234,12 @@ function parseProductTags(data, count) {
       while(waiting.length)waiting.shift().reject(haltedError());
       return;
     }
-    const delay=nextAllowedAt-Date.now();
-    if(delay>0){wake=setTimeout(dispatch,delay);return;}
+    const delay=lastStart===null?0:lastStart+gapMs-Date.now();
+    if(delay>0){wake=setTimeout(dispatch,Math.min(delay,2147483647));return;}
     const {task,resolve,reject,run}=waiting.shift();
     if(run?.stopping){resolve(null);dispatch();return;}
     active=1;
-    nextAllowedAt=Date.now()+GAP_MS; // One in-flight call, starts at least two seconds apart.
+    lastStart=Date.now(); // Zero gap still permits only one in-flight request.
     void Promise.resolve().then(task).then(resolve,error=>{
       if(error?.status===429)haltAllGoogleRuns();
       reject(error);
@@ -220,7 +256,7 @@ function parseProductTags(data, count) {
     });
   }
   function schedule(...args){return enqueue(()=>translate(...args),args[3]?.run,args[3]?.urgent);}
-  return {batches:productBatches,translate:schedule,enqueue};
+  return {batches:productBatches,translate:schedule,enqueue,bindGap};
 })();
 
 async function pcProductRequest(action,body,run,status){
@@ -948,6 +984,7 @@ async function submitScan(settings){
   await loadProductFillProgress();
 }
 window.addEventListener('DOMContentLoaded',()=>{
+  productPcTranslation.bindGap();
   document.getElementById('gmOptionRescanButton')?.addEventListener('click',()=>submitScan(false));
   for(const id of ['gmScanAuto','gmScanSeconds'])document.getElementById(id)?.addEventListener('change',()=>submitScan(true));
   const singleStarts=document.getElementById('gmProductFillSingleStarts');
