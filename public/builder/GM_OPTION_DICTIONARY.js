@@ -4,7 +4,13 @@
   if(!box)return;
   const panel=box.closest('details'),info=box.querySelector('[role=status]');
   const buttons=Array.from(box.querySelectorAll('[data-collect]'));
-  let running=false,timer,last='',failures=0;
+  let running=false,timer,last='',failures=0,enabled;
+  function controls(locked=false){
+    buttons.forEach(b=>{
+      const action=b.dataset.collect;
+      b.disabled=action!=='status' && (locked || (action==='start'?enabled===true:enabled===false));
+    });
+  }
   async function run(action){
     if(running)return;
     clearTimeout(timer);
@@ -26,12 +32,14 @@
       const phase=!s.enabled?'중지됨':s.last_error?'오류 · 자동 재시도 대기':s.pending===false?'신규 변경 대기 중':'수집 실행 중';
       info.textContent=phase+' · 누적 처리 기록 '+Number(s.processed).toLocaleString()+'건 · 고유 문구 '+Number(s.added).toLocaleString()+'개'+
         (s.last_batch?' · 최근 처리 '+new Date(s.last_batch).toLocaleString():'')+(s.last_error?' · '+s.last_error:'');
-      buttons.forEach(b=>b.disabled=b.dataset.collect===(s.enabled?'start':'stop'));
+      enabled=s.enabled;
+      controls();
       last=info.textContent;
       failures=0;
       if(panel.open && s.enabled)timer=setTimeout(()=>run('status'),10000);
     }catch(e){
-      buttons.forEach(b=>b.disabled=b.dataset.collect!=='status');
+      if(write || !retry)enabled=undefined;
+      controls(!retry);
       const seconds=Math.min(60,10*2**Math.min(failures++,3));
       const reason=/timeout|timed out/i.test(e.name+' '+e.message)?'응답 시간 초과':e.message;
       info.textContent=(last?'이전 확인값 ['+last+'] · ':'')+
