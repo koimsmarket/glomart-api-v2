@@ -2,6 +2,9 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
 const {extract,collect,control,busy}=require('../services/product/option_dictionary');
 test('yield when connections are scarce',()=>{
+  assert.ok(busy({__gmSearchPriorityActive:true}));
+  assert.ok(busy({__gmSearchPriorityQuietUntil:Date.now()+5000}));
+  assert.ok(busy({waitingCount:0,idleCount:1,totalCount:10,options:{max:10}}));
   assert.ok(busy({waitingCount:1}));
   assert.ok(busy({waitingCount:0,idleCount:0,totalCount:9,options:{max:10}}));
   assert.ok(!busy({waitingCount:0,idleCount:4,totalCount:7,options:{max:10}}));

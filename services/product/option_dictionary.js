@@ -56,15 +56,22 @@ async function collect(db,limit=250){
       RETURNING mall,option_key`,[limit]);
     if(!keys.length){await db.query('COMMIT');return {processed:0,added:0};}
     const batch=JSON.stringify(keys);
+    // Keep the lookup parameterized even when the planner overestimates
+    // the number of rows per expression key. Two matches already mean ambiguity.
     const {rows}=await db.query(`WITH work AS (
       SELECT DISTINCT mall,option_key FROM jsonb_to_recordset($1::jsonb) AS q(mall text,option_key text)
     )
     SELECT w.mall,w.option_key AS key,o.pi_ii_vi AS code,o.product_id AS pid,o.vendor_item_id AS vid,
       coalesce(o.active_yn,'Y')='Y' AS active,${optionTextSql('o')} AS original,
       count(*) OVER(PARTITION BY w.mall,w.option_key) AS copies,to_jsonb(t) AS translation
-    FROM work w JOIN public.gm_product_option o ON o.mall_code=w.mall
-      AND (o.product_id||'_'||coalesce(o.vendor_item_id,''))=w.option_key
-    LEFT JOIN public.gm_option_translation t ON t.mall_code=w.mall AND t.pi_vi=w.option_key`,[batch]);
+    FROM work w JOIN LATERAL (
+      SELECT pi_ii_vi,product_id,vendor_item_id,active_yn,mall_code,option_display_name,option_name
+      FROM public.gm_product_option s WHERE s.mall_code=w.mall
+        AND (s.product_id||'_'||coalesce(s.vendor_item_id,''))=w.option_key LIMIT 2
+    ) o ON true
+    LEFT JOIN LATERAL (
+      SELECT * FROM public.gm_option_translation t WHERE t.mall_code=w.mall AND t.pi_vi=w.option_key LIMIT 1
+    ) t ON true`,[batch]);
     const entries=rows.flatMap(extract);
     const phrases=[...new Set(entries.map(e=>e.phrase))];
     const added=await db.query(`INSERT INTO public.gm_option_dictionary(phrase,phrase_key)
@@ -76,7 +83,8 @@ async function collect(db,limit=250){
       JOIN public.gm_option_dictionary d ON d.phrase_key=sha256(convert_to(r.phrase,'UTF8')) AND d.phrase=r.phrase
     ), obsolete AS MATERIALIZED (
       SELECT u.mall,u.option_key,u.phrase_id FROM jsonb_to_recordset($1::jsonb) AS q(mall text,option_key text)
-      JOIN public.gm_option_phrase_use u USING(mall,option_key)
+      JOIN LATERAL (SELECT mall,option_key,phrase_id FROM public.gm_option_phrase_use u
+        WHERE u.mall=q.mall AND u.option_key=q.option_key OFFSET 0) u ON true
       EXCEPT SELECT mall,option_key,phrase_id FROM items
     ), removed AS (
       DELETE FROM public.gm_option_phrase_use u USING obsolete o
@@ -104,20 +112,24 @@ async function control(pool,action){
   return result.rows[0];
 }
 function busy(pool){
-  return pool.waitingCount>0 || (pool.idleCount===0 && pool.totalCount>=Math.max(1,pool.options?.max-2));
+  return !!pool.__gmSearchPriorityActive || pool.__gmSearchPriorityQuietUntil>Date.now() || pool.waitingCount>0 ||
+    pool.totalCount-pool.idleCount>=Math.max(1,pool.options?.max-2);
 }
 function start(pool){
+  let limit=250;
   async function tick(){
     let db,delay=5000;
     try{
       if(busy(pool))return;
       db=await pool.connect();
       if((await db.query("SELECT to_regclass('public.gm_option_phrase_control') AS installed")).rows[0].installed){
-        const r=await collect(db);
-        delay=r.processed===250?500:5000;
+        const r=await collect(db,limit);
+        delay=r.processed===limit?500:5000;
+        if(r.processed===limit)limit=Math.min(250,limit+10);
       }else delay=60000;
     }catch(e){
       delay=30000;
+      if(e.code==='57014'&&limit>25){limit=Math.max(25,Math.floor(limit/2));delay=5000;}
       console.error('[option dictionary]',e.code||e.name);
       if(db)await db.query('UPDATE public.gm_option_phrase_control SET last_error=$1 WHERE singleton AND enabled',[e.code||'COLLECT_FAILED']).catch(()=>{});
     }
