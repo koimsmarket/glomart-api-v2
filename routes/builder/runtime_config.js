@@ -4,6 +4,16 @@ const express=require('express');
 const router=express.Router();
 const {dbFrom,ok,fail}=require('./core');
 const productFill=require('../../services/product/i18n_fill');
+const optionDictionary=require('../../services/product/option_dictionary');
+// Same admin session and JSON-only POST policy as the inventory scan.
+for(const action of ['status','start','stop']){
+  router[action==='status'?'get':'post']('/api/gm/builder/config/option-dictionary/'+action,async(req,res)=>{
+    res.set('Cache-Control','no-store');
+    if(action!=='status'&&!req.is('application/json'))return fail(res,400,'JSON_REQUIRED');
+    try{ok(res,{state:await optionDictionary.control(dbFrom(req),action)});}
+    catch(e){fail(res,503,e.code==='42P01'?'MIGRATION_157_REQUIRED':'OPTION_COLLECTION_UNAVAILABLE');}
+  });
+}
 
 const KEY_RE=/^[a-zA-Z0-9_.-]{1,120}$/;
 const MODE_RE=/^[A-Z0-9_.-]{1,20}$/;
