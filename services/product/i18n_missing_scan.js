@@ -279,7 +279,7 @@ async function status(pool){
 // Keep the client's reserved translation markers out of the phrase budget.
 // These rows still reach the client so they are counted as unconfirmed.
 const reservedTag=/[\[［【]\s*(?:GM\s*)?[0-9０-９०-९٠-٩۰-۹০-৯๐-๙០-៩၀-၉໐-໙෦-෯᠐-᠙႐-႙]{4}\s*[\]］】]/i;
-async function nextMissing(pool,lang,position,cutoff,source=null,carry=null){
+async function nextMissing(pool,lang,position,cutoff,source=null,carry=null,packChars=false){
   if(!LANGS.includes(lang)||lang==='ko')throw Error('INVALID_LANGUAGE');
   // Only advance past consumed rows. The scan snapshot can lag committed translations.
   const rows=carry?[...carry]:[], unique=new Set();
@@ -288,7 +288,19 @@ async function nextMissing(pool,lang,position,cutoff,source=null,carry=null){
   let chars=0,bytes=overhead;
   const usable=text=>!reservedTag.test(text)&&text.length+7<=4000&&
     overhead+encodeURIComponent('[1001] '+text).length<=12000;
-  for(const row of rows)if(usable(row.source_text))unique.add(row.source_text);
+  function add(text){
+    if(unique.has(text)||!usable(text))return true;
+    const part=(unique.size?'\n':'')+'['+(1001+unique.size)+'] '+text;
+    const encoded=encodeURIComponent(part).length;
+    if(chars+part.length>4000||bytes+encoded>12000)return false;
+    chars+=part.length;bytes+=encoded;unique.add(text);
+    return true;
+  }
+  for(const row of rows){
+    if(packChars){
+      if(!add(row.source_text))throw Error('INVALID_CARRY');
+    }else if(usable(row.source_text))unique.add(row.source_text);
+  }
   // Bound the ordered window BEFORE reading translation tables. A stale
   // queue must never turn a single request into a full translation scan.
   for(let window=0;window<3;window++){
@@ -319,19 +331,13 @@ async function nextMissing(pool,lang,position,cutoff,source=null,carry=null){
         continue;
       }
       delete row.needed;
-      if(carry){
+      if(carry&&!packChars){
         if(usable(row.source_text))unique.add(row.source_text);
-      }else if(source&&!unique.has(row.source_text)&&!reservedTag.test(row.source_text)){
-        const part=(unique.size?'\n':'')+'['+(1001+unique.size)+'] '+row.source_text;
-        const encoded=encodeURIComponent(part).length;
-        const newline=unique.size?1:0;
-        if(part.length-newline<=4000&&overhead+encoded-3*newline<=12000){
-          if(chars+part.length>4000||bytes+encoded>12000)return {rows,done:false,reason:'length'};
-          chars+=part.length;bytes+=encoded;unique.add(row.source_text);
-        }
+      }else if(source&&!add(row.source_text)){
+        return {rows,done:false,reason:'length'};
       }
       rows.push(row);
-      if(unique.size===100||(!source&&rows.length===100))return {rows,done:false};
+      if((!packChars&&unique.size===100)||(!source&&rows.length===100))return {rows,done:false};
       if(rows.length===(carry?2000:400))return {rows,done:false,reason:'rows'};
       position=[row.registered_at,row.type,row.mall_code,row.source_id];
     }

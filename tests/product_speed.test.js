@@ -28,17 +28,17 @@ function harness({failAgain=false,stale=false}={}){
  const api=new Function('pcProductRequest','productPcTranslation','retrySinglePcOperation','productFillLangNames',code+';return {translatePcProductBatch,drainPcRetries}')(request,translator,fn=>fn(),{});
  return {logs,run,main:()=>api.translatePcProductBatch(page,run,{}, {lang:'en'}),drain:()=>api.drainPcRetries(run,{})};
 }
-test('save usable results before fetching retry page; retry only missing in groups of ten',async()=>{
+test('save usable results before fetching retry page; retry only missing in a single request',async()=>{
  const h=harness();await h.main();assert.equal(h.run.saved,25);assert.equal(h.run.unconfirmed,15);
  await h.drain();assert.equal(h.run.saved,40);assert.equal(h.run.unconfirmed,0);
- assert.deepEqual(h.logs,[['google',40],['save',25],['refresh','en'],['google',10],['save',10],['google',5],['save',5]]);
+ assert.deepEqual(h.logs,[['google',40],['save',25],['refresh','en'],['google',15],['save',15]]);
 });
 test('no replay against newly assigned unrelated rows or after stop',async()=>{
  const h=harness({stale:true});await h.main();await h.drain();assert.equal(h.logs.length,3);assert.equal(h.run.saved,25);
  const b=harness();await b.main();b.run.stopping=true;await b.drain();assert.equal(b.logs.length,2);
 });
 test('persistent misses stay unconfirmed and do not loop',async()=>{
- const h=harness({failAgain:true});await h.main();await h.drain();assert.equal(h.run.unconfirmed,40);assert.equal(h.logs.length,11);assert.equal(h.run.deferredPages,0);
+ const h=harness({failAgain:true});await h.main();await h.drain();assert.equal(h.run.unconfirmed,40);assert.equal(h.logs.length,3);assert.equal(h.run.deferredPages,0);
 });
 function mockDb(exists){
  const log=[];

@@ -74,6 +74,7 @@ function googleUrl(text, lang, source='auto') {
     encodeURIComponent(({zh:'zh-CN',tw:'zh-TW'})[lang]||lang) + '&dt=t&q=' + encodeURIComponent(text);
 }
 
+const preparedUrls=new WeakMap();
 function productBatches(candidates, lang, explicitSource) {
   const groups = new Map();
   for (const item of candidates) {
@@ -86,22 +87,26 @@ function productBatches(candidates, lang, explicitSource) {
     phrases.get(item.source_text).push(item);
   }
   const result = [];
-  const fits = phrases => {
-    const text = tagText(phrases);
-    return text.length <= LIMIT && googleUrl(text, lang).length <= URL_LIMIT;
-  };
-  for (const phrases of groups.values()) {
-    let batch = [];
-    for (const [text, items] of phrases) {
-      const phrase = { text, items };
-      if (!fits([phrase])) continue;
-      if (batch.length && !fits([...batch, phrase])) {
-        result.push(batch);
-        batch = [];
+  const prefix=googleUrl('',lang);
+  function ready(batch){
+    preparedUrls.set(batch,{lang,url:prefix+encodeURIComponent(tagText(batch))});
+    result.push(batch);
+  }
+  for(const phrases of groups.values()){
+    let batch=[],chars=0,size=prefix.length;
+    for(const [text,items] of phrases){
+      // Four digits, brackets and a space. Newline costs three URL characters.
+      const length=7+text.length, encoded=encodeURIComponent('[1001] '+text).length;
+      if(length>LIMIT||prefix.length+encoded>URL_LIMIT)continue;
+      if(batch.length&&(chars+1+length>LIMIT||size+3+encoded>URL_LIMIT)){
+        ready(batch);
+        batch=[];chars=0;size=prefix.length;
       }
-      batch.push(phrase);
+      chars+=length+(batch.length?1:0);
+      size+=encoded+(batch.length?3:0);
+      batch.push({text,items});
     }
-    if (batch.length) result.push(batch);
+    if(batch.length)ready(batch);
   }
   return result;
 }
@@ -145,7 +150,8 @@ function parseProductTags(data, count) {
     let response;
     const stage='Google 번역 · '+(productFillLangNames[lang]||lang);
     try{
-      response=await fetch(googleUrl(plain?phrases[0].text:tagText(phrases),lang,source),{
+      const ready=!plain&&source===undefined&&preparedUrls.get(phrases);
+      response=await fetch(ready?.lang===lang?ready.url:googleUrl(plain?phrases[0].text:tagText(phrases),lang,source),{
         method:'GET',mode:'cors',credentials:'omit',signal:AbortSignal.timeout(10000)
       });
     }catch(error){
@@ -264,10 +270,10 @@ async function pcProductRequest(action,body,run,status){
     let continuation;
     do{
       const page=await withProductLookup(run,status,()=>sendProductRequest(action,
-        {...body,cursor:{...body.cursor,fillPhrases:true},pack100:true,continuation},run,status));
+        {...body,cursor:{...body.cursor,fillPhrases:true},pack100:true,packChars:true,continuation},run,status));
       if(!page?.continuation||run.stopping)return page;
       continuation=page.continuation;
-      status.textContent='미번역 문구 모으는 중 · '+page.phraseCount+'/100 · 누적 저장 '+run.saved+'건';
+      status.textContent='미번역 문구 모으는 중 · '+page.phraseCount+'문구 · 4,000자 한도 · 누적 저장 '+run.saved+'건';
     }while(!run.stopping);
     return null;
   }
@@ -382,22 +388,47 @@ async function retrySinglePcOperation(operation,run,status){
 
 // Keep only identifiers and page positions. The server must authorize a fresh
 // page before retrying: a run ticket never grants access to an older batch.
+function prefetchPcBatch(batch,run,cursor=batch.cursor){
+  if(!batch.packChars||batch.filter!=='missing'||run.stopping||!cursor)return null;
+  return pcProductRequest('next',{cursor,prefetch:true},run,{}).then(page=>{
+    if(!run.stopping&&page?.items?.length&&page.languages?.length===1){
+      const lang=page.languages[0];
+      page.preparedGroups=productPcTranslation.batches(page.items.filter(i=>i.missing.includes(lang)),lang);
+    }
+    return {page};
+  }).catch(error=>({error}));
+}
+function takePcBatch(prepared,cursor,run,status){
+  return retrySinglePcOperation(async()=>{
+    if(!prepared)return pcProductRequest('next',{cursor},run,status);
+    const buffered=await prepared;
+    prepared=null;
+    if(buffered.error)throw buffered.error;
+    return buffered.page;
+  },run,status);
+}
 function pcRetryKey(item){return JSON.stringify([item.type,item.mall_code,item.code]);}
 async function retryPcPage(run,status,lang){
   const queue=run.deferred?.get(lang);
   if(!queue?.length||run.stopping)return false;
-  const {cursor,keys,filter}=queue[0];
+  const {cursor,filter}=queue[0];
   const page=await retrySinglePcOperation(()=>pcProductRequest('next',{cursor},run,status),run,status);
   if(run.stopping||!page)return false;
   if(!page.done&&page.filter===filter&&page.languages?.length===1&&page.languages[0]===lang){
-    const items=page.items.filter(item=>keys.has(pcRetryKey(item)));
+    // The fresh lookup can cover misses from several previously saved pages.
+    const available=new Set(page.items.map(pcRetryKey)),selected=new Set();
+    for(const entry of queue){
+      if(entry.filter!==filter)continue;
+      for(const key of available)if(entry.keys.delete(key))selected.add(key);
+      if(selected.size===available.size)break;
+    }
+    const items=page.items.filter(item=>selected.has(pcRetryKey(item)));
     if(items.length){
       await translatePcProductBatch({...page,items,firstProduct:items[0].source_text},run,status,cursor,true);
     }
   }
   if(run.stopping)return false;
-  queue.shift();
-  run.deferredPages--;
+  do{queue.shift();run.deferredPages--;}while(queue.length&&!queue[0].keys.size);
   if(!queue.length)run.deferred.delete(lang);
   return true;
 }
@@ -413,17 +444,10 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
     if(run.stopping)break;
     const candidates=batch.items.filter(item=>item.missing.includes(lang));
     const missed=new Set();
-    let singleBudget=5; // Only after grouped retries, per page, with no recursion.
-    const groups=productPcTranslation.batches(candidates,lang);
-    const pending=retrying?groups.flatMap(group=>{
-      const chunks=[];
-      for(let j=0;j<group.length;j+=10)chunks.push(group.slice(j,j+10));
-      return chunks;
-    }):groups;
+    const groups=(!retrying&&batch.preparedGroups)||productPcTranslation.batches(candidates,lang);
+    const pending=groups.slice();
     if(!retrying)run.unconfirmed+=candidates.length-pending.reduce((count,phrases)=>
       count+phrases.reduce((size,phrase)=>size+phrase.items.length,0),0);
-    // Only one lookahead within the authorized page. No next-page request until
-    // all saves finish. Retry waits remain serial and share the original stop logic.
     const translateGroup=group=>productPcTranslation.translate(group,lang,undefined,{run,plain:retrying&&group.length===1});
     let ahead=null,pageSaved=0;
     const phraseCount=groups.reduce((n,g)=>n+g.length,0);
@@ -431,7 +455,8 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
       {length:'요청 길이 제한',rows:'원본 건수 한도',window:'조회 범위 한도',end:'원문 언어별 마지막 묶음'}[batch.batchReason];
     const describe=group=> (retrying?'누락 재번역':'PC 번역')+' · '+(productFillLangNames[lang]||lang)+
       ' · 원본 '+candidates.length+'건 · 묶음 '+phraseCount+'문구 · 실제 요청 '+group.length+'문구'+
-      (!retrying&&group.length<100&&reason?' ('+reason+')':'')+
+      ' · '+(retrying&&group.length===1?group[0].text.length:group.reduce((n,p)=>n+8+p.text.length,-1))+'/4,000자'+
+      (!retrying&&reason?' ('+reason+')':'')+
       ' · 이번 묶음 저장 '+pageSaved+'건 · 누적 '+run.saved+'건 · 기존값 등 제외 '+(run.skipped-run.rejected)+
       '건 · 거절 '+run.rejected+'건 · 미확인 '+run.unconfirmed+'건';
     while(pending.length&&!run.stopping){
@@ -466,9 +491,6 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
           if(!retrying){
             run.unconfirmed+=phrase.items.length;
             for(const item of phrase.items)missed.add(pcRetryKey(item));
-          }else if(phrases.length>1&&singleBudget>0){
-            singleBudget--;
-            pending.push([phrase]);
           }
           return [];
         }
@@ -576,7 +598,7 @@ async function pcAutoLoop(run,status,first){
       throw Error('24개 언어의 미번역 집계가 불완전합니다. 전체 재카운트를 확인하세요.');
     const pending=new Map(counts.map(c=>[c.lang,Number(c.products)+Number(c.options)]));
     let worked=false;
-    let checkedAt=Date.now();
+    let checkedAt=Date.now(),preparedNext=null;
     for(const [i,lang] of languages.entries()){
       if(run.stopping)break;
       if(Date.now()-checkedAt>15000){
@@ -600,7 +622,8 @@ async function pcAutoLoop(run,status,first){
       const priority=i<9?1:2;
       const cursor=cursors.get(lang)||{priority,lang,filters:['missing'],slot:0,code:'',tie:''};
       status.textContent='연속 번역 · '+productFillLangNames[lang]+' 조회 중 · 저장 '+run.saved+'건';
-      const batch=await retrySinglePcOperation(()=>pcProductRequest('next',{cursor},run,status),run,status);
+      const batch=await takePcBatch(preparedNext,cursor,run,status);
+      preparedNext=null;
       if(run.stopping)break;
       if(batch?.done===true){
         cursors.delete(lang);
@@ -617,7 +640,14 @@ async function pcAutoLoop(run,status,first){
         throw Error('연속 번역 응답 오류 · '+lang);
       if(batch.scanning){cursors.set(lang,batch.cursor);worked=true;continue;}
       first.textContent='현재 번역 대상 · '+(batch.firstProduct||'');
-      await translatePcProductBatch(batch,run,status,cursor);
+      // Continuous runs rotate languages on a single ticket.
+      const following=languages[i+1];
+      if(following&&pending.get(following)&&!exhausted.has(following)&&Date.now()>=(retryAt.get(following)||0)){
+        const nextCursor=cursors.get(following)||{priority:i+1<9?1:2,lang:following,filters:['missing'],slot:0,code:'',tie:''};
+        preparedNext=prefetchPcBatch(batch,run,nextCursor);
+      }
+      try{await translatePcProductBatch(batch,run,status,cursor);}
+      finally{if(preparedNext)await preparedNext;}
       if(run.stopping)break;
       cursors.set(lang,batch.cursor);
       run.batches++;
@@ -731,12 +761,13 @@ async function runPcProductGroup(priority,lang,controls,continuous=false,approve
         }
       }
     }
+    let preparedNext=null;
     while(!continuous&&!run.stopping){
       const names=Object.keys(productFillLangNames).slice(priority===1?0:9,priority===1?9:24);
       const target=lang||cursor.target||names[0];
       status.textContent=`${productFillLangNames[target]||group} · ${filterLabel[filters[cursor.phase??0]]} 조회 중 · 대상 발견 ${found.toLocaleString()}건 · 저장 ${run.saved}건 · 미확인 ${run.unconfirmed}건 · 저장 제외 ${run.skipped}건`;
-      const next=()=>pcProductRequest('next',{cursor},run,status);
-      const batch=await retrySinglePcOperation(next,run,status);
+      const batch=await takePcBatch(preparedNext,cursor,run,status);
+      preparedNext=null;
       if(run.stopping||!batch)break;
       if(typeof batch.done!=='boolean'||!Array.isArray(batch.items)||
           (!batch.done&&(batch.cursor?.priority!==priority||batch.cursor?.lang!==lang))||
@@ -754,13 +785,14 @@ async function runPcProductGroup(priority,lang,controls,continuous=false,approve
       if(batch.items.length){
         first.textContent=batch.firstProduct?'현재 번역 대상 · '+batch.firstProduct:'';
         const before=run.saved;
+        preparedNext=prefetchPcBatch(batch,run);
         await translatePcProductBatch(batch,run,status,cursor);
         if(run.stopping)break;
         if(run.saved>before)run.batches++;
       }
       cursor=batch.cursor;
       checkpointPcProductCursor(priority,cursor,lang);
-      if(batch.scanning)await new Promise(resolve=>setTimeout(resolve,250));
+      if(batch.scanning&&!batch.packChars)await new Promise(resolve=>setTimeout(resolve,250));
     }
     const summary=` · ${run.batches}저장 묶음 · 저장 ${run.saved}건`+
       (run.unconfirmed?` · 번역 미확인 ${run.unconfirmed}건`:'')+

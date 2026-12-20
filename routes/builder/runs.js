@@ -69,6 +69,12 @@ function validate(job,step,b,batch){
        (c.priority!==job.priority||(c.lang??null)!==job.lang))denied();
     return;
   }
+  // A single lookahead may overlap saves. Both lists come exclusively
+  // from server lookups. A save must fit entirely within one page.
+  if(step==='save'&&batch?.prior&&Array.isArray(b.items)){
+    const keys=b.items.map(i=>i&&productKey(i,b.lang,b.filter));
+    batch=[batch.current,batch.prior].find(set=>Array.isArray(set)&&keys.every(k=>set.includes(k)));
+  }
   if(step!=='save'||!Array.isArray(batch)||!job.languages.includes(b.lang)||!job.filters.includes(b.filter)||
      !Array.isArray(b.items)||!b.items.length||b.items.length>100||
      !b.items.every(i=>i&&batch.includes(productKey(i,b.lang,b.filter))))denied();
@@ -114,7 +120,10 @@ async function start(req,res){
 // travels to the browser. Never accept candidate rows supplied by the client.
 async function productPage(service,db,job,b,previous){
   const pack=b.pack100===true&&b.cursor.fillPhrases===true;
-  let cursor=b.cursor,carry=pack?[]:null;
+  let cursor={...b.cursor,packChars:pack&&b.packChars===true},carry=pack?[]:null;
+  // Never retain an older lookahead recursively, even on sparse scans.
+  const prior=b.continuation?previous?.prior:b.prefetch===true&&pack?
+    (Array.isArray(previous)?previous:previous?.current):null;
   if(b.continuation){
     if(!pack||!previous?.continuation||previous.continuation!==b.continuation)denied();
     cursor=previous.cursor;
@@ -125,10 +134,13 @@ async function productPage(service,db,job,b,previous){
   if(result.invalid)return {result};
   if(pack&&result.batchReason==='window'&&result.items.length){
     const continuation=randomBytes(16).toString('hex');
-    const batch={continuation,items:result.items,cursor:{...result.cursor,fillPhrases:true}};
+    const batch={continuation,items:result.items,cursor:{...result.cursor,fillPhrases:true,packChars:cursor.packChars}};
+    if(prior)batch.prior=prior;
     return {batch,result:{continuation,phraseCount:result.phraseCount}};
   }
-  return {result,batch:allowedBatch(job,result)};
+  const current=allowedBatch(job,result);
+  if(cursor.packChars)result.packChars=true;
+  return {result,batch:prior?{current,prior}:current};
 }
 async function step(req,res){
   res.set('Cache-Control','no-store');
@@ -179,7 +191,13 @@ async function step(req,res){
           if(!result.invalid)keys=allowedBatch(job,result);
         }else ({result,batch:keys}=await productPage(service,db,job,b,row.batch));
         if(!result.invalid){
-          const updated=await db.query('UPDATE '+table+' SET batch=$2,last_used=now() WHERE token_hash=$1',[key,JSON.stringify(keys)]);
+          // A delayed lookup must not overwrite a newer page after a timeout.
+          const guard=!smart&&b.packChars===true;
+          const args=[key,JSON.stringify(keys)];
+          if(guard)args.push(row.batch==null?null:JSON.stringify(row.batch));
+          const updated=await db.query('UPDATE '+table+' SET batch=$2,last_used=now() WHERE token_hash=$1'+
+            (guard?' AND batch IS NOT DISTINCT FROM $3::jsonb':''),args);
+          if(!updated.rowCount&&guard)return res.status(503).json({ok:false,error:'LOOKUP_CHANGED'});
           if(!updated.rowCount)return res.status(403).json({ok:false,error:'RUN_ENDED'});
         }
       }else result=await service.savePc(db,b);

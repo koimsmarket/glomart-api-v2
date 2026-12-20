@@ -164,7 +164,8 @@ test('incremental scan reserves recent saves and drains oldest with one indexed 
   assert.ok(log.some(q=>q.sql==='COMMIT'));
 });
 const runs=require('../routes/builder/runs');
-async function simulateRequests(texts,stale){
+async function simulateRequests(texts,stale,overlap=false){
+  let ahead=null,prepared=0;
   const db=fixture(texts);
   for(const n of stale)db.saved.add(String(n));
   const job=runs.scope({type:'product',priority:1,lang:'en',filters:['missing']},fill.scanLanguages);
@@ -189,39 +190,72 @@ async function simulateRequests(texts,stale){
     assert.ok(url.length<=12000);
     const text=new URL(url).searchParams.get('q');
     assert.ok(text.length<=4000);
+    if(ahead){
+      const result=await ahead;
+      if(result.error)throw result.error;
+      if(result.page.items.length){
+        assert.ok(result.page.preparedGroups[0].length);
+        prepared++;
+      }
+    }
     const parts=text.split('\n');
     log.push('send '+parts.length);sent.push(...parts);
     return {ok:true,json:async()=>[[[text]]]};
   }
   const code=src.slice(src.indexOf('const productPcTranslation='),src.indexOf('let pcGoogleTranslationHalted'));
   const api=new Function('workRequest','fetch','productFillLangNames','showProductSave',
-    'let pcGoogleTranslationHalted=false;'+code+';return {pcProductRequest,translatePcProductBatch}')(workRequest,transport,{},()=>{});
+    'let pcGoogleTranslationHalted=false;'+code+';return {pcProductRequest,translatePcProductBatch,prefetchPcBatch}')(workRequest,transport,{},()=>{});
   const run={token:'x',lang:'en',saved:0,skipped:0,rejected:0,unconfirmed:0},status={};
   let cursor=start;
   for(let i=0;i<30;i++){
-    const page=await api.pcProductRequest('next',{cursor},run,status);
-    if(page.done)return {log,sent,stored,run};
+    const page=ahead?(await ahead).page:await api.pcProductRequest('next',{cursor},run,status);
+    if(page.done)return {log,sent,stored,run,prepared};
+    if(overlap)ahead=api.prefetchPcBatch(page,run);
     await api.translatePcProductBatch(page,run,status,cursor);
     cursor=page.cursor;
   }
   throw Error('cursor did not finish');
 }
-test('actual request builder carries 5 across two sparse windows, sends 100, then 7 at EOF',async()=>{
+test('actual request builder carries 5 across two sparse windows, sends 107 at EOF',async()=>{
   const texts=Array.from({length:1902},(_,i)=>'값'+i);
   const r=await simulateRequests(texts,Array.from({length:1795},(_,i)=>i+6));
-  assert.deepEqual(r.log,['carry 5','carry 5','send 100','send 7']);
+  assert.deepEqual(r.log,['carry 5','carry 5','send 107']);
   assert.equal(r.run.saved,107);
   assert.equal(new Set(r.stored.map(item=>item.code)).size,107);
 });
-test('100 long phrases are split only in transport and all are saved',async()=>{
+test('100 long phrases are split at the length limit and all are saved',async()=>{
   const r=await simulateRequests(Array.from({length:100},(_,i)=>'상품'.repeat(24)+i),[]);
   assert.equal(r.sent.length,100);assert.ok(r.log.length>1);
   assert.equal(r.run.saved,100);
 });
-test('2400 short phrases send exactly 24 requests',async()=>{
-  const r=await simulateRequests(Array.from({length:2400},(_,i)=>'옵션'+i),[]);
-  assert.deepEqual(r.log,Array(24).fill('send 100'));
+test('2400 short phrases use character capacity above 100',async()=>{
+  const r=await simulateRequests(Array.from({length:2400},(_,i)=>'옵션'+i),[],true);
+  assert.equal(r.prepared,r.log.length-1);
+  assert.deepEqual(r.log.map(x=>Number(x.split(' ')[1])),[316,307,307,290,285,285,285,285,40]);
+  assert.ok(r.log.length<24&&r.log.slice(0,-1).every(v=>Number(v.split(' ')[1])>100));
+  assert.equal(new Set(r.stored.map(item=>item.code)).size,2400);
   assert.equal(r.run.saved,2400);
+});
+test('only current and immediately preceding page are authorized during lookahead',async()=>{
+  const job=runs.scope({type:'product',priority:1,lang:'en',filters:['missing']},fill.scanLanguages);
+  const db=fixture(Array.from({length:3000},(_,i)=>'값'+i));
+  const next=(cursor,ticket,continuation)=>runs.productPage(fill,db,job,
+    {pack100:true,packChars:true,prefetch:!!ticket,cursor:{...cursor,fillPhrases:true},continuation},ticket);
+  const first=await next(start);
+  const a=first.result.items[0];
+  const check=(ticket,...items)=>runs.validate(job,'save',{lang:'en',filter:'missing',items},ticket);
+  const offset=Number(first.result.items.at(-1).code);
+  for(let i=offset+5;i<offset+1100;i++)db.saved.add(String(i));
+  const partial=await next(first.result.cursor,first.batch);
+  assert.ok(partial.result.continuation);
+  check(partial.batch,a);
+  const second=await next(first.result.cursor,partial.batch,partial.result.continuation);
+  const b=second.result.items[0];
+  check(second.batch,a);check(second.batch,b);
+  assert.throws(()=>check(second.batch,a,b),/DENIED/);
+  const third=await next(second.result.cursor,second.batch);
+  check(third.batch,b);
+  assert.throws(()=>check(third.batch,a),/DENIED/);
 });
 test('100 saves use 10 commits and a failed transaction does not add to progress',async()=>{
   for(const fail of [false,true]){

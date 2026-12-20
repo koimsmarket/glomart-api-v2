@@ -145,10 +145,10 @@ async function nextPc(pool, input, carry=null) {
   const filter=filters[phase];
   if(filter==='missing'){
     let source=input?.fillPhrases===true?(input.missingSource==='en'?'en':'ko'):null;
-    let page=await missingScan.nextMissing(pool,target,position,cutoff,source,carry);
+    let page=await missingScan.nextMissing(pool,target,position,cutoff,source,carry,input?.packChars===true&&!!carry);
     if(page.done&&source==='ko'&&target!=='en'){
       source='en';
-      page=await missingScan.nextMissing(pool,target,null,cutoff,source,carry);
+      page=await missingScan.nextMissing(pool,target,null,cutoff,source,carry,input?.packChars===true&&!!carry);
     }
     const {rows,done}=page;
     if(!done){
