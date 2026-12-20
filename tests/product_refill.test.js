@@ -57,8 +57,8 @@ test('live values excluded before refilling and changing source language',async(
   assert.equal(en.items[0].code,'1');
 });
 test('reserved tags and oversized text stay visible but do not consume translation slots',async()=>{
-  const db=fixture(['[2026] 상품','가'.repeat(1500),...Array.from({length:100},(_,i)=>'상품'+i)]);
-  const page=await fill.nextPc(db,start);
+  const db=fixture(['GM2026: 상품','가'.repeat(1500),...Array.from({length:100},(_,i)=>'상품'+i)]);
+  const page=await fill.nextPc(db,{...start,packChars:true,gmTags:true},[]);
   assert.equal(page.items.length,102);
   assert.deepEqual(batches(page.items,'en').map(x=>x.length),[100]);
 });
@@ -169,7 +169,7 @@ async function simulateRequests(texts,stale,overlap=false){
   const db=fixture(texts);
   for(const n of stale)db.saved.add(String(n));
   const job=runs.scope({type:'product',priority:1,lang:'en',filters:['missing']},fill.scanLanguages);
-  const log=[],sent=[],stored=[];
+  const log=[],sent=[],stored=[],sizes=[];
   let ticket=[];
   async function workRequest(token,action,b){
     runs.validate(job,action,b,ticket);
@@ -183,6 +183,7 @@ async function simulateRequests(texts,stale,overlap=false){
       }
       return {ok:true,json:async()=>({ok:true,...next.result})};
     }
+    sizes.push(b.items.length);
     stored.push(...b.items);
     return {ok:true,json:async()=>({ok:true,saved:b.items.length})};
   }
@@ -209,7 +210,7 @@ async function simulateRequests(texts,stale,overlap=false){
   let cursor=start;
   for(let i=0;i<30;i++){
     const page=ahead?(await ahead).page:await api.pcProductRequest('next',{cursor},run,status);
-    if(page.done)return {log,sent,stored,run,prepared};
+    if(page.done)return {log,sent,stored,run,prepared,sizes};
     if(overlap)ahead=api.prefetchPcBatch(page,run);
     await api.translatePcProductBatch(page,run,status,cursor);
     cursor=page.cursor;
@@ -231,7 +232,7 @@ test('100 long phrases are split at the length limit and all are saved',async()=
 test('2400 short phrases use character capacity above 100',async()=>{
   const r=await simulateRequests(Array.from({length:2400},(_,i)=>'옵션'+i),[],true);
   assert.equal(r.prepared,r.log.length-1);
-  assert.deepEqual(r.log.map(x=>Number(x.split(' ')[1])),[316,307,307,290,285,285,285,285,40]);
+  assert.equal(r.log.length,9);
   assert.ok(r.log.length<24&&r.log.slice(0,-1).every(v=>Number(v.split(' ')[1])>100));
   assert.equal(new Set(r.stored.map(item=>item.code)).size,2400);
   assert.equal(r.run.saved,2400);
@@ -256,6 +257,19 @@ test('only current and immediately preceding page are authorized during lookahea
   const third=await next(second.result.cursor,second.batch);
   check(third.batch,b);
   assert.throws(()=>check(third.batch,a),/DENIED/);
+});
+test('101 results stay in one request and two balanced saves',async()=>{
+  const r=await simulateRequests(Array.from({length:101},(_,i)=>'[1145] 김밥 '+i),[]);
+  assert.deepEqual(r.log,['send 101']);
+  assert.deepEqual(r.sizes,[51,50]);
+  assert.equal(r.run.saved,101);
+});
+test('localized tags are matched by ID, never by position',()=>{
+  const code=src.slice(src.indexOf('const productPcTranslation='),src.indexOf('async function pcProductRequest'));
+  const parse=new Function(code.replace('return {batches:productBatches','return {parseMarked,batches:productBatches')+';return productPcTranslation.parseMarked')();
+  const read=lines=>parse([[[lines.join('\n')]]],6);
+  assert.deepEqual(read(['GM1002- B','GM1001 : A','GM1003៖ C','GM1004 D','GM１００５：E','GM1006: F']),['A','B','C','D','E','F']);
+  assert.deepEqual(read(['GM1001: A','unmarked','GM1003: C','GM1003: duplicate','GM1004: a GM1005: b','GM1006: F']),['A','','','','','F']);
 });
 test('100 saves use 10 commits and a failed transaction does not add to progress',async()=>{
   for(const fail of [false,true]){

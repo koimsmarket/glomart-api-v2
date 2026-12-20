@@ -279,18 +279,20 @@ async function status(pool){
 // Keep the client's reserved translation markers out of the phrase budget.
 // These rows still reach the client so they are counted as unconfirmed.
 const reservedTag=/[\[［【]\s*(?:GM\s*)?[0-9０-９०-९٠-٩۰-۹০-৯๐-๙០-៩၀-၉໐-໙෦-෯᠐-᠙႐-႙]{4}\s*[\]］】]/i;
-async function nextMissing(pool,lang,position,cutoff,source=null,carry=null,packChars=false){
+async function nextMissing(pool,lang,position,cutoff,source=null,carry=null,packChars=false,gmTags=false){
   if(!LANGS.includes(lang)||lang==='ko')throw Error('INVALID_LANGUAGE');
   // Only advance past consumed rows. The scan snapshot can lag committed translations.
   const rows=carry?[...carry]:[], unique=new Set();
-  const overhead=('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl='+
+  const marker=n=>gmTags?'GM'+n+': ':'['+n+'] ';
+  const reserved=gmTags?/GM[ \t]*[0-9０-９०-९٠-٩۰-۹০-৯๐-๙០-៩၀-၉໐-໙෦-෯᠐-᠙႐-႙]{4}(?:[ \t]*[:：៖-]|[ \t]+)/i:reservedTag;
+  const overhead=('https://translate.googleapis.com/translate_a/single?client=gtx&sl='+(gmTags?source:'auto')+'&tl='+
     ({zh:'zh-CN',tw:'zh-TW'}[lang]||lang)+'&dt=t&q=').length;
   let chars=0,bytes=overhead;
-  const usable=text=>!reservedTag.test(text)&&text.length+7<=4000&&
-    overhead+encodeURIComponent('[1001] '+text).length<=12000;
+  const usable=text=>!reserved.test(text)&&text.length+marker(1001).length<=4000&&
+    overhead+encodeURIComponent(marker(1001)+text).length<=12000;
   function add(text){
     if(unique.has(text)||!usable(text))return true;
-    const part=(unique.size?'\n':'')+'['+(1001+unique.size)+'] '+text;
+    const part=(unique.size?'\n':'')+marker(1001+unique.size)+text;
     const encoded=encodeURIComponent(part).length;
     if(chars+part.length>4000||bytes+encoded>12000)return false;
     chars+=part.length;bytes+=encoded;unique.add(text);

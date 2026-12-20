@@ -120,7 +120,7 @@ async function start(req,res){
 // travels to the browser. Never accept candidate rows supplied by the client.
 async function productPage(service,db,job,b,previous){
   const pack=b.pack100===true&&b.cursor.fillPhrases===true;
-  let cursor={...b.cursor,packChars:pack&&b.packChars===true},carry=pack?[]:null;
+  let cursor={...b.cursor,packChars:pack&&b.packChars===true,gmTags:pack&&b.packChars===true&&b.gmTags===true},carry=pack?[]:null;
   // Never retain an older lookahead recursively, even on sparse scans.
   const prior=b.continuation?previous?.prior:b.prefetch===true&&pack?
     (Array.isArray(previous)?previous:previous?.current):null;
@@ -134,7 +134,7 @@ async function productPage(service,db,job,b,previous){
   if(result.invalid)return {result};
   if(pack&&result.batchReason==='window'&&result.items.length){
     const continuation=randomBytes(16).toString('hex');
-    const batch={continuation,items:result.items,cursor:{...result.cursor,fillPhrases:true,packChars:cursor.packChars}};
+    const batch={continuation,items:result.items,cursor:{...result.cursor,fillPhrases:true,packChars:cursor.packChars,gmTags:cursor.gmTags}};
     if(prior)batch.prior=prior;
     return {batch,result:{continuation,phraseCount:result.phraseCount}};
   }
