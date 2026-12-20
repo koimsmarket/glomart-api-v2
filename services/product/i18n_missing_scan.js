@@ -71,6 +71,13 @@ async function partition(db,job,keys,languages,counters,progress){
     await db.query(`DELETE FROM public.gm_builder_missing WHERE kind=$1 AND mall_code=$2
         AND source_id=ANY($3::text[])`,[kind,mall,previous.rows.map(r=>r.source_id)]);
   }
+  // Only touch translations for the changed keys. On an incremental cursor
+  // a hash join can read the entire (wide, toasted) translation relation.
+  const translationJoin=keys?`LEFT JOIN LATERAL (
+      SELECT row_to_json(t) AS translation FROM public.${source.translation} t
+      WHERE t.mall_code=$1 AND t.${source.key}=src.key LIMIT 1
+    ) live ON true`:`LEFT JOIN public.${source.translation} t
+      ON t.mall_code=$1 AND t.${source.key}=src.key`;
   await db.query(`DECLARE gm_source NO SCROLL CURSOR FOR
     WITH src AS (
       SELECT ${id} AS source_id,s.${source.code} AS code,${key} AS key,
@@ -80,8 +87,8 @@ async function partition(db,job,keys,languages,counters,progress){
       FROM public.${source.table} s WHERE s.mall_code=$1
         ${keys?'AND ('+key+')=ANY($2::text[])':''}
     )
-    SELECT src.*,to_jsonb(t) AS translation FROM src LEFT JOIN public.${source.translation} t
-      ON t.mall_code=$1 AND t.${source.key}=src.key`,keys?[mall,keys]:[mall]);
+    SELECT src.*,${keys?'live.translation':'to_jsonb(t) AS translation'}
+    FROM src ${translationJoin}`,keys?[mall,keys]:[mall]);
   for(;;){
     const {rows}=await db.query('FETCH FORWARD 512 FROM gm_source');
     if(!rows.length)break;
@@ -108,9 +115,15 @@ async function partition(db,job,keys,languages,counters,progress){
 
 const fields=['product_translated','product_missing','product_refresh','option_translated','option_missing','option_refresh'];
 async function reconcile(db,jobs,languages,full,includeSources,progress,limit){
-  const dirty=full?[]:(await db.query(`DELETE FROM public.gm_scan_changes WHERE id IN
-    (SELECT id FROM public.gm_scan_changes WHERE ($1 OR saved) ORDER BY id LIMIT $2)
-    RETURNING kind,mall,key`,[includeSources,limit])).rows;
+  // Reserve part of each pass for recent saves, but always drain oldest
+  // events. UNION avoids consuming the same event twice near the tail.
+  const dirty=full?[]:(await db.query(`WITH work AS MATERIALIZED (
+      (SELECT id FROM public.gm_scan_changes WHERE ($1 OR saved) ORDER BY id LIMIT $2)
+      UNION
+      (SELECT id FROM public.gm_scan_changes WHERE saved ORDER BY id DESC LIMIT $3)
+    ) DELETE FROM public.gm_scan_changes AS changes USING work
+    WHERE changes.id=work.id RETURNING changes.kind,changes.mall,changes.key`,
+    [includeSources,limit-Math.floor(limit/4),Math.floor(limit/4)])).rows;
   if(full){
     // REPEATABLE READ deletes only events in this snapshot. Later commits survive.
     await db.query('DELETE FROM public.gm_scan_changes');
@@ -189,7 +202,7 @@ async function run(pool,jobs,languages){
     };
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
     await db.query("SET LOCAL statement_timeout='90s'");
-    const limit=state.error?.endsWith(': 57014')&&!full?200:2000;
+    const limit=state.error?.endsWith(': 57014')&&!full?200:1000;
     const changed=await reconcile(db,jobs,languages,full,includeSources,progress,limit);
     await db.query('COMMIT');
     await db.query(`UPDATE ${control} SET running=NULL,finished=now(),progress=$1,
@@ -198,6 +211,7 @@ async function run(pool,jobs,languages){
       last_auto=CASE WHEN $2 OR $3 THEN NULL WHEN $4 THEN now() ELSE last_auto END,
       error=CASE WHEN error LIKE ($5::text||':%') THEN NULL ELSE error END`,
     [JSON.stringify(stats),full,changed===limit,includeSources,mode]);
+    return !full&&changed===limit;
   }catch(e){
     if(mode){
       try{
@@ -231,7 +245,7 @@ function startWorker(pool,jobs,languages){
     }
     busy=true;
     let delay=5000;
-    try{await run(pool,jobs,languages);}
+    try{if(await run(pool,jobs,languages))delay=250;}
     catch(e){console.warn('[GM_SCAN_V085]',e.code||'',e.message);delay=30000;}
     finally{busy=false;schedule(again?100:delay);again=false;}
   }
@@ -283,13 +297,12 @@ async function nextMissing(pool,lang,position,cutoff,source=null,carry=null){
       WITH candidates AS MATERIALIZED (
         SELECT kind,mall_code,source_id,code,original,registered_at,translation_code,langs
         FROM public.gm_builder_missing
-        WHERE registered_at <= $2::timestamp
+        WHERE registered_at <= $2::timestamp AND langs @> ARRAY[$1::text]
           AND (registered_at,kind,mall_code,source_id)>($3::timestamp,$4::text,$5::text,$6::text)
         ORDER BY registered_at,kind,mall_code,source_id LIMIT $7
       )
       SELECT q.kind AS type,q.mall_code,q.source_id,q.code,q.original AS source_text,q.registered_at::text AS registered_at,
-        CASE WHEN NOT ($1::text=ANY(q.langs)) THEN false
-        WHEN $8::text='ko' AND q.original COLLATE "C" !~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN false
+        CASE WHEN $8::text='ko' AND q.original COLLATE "C" !~ '[가-힣ㄱ-ㅎㅏ-ㅣ]' THEN false
         WHEN $8::text='en' AND q.original COLLATE "C" !~ '^[ -~]+$' THEN false
         WHEN q.kind='PRODUCT' THEN COALESCE((
           SELECT t."${lang}" !~ '[^[:space:]]' FROM public.gm_product_translation t

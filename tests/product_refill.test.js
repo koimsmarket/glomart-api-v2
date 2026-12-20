@@ -140,6 +140,29 @@ test('rolling rate expires only successful saves outside the last minute',()=>{
   assert.match(rate(0,60000),/93건$/);
   assert.match(rate(0,90000),/ 0건$/);
 });
+test('incremental scan reserves recent saves and drains oldest with one indexed lookup per changed key',async()=>{
+  const log=[];
+  const db={release(){},async query(sql,values){
+    log.push({sql,values});
+    if(sql.includes('pg_try_advisory_lock'))return {rows:[{won:true}]};
+    if(sql.includes('AS due'))return {rows:[{last_full:stamp,enabled:true,due:true}]};
+    if(sql.startsWith('SELECT 1'))return {rows:[{}]};
+    if(sql.includes('WITH work'))return {rows:Array.from({length:1000},()=>({kind:'PRODUCT',mall:'ALKR',key:'abc'}))};
+    if(sql.includes('SELECT total FROM'))return {rows:[{total:2}]};
+    if(sql.includes('SELECT * FROM public.gm_builder_missing_counts'))return {rows:[{lang:'en',product_translated:2,product_missing:0,product_refresh:0,option_translated:0,option_missing:0,option_refresh:0}]};
+    return {rows:[]};
+  }};
+  const backlog=await scan.run({connect:async()=>db},fill.scanJobs,['en']);
+  assert.equal(backlog,true);
+  const events=log.find(q=>q.sql.includes('WITH work'));
+  assert.deepEqual(events.values,[true,750,250]);
+  assert.match(events.sql,/WHERE saved ORDER BY id DESC/);
+  const cursor=log.find(q=>q.sql.includes('DECLARE gm_source'));
+  assert.match(cursor.sql,/LEFT JOIN LATERAL/);
+  assert.match(cursor.sql,/t.product_id=src.key LIMIT 1/);
+  assert.deepEqual(cursor.values,['ALKR',['abc']]);
+  assert.ok(log.some(q=>q.sql==='COMMIT'));
+});
 const runs=require('../routes/builder/runs');
 async function simulateRequests(texts,stale){
   const db=fixture(texts);
