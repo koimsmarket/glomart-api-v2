@@ -8,8 +8,8 @@ const allowed = new Set(['en-uz','uz-en'].flatMap(pair =>
 function modelDownload(req, res) {
   const key = req.params.pair+'/'+req.params.file;
   if (!allowed.has(key)) return res.sendStatus(404);
-  const base = process.env.GM_MODEL_PUBLIC_BASE_URL || process.env.R2_PUBLIC_BASE_URL ||
-    process.env.R2_PUBLIC_BASE || process.env.GM_R2_PUBLIC_BASE;
+  // SmartFit's R2_PUBLIC_BASE_URL may be the authenticated S3 endpoint.
+  const base = process.env.GM_MODEL_PUBLIC_BASE_URL || 'https://pub-3af62418e8ea486eaa4809c2c62a9304.r2.dev';
   let url;
   try {
     url = new URL(base);
@@ -19,7 +19,7 @@ function modelDownload(req, res) {
     return res.set('Cache-Control','no-store').sendStatus(503);
   }
   url.pathname = url.pathname.replace(/\/+$/, '') + '/language-models/hplt-v004/' + key;
-  return res.set('Cache-Control','public, max-age=300').redirect(302,url.href);
+  return res.set('Cache-Control','no-store').redirect(302,url.href);
 }
 module.exports = modelDownload;
 
