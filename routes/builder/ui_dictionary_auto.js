@@ -369,7 +369,7 @@ function gmPendingSensitiveReason(row,raw){
   if(/^\d+\s*(?:건|명|회|개)$/.test(t))return 'LIVE_COUNTER';
   if(/(?:gmguppydevlogbtn|gmguppybannerslot)/i.test(loc))return 'CATEGORY_DEV_AD';
   if(/(?:\b01[016789][\s.-]?[0-9＊*xX•·]{3,4}[\s.-]?[0-9＊*xX•·]{3,4}\b|[가-힣][＊*][가-힣]|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,})/.test(t))return 'PERSONAL_IDENTIFIER';
-  if(/(?:Android\s*\d+|[a-z][a-z0-9_-]*\.[a-z0-9_.-]*(?:apk|speech)|googletts\.|\b[a-z]{2,3}\s*[↔<>\-]\s*[a-z]{2,3}\b)/i.test(t))return 'DEVICE_OR_LANGUAGE_STATE';
+  if(/(?:Android\s*\d+|[a-z][a-z0-9_-]*\.[a-z0-9_.-]*(?:apk|speech)|googletts\.|\b(?!wi-fi\b)[a-z]{2,3}\s*[↔<>\-]\s*[a-z]{2,3}\b)/i.test(t))return 'DEVICE_OR_LANGUAGE_STATE';
   if(/(?:파일\s*보안등급\s*\d+|보안등급\s*\d+|^대화\s*설정\s*[·:])/i.test(t))return 'VARIABLE_UI_VALUE';
   if(/(?:gmguppydevlogbtn|gmguppybannerslot)/i.test(loc))return 'DEV_OR_AD';
   // Do not assume a button is fixed UI: contact names and conversations often live in buttons.

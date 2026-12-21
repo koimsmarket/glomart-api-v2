@@ -126,3 +126,14 @@ test('legacy pending rows blocked on list, selected approval and bulk approval',
  assert.ok(!db.sqls.some(s=>/^(INSERT|UPDATE|DELETE)/.test(s)));
  }
 });
+test('collect fixed Wi-Fi pack guidance once while filtering live device and language states',async()=>{
+ const db=storage();
+ const labels=[
+  '현재 언어의 ML Kit 언어팩만 다운로드합니다. Wi-Fi 사용을 권장합니다',
+  '해당 언어에 필요한 공통 경량 모델 파일을 다운로드합니다. 파일 다운로드 완료는 번역 엔진 준비 완료를 뜻하지 않습니다. Wi-Fi 사용을 권장합니다',
+  '설치된 모델 제외 · 중국어 간체/번체는 한 번만 다운로드 · Wi-Fi 권장'
+ ];
+ const items=labels.concat(['Wi-Fi 연결 중 en-vi 번역','Wi-Fi 연결 Android 31','번역 ko ↔ en','Wi-Fi 연결 test@example.org']).map(text=>({text:text+'.',page:'/',locator:'span:lang-pack-fixed'}));
+ for(let i=0;i<2;i++)assert.equal((await call(capture,db,{source_app:'GLOMART',items})).data.ok,true);
+ assert.deepEqual(db.pending.map(p=>p.source_text_ko),labels);
+});
