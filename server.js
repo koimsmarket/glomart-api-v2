@@ -78,6 +78,7 @@ app.use(express.urlencoded({ extended: true, limit: '20mb' }));
 app.use(require('./routes/detail_collector_access'));
 // GM_ADMIN_SESSION_GATE_V001: authenticate BEFORE exposing static Builder files or API routes.
 app.use(require('./routes/admin_session_gate').middleware);
+app.get('/api/gm/models/hplt-v004/:pair/:file', require('./routes/model_download'));
 app.use(express.static('public'));
 app.use('/public', express.static(path.join(__dirname, 'public')));
 // GM_AUTO_ORDER_LINK_V001: serve existing auto-order dashboard assets without altering auth or API logic.
