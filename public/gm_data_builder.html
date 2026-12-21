@@ -318,6 +318,18 @@
     <button class="green" type="button" onclick="saveGpayRewardPolicy()">적립률 저장</button>
     <span id="gmGpayRewardPolicyStatus" class="small"></span>
   </div>
+  <fieldset id="gmPlayerFlags" disabled style="margin:16px 0;padding:14px;border:1px solid #d4d8df;border-radius:10px">
+    <legend><b>구피 영상 · G-PLAYER 기능 설정</b></legend>
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin:8px 0">
+      <label><input type="checkbox" name="playback"> 재생</label>
+      <label><input type="checkbox" name="translation"> 영상 번역</label>
+      <label><input type="checkbox" name="editing"> 편집</label>
+      <label><input type="checkbox" name="recording"> 화면 녹화</label>
+    </div>
+    <p class="small">체크한 기능을 사용합니다. 재생을 끄면 영상 기능 전체가 중지됩니다. YouTube 녹화는 항상 차단됩니다. 저장 후 지원 앱에서 영상 화면을 다시 열면 적용됩니다.</p>
+    <button type="button" onclick="saveGplayerFeatures()">영상 설정 저장</button>
+    <span id="gmPlayerResult" role="status" class="small">설정 조회 중</span>
+  </fieldset>
   <details style="margin-top:16px">
     <summary style="cursor:pointer;font-weight:800;font-size:16px">고급 운영 설정</summary>
     <div class="small" style="margin-top:8px">일반 runtime_config를 직접 수정할 때만 엽니다. SPECIAL 순서는 위 전용 화면에서 관리합니다.</div>
@@ -434,7 +446,7 @@
 <!-- Builder UI modules are intentionally separate. Do not merge feature logic back into DASHBOARD.js. -->
 <script src="/builder/GM_BUILDER_DASHBOARD.js?v=gm_builder_stats_v008"></script>
 <script src="/builder/GM_BUILDER_RUN.js?v=3"></script>
-<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=GM_FILL_V012"></script>
+<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=GM_PLAYER_V001"></script>
 <script src="/builder/GM_OPTION_DICTIONARY.js?v=157.2"></script>
 <script src="/builder/GM_BUILDER_DEVICE_LANG.js?v=gm_builder_v065"></script>
 <script src="/builder/GM_BUILDER_ASSET_PACK.js?v=gm_category_pc_v003"></script>

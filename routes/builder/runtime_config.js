@@ -51,6 +51,7 @@ async function ensureSpecialCategoryDefaults(db){
     ['translation_engine_policy',JSON.stringify({google:true,android:true,model:'off'}),'JSON','TRANSLATION','FIXED','Glomart/Guppy 번역 엔진 통합 설정'],
     ['special_category_apply_ym',SPECIAL_DEFAULT_APPLY_YM,'STRING','SPECIAL','AUTO','SPECIAL 카테고리 대상 기준 연월(UTC, YYYY-MM)'],
     ['special_category_order',JSON.stringify(SPECIAL_DEFAULT_ORDER),'JSON','SPECIAL','AUTO','SPECIAL 대분류 처리 번호순'],
+    ['gplayer_features','{"recording":false,"translation":true,"editing":true,"playback":true}','JSON','SYSTEM','FIXED','구피 영상 기능'],
     ['translation_badge_show','true','BOOLEAN','SYSTEM','FIXED','번역 배지 표시 여부 (Glomart/Guppy 공통)'],
     ['external_search_interval_hours','24','NUMBER','SEARCH','AUTO','동일 정규화 검색어 외부검색 재실행 간격(시간, CPKR/ALKR 공통)'],
     ['product_queue_concurrency_min','2','NUMBER','SEARCH','AUTO','상품 업서트 큐 최소 동시 처리수'],
@@ -80,6 +81,17 @@ function typedValue(row){
     default:return raw;
   }
 }
+// The native player only needs these flags, never the full runtime configuration.
+router.get('/api/gm/gplayer/features',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  try{
+    const db=dbFrom(req);
+    await ensureSpecialCategoryDefaults(db);
+    const result=await db.query("SELECT config_value FROM gm_runtime_config WHERE config_key='gplayer_features' AND enabled=TRUE");
+    if(!result.rows.length)return fail(res,503,'features unavailable');
+    res.json(JSON.parse(result.rows[0].config_value));
+  }catch(_){return fail(res,503,'features unavailable');}
+});
 router.get('/api/gm/config',async(req,res)=>{
   const db=dbFrom(req);
   try{
@@ -182,6 +194,14 @@ router.post('/api/gm/builder/config',async(req,res)=>{
     let p;try{p=JSON.parse(value);}catch(_e){return fail(res,400,'invalid translation engine policy JSON');}
     if(type!=='JSON'||category!=='TRANSLATION'||mode!=='FIXED'||!enabled||!p||typeof p.google!=='boolean'||typeof p.android!=='boolean'||!['off','m2m100','small100'].includes(p.model))return fail(res,400,'invalid translation engine policy');
     if(p.indic_languages!==undefined&&(!p.indic_languages||typeof p.indic_languages!=='object'||Array.isArray(p.indic_languages)||Object.keys(p.indic_languages).some(k=>!['hi','ur','ne'].includes(k)||!(k==='ne'?['m2m100','small100','indictrans2']:['apack','indictrans2']).includes(p.indic_languages[k]))))return fail(res,400,'invalid IndicTrans2 language policy');
+  }
+  if(key==='gplayer_features'){
+    let flags;
+    try{flags=JSON.parse(value);}catch(_){}
+    if(type!=='JSON'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||
+       !flags||Object.keys(flags).length!==4||
+       !['recording','translation','editing','playback'].every(k=>typeof flags[k]==='boolean'))
+      return fail(res,400,'invalid G-PLAYER features');
   }
   if(key==='translation_badge_show'){
     if(type!=='BOOLEAN'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||! /^(true|false)$/.test(value))return fail(res,400,'translation_badge_show requires true/false, BOOLEAN, SYSTEM, FIXED, enabled');
