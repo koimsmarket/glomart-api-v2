@@ -24,6 +24,7 @@ test('search attribution and publication',async()=>{
  const sql=require('fs').readFileSync(require.resolve('../migrations/158_gm_main.sql'),'utf8');
  await db.exec(sql);await db.exec(sql);
  await db.exec(`
+ CREATE TABLE gm_product_keyword_index(keyword text,product_uid text,showed_at timestamptz);
  CREATE TABLE gm_search_log(search_id bigint,search_event_id text,search_at timestamp,ui_lang_code text,lang_code text,country_code text,cpkr_result_count int);
  INSERT INTO gm_search_log VALUES (1,'abc',now(),'vi','vi','KR',1),(2,'old',now()-interval '3 hours','vi','vi','KR',1);
  CREATE TABLE gm_product_option(mall_code text,product_id text,pi_ii_vi text);
@@ -105,5 +106,20 @@ test('search attribution and publication',async()=>{
   assert.equal(rows.find(x=>x.product_uid==='p1').enabled,action==='reset'?null:action==='show');
   assert.equal((await main.listing(db,input)).new.some(x=>x.product_id==='10001'),action==='show');
  }
+ await db.exec("DELETE FROM gm_main_display; DELETE FROM gm_product_view_monthly; UPDATE gm_product SET product_name=CASE product_uid WHEN 'p1' THEN '비싼 신라면' WHEN 'p2' THEN '저렴 신라면' WHEN 'p3' THEN '신라면 큰컵' WHEN 'p4' THEN '우유' END,unit_price_value=CASE WHEN product_uid='p2' THEN 1000 ELSE 2000 END,unit_base_qty=1,unit_base_unit='kg' WHERE product_uid<>'p5';");
+ const ramen=async()=>{
+  const page=await main.listing(db,{lang:'ko'});
+  return [...page.recommended,...page.new].filter(x=>x.title.includes('라면')).map(x=>x.product_id);
+ };
+ assert.deepEqual(await ramen(),['10002']);
+ await db.exec("INSERT INTO gm_product_view_monthly(period_start,market,shop,lang,product_uid,exposure_count,visit_count) VALUES(date_trunc('month',current_date),'KR','','ko','p1',1,1)");
+ assert.deepEqual(await ramen(),['10001']);
  }finally{await db.close();}
+});test('25 language sets and comparable unit selection',()=>{
+ const {rank,keys}=require('../services/main_candidates');
+ const {markets}=require('../services/main_search_candidates.json');
+ assert.equal(Object.keys(markets).length,25);
+ for(const lang of Object.keys(markets))assert.ok(main.context({lang})&&new Set(markets[lang]).size>=10);
+ const row=(name,qty,unit,value)=>({product_uid:name,product_name:name,words:keys(name),unit_base_qty:qty,unit_base_unit:unit,unit_price_value:value});
+ assert.deepEqual(rank([row('사과 A',1,'kg',3000),row('사과 B',100,'g',400),row('사과 C',1,'l',10),row('사과가 쿵',1,'kg',1)],['사과'],main.comparableUnit),['사과 A','사과 B']);
 });

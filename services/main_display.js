@@ -59,54 +59,29 @@ async function listing(db,input){
  const ctx=context(input);
  if(!ctx) return null;
  const out={...ctx,recommended:[],new:[]};
- // Return only validated language strings for the fixed set of cards.
- const rows=(await db.query(`
- WITH scoped AS (
- SELECT DISTINCT ON (section,product_uid) d.*,
- (shop<>'')::int*2+(market<>'')::int AS specificity
- FROM gm_main_display d WHERE shop IN ('',$1) AND market IN ('',$2)
- AND starts_at<=now() AND (ends_at IS NULL OR ends_at>now())
- ORDER BY section,product_uid,specificity DESC
- ), pool AS MATERIALIZED (
- SELECT p.product_uid,p.created_at,p.last_seen_at,p.detail_view_count,p.order_count,
-        p.cart_count,p.search_count
- FROM gm_product p WHERE p.mall_code='CPKR' AND p.sale_status='active' AND p.soldout_yn='N'
- AND p.normal_price>0 AND p.thumb_origin_url LIKE 'https://%' AND p.last_seen_at IS NOT NULL
- AND NOT EXISTS (SELECT 1 FROM scoped x WHERE x.product_uid=p.product_uid)
-
- ), local_hits AS (
- SELECT product_uid,sum(visit_count) AS visits FROM gm_product_view_monthly
- WHERE market=$2 AND shop=$1 AND lang=$3 AND period_start >= date_trunc('month',current_date)-interval '1 month'
- GROUP BY product_uid
- ), latest AS (SELECT * FROM pool ORDER BY created_at DESC,last_seen_at DESC,product_uid LIMIT 500),
- auto_new AS (
- SELECT 'new'::text AS section,p.product_uid, -1 AS specificity,
- row_number() OVER (ORDER BY h.visits DESC NULLS LAST,p.detail_view_count DESC,p.order_count DESC,p.cart_count DESC,p.search_count DESC,p.created_at DESC,p.product_uid) AS position
- FROM latest p LEFT JOIN local_hits h USING(product_uid)
- ORDER BY position LIMIT 60
- ), auto_rec AS (
- SELECT 'recommended'::text AS section,p.product_uid,-1 AS specificity,
- row_number() OVER (ORDER BY h.visits DESC NULLS LAST,p.detail_view_count DESC,p.order_count DESC,p.cart_count DESC,p.search_count DESC,p.last_seen_at DESC,p.product_uid) AS position
- FROM pool p LEFT JOIN local_hits h USING(product_uid)
- ORDER BY position LIMIT 90
- ), choices AS (
- SELECT section,product_uid,specificity,position FROM scoped WHERE enabled
- UNION ALL SELECT * FROM auto_new UNION ALL SELECT * FROM auto_rec
- ), valid AS (
- SELECT d.section,d.position,d.specificity,p.product_uid,p.product_id,p.item_id,p.vendor_item_id,
+ const candidates=require('./main_candidates');
+ const choices=await candidates.choices(db,ctx,comparableUnit);
+ const ids=[...new Set(choices.map(x=>x.product_uid))];
+ const products=(await db.query(`
+ SELECT p.product_uid,p.product_id,p.item_id,p.vendor_item_id,
  p.thumb_origin_url AS image,p.normal_price AS price,p.last_seen_at,p.delivery_type,
- p.unit_price_value,p.unit_base_unit,p.unit_base_qty,p.product_name,to_jsonb(t) AS translations
- FROM choices d JOIN gm_product p USING(product_uid)
- LEFT JOIN gm_product_translation t ON t.mall_code=p.mall_code AND t.product_id=p.product_id
- WHERE p.mall_code='CPKR' AND p.sale_status='active' AND p.soldout_yn='N'
+ p.unit_price_value,p.unit_base_unit,p.unit_base_qty,p.product_name,t.translations
+ FROM gm_product p
+ LEFT JOIN LATERAL (SELECT to_jsonb(tr) AS translations FROM gm_product_translation tr
+  WHERE tr.mall_code=p.mall_code AND tr.product_id=p.product_id LIMIT 1) t ON true
+ WHERE p.product_uid=ANY($1::text[]) AND p.mall_code='CPKR' AND p.sale_status='active' AND p.soldout_yn='N'
  AND p.normal_price>0 AND p.thumb_origin_url LIKE 'https://%'
  AND p.last_seen_at IS NOT NULL AND p.product_id ~ '^[0-9]{5,20}$'
- AND p.item_id ~ '^[0-9]{5,20}$' AND p.vendor_item_id ~ '^[0-9]{5,20}$'
- )
- SELECT * FROM valid
- ORDER BY specificity DESC,position,section DESC,product_uid`,[ctx.shop,ctx.market,ctx.lang])).rows;
+ AND p.item_id ~ '^[0-9]{5,20}$' AND p.vendor_item_id ~ '^[0-9]{5,20}$'`,[ids])).rows;
+ const lookup=new Map(products.map(r=>[r.product_uid,r]));
+ const rows=choices.filter(x=>lookup.has(x.product_uid)).map(x=>({...lookup.get(x.product_uid),...x}));
  const clean=x=>String(x||'').trim().replace(/\s+/g,' ');
  const slots={recommended:[],new:[]};
+ const keywords=new Set();
+ function reserve(r){
+  seen.add(r.product_id);
+  for(const k of candidates.keys(r.product_name))keywords.add(k);
+ }
  const seen=new Set(),automatic={recommended:[],new:[]};
  for(const r of rows){
   const name=clean(r.product_name),src=/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(name)?'ko':/^[ -~]+$/.test(name)?'en':null;
@@ -132,7 +107,19 @@ async function listing(db,input){
     Array.from({length:9},(_,i)=>i).find(i=>!target[i]);
   if(index===undefined)continue;
   target[index]={r,title,titles};
-  seen.add(r.product_id);
+  reserve(r);
+ }
+ // Claim slots for real visits before either section uses search candidates.
+ for(const section of ['recommended','new']){
+  const queue=automatic[section];
+  while(queue[0]?.r.visited){
+   const index=Array.from({length:9},(_,i)=>i).find(i=>!slots[section][i]);
+   if(index===undefined)break;
+   const card=queue.shift(),r=card.r;
+   if(seen.has(r.product_id)||candidates.keys(r.product_name).some(k=>keywords.has(k)))continue;
+   slots[section][index]=card;
+   reserve(r);
+  }
  }
  function append(r,title,titles){
   const {product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type}=r;
@@ -145,8 +132,8 @@ async function listing(db,input){
    const queue=automatic[section];
    while(queue.length){
     const {r,title,titles}=queue.shift();
-    if(seen.has(r.product_id))continue;
-    seen.add(r.product_id);
+    if(seen.has(r.product_id)||candidates.keys(r.product_name).some(k=>keywords.has(k)))continue;
+    reserve(r);
     append(r,title,titles);
     break;
    }
