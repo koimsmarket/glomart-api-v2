@@ -73,8 +73,7 @@ async function listing(db,input){
  FROM gm_product p WHERE p.mall_code='CPKR' AND p.sale_status='active' AND p.soldout_yn='N'
  AND p.normal_price>0 AND p.thumb_origin_url LIKE 'https://%' AND p.last_seen_at IS NOT NULL
  AND NOT EXISTS (SELECT 1 FROM scoped x WHERE x.product_uid=p.product_uid)
- AND (NOT EXISTS (SELECT FROM scoped WHERE enabled AND section='new')
-   OR NOT EXISTS (SELECT FROM scoped WHERE enabled AND section='recommended'))
+
  ), local_hits AS (
  SELECT product_uid,sum(visit_count) AS visits FROM gm_product_view_monthly
  WHERE market=$2 AND shop=$1 AND lang=$3 AND period_start >= date_trunc('month',current_date)-interval '1 month'
@@ -84,13 +83,11 @@ async function listing(db,input){
  SELECT 'new'::text AS section,p.product_uid, -1 AS specificity,
  row_number() OVER (ORDER BY h.visits DESC NULLS LAST,p.detail_view_count DESC,p.order_count DESC,p.cart_count DESC,p.search_count DESC,p.created_at DESC,p.product_uid) AS position
  FROM latest p LEFT JOIN local_hits h USING(product_uid)
- WHERE NOT EXISTS (SELECT FROM scoped WHERE enabled AND section='new')
  ORDER BY position LIMIT 60
  ), auto_rec AS (
  SELECT 'recommended'::text AS section,p.product_uid,-1 AS specificity,
  row_number() OVER (ORDER BY h.visits DESC NULLS LAST,p.detail_view_count DESC,p.order_count DESC,p.cart_count DESC,p.search_count DESC,p.last_seen_at DESC,p.product_uid) AS position
  FROM pool p LEFT JOIN local_hits h USING(product_uid)
- WHERE NOT EXISTS (SELECT FROM scoped WHERE enabled AND section='recommended')
  ORDER BY position LIMIT 90
  ), choices AS (
  SELECT section,product_uid,specificity,position FROM scoped WHERE enabled
@@ -109,6 +106,7 @@ async function listing(db,input){
  SELECT * FROM valid
  ORDER BY specificity DESC,position,section DESC,product_uid`,[ctx.shop,ctx.market,ctx.lang])).rows;
  const clean=x=>String(x||'').trim().replace(/\s+/g,' ');
+ const slots={recommended:[],new:[]};
  const seen=new Set(),automatic={recommended:[],new:[]};
  for(const r of rows){
   const name=clean(r.product_name),src=/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(name)?'ko':/^[ -~]+$/.test(name)?'en':null;
@@ -125,12 +123,16 @@ async function listing(db,input){
   }
   const title=titles[ctx.lang]||(ctx.lang==='ko'?name:'');
   if(!title)continue;
-  const id=r.section+'/'+r.product_id;
-  if(seen.has(id)||out[r.section].length>=(r.specificity<0?9:36))continue;
   if(r.specificity<0){automatic[r.section].push({r,title,titles});continue;}
+  if(seen.has(r.product_id))continue;
+  const target=slots[r.section];
+  // More specific rules arrive first. Reserve only the requested slot.
+  const requested=Number(r.position)-1;
+  const index=requested>=0&&requested<9&&!target[requested]?requested:
+    Array.from({length:9},(_,i)=>i).find(i=>!target[i]);
+  if(index===undefined)continue;
+  target[index]={r,title,titles};
   seen.add(r.product_id);
-  seen.add(id);
-   append(r,title,titles);
  }
  function append(r,title,titles){
   const {product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type}=r;
@@ -138,6 +140,8 @@ async function listing(db,input){
  }
  for(let i=0;i<9;i++){
   for(const section of ['recommended','new']){
+   const fixed=slots[section][i];
+   if(fixed){append(fixed.r,fixed.title,fixed.titles);continue;}
    const queue=automatic[section];
    while(queue.length){
     const {r,title,titles}=queue.shift();

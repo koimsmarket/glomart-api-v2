@@ -46,10 +46,27 @@ test('search attribution and publication',async()=>{
   const counts=(await db.query("SELECT product_uid,lang,exposure_count,visit_count FROM "+table+" ORDER BY product_uid")).rows;
   assert.deepEqual(counts,[{product_uid:'p1',lang:'vi',exposure_count:1,visit_count:1},{product_uid:'p2',lang:'vi',exposure_count:1,visit_count:0}]);
  }
+ const admin=require('../services/main_admin');
+ const vn={market:'VN',shop:'',lang:'vi',section:'recommended',action:'search'};
+ for(const term of ['SP10004','p4','10004','상 품']){
+  const result=await admin(db,{...vn,term});
+  assert.ok(result.some(x=>x.product_uid==='p4'&&x.localized==='SP10004'));
+ }
+ assert.equal(await admin(db,{...vn,term:'상품',lang:'ko'}),null);
+ assert.equal((await admin(db,{...vn,term:'%'})).length,0);
+ assert.equal((await db.query('SELECT count(*)::int n FROM gm_main_detail')).rows[0].n,1);
  const auto=await main.listing(db,input);
  assert.equal(auto.recommended[0].product_id,'10001');
  assert.equal(new Set([...auto.recommended,...auto.new].map(x=>x.product_id)).size,5);
  assert.ok(auto.new.length);
+ const pin={...vn,uid:'p5',position:2};
+ await admin(db,{...pin,action:'show'});
+ await assert.rejects(()=>admin(db,{...pin,uid:'p4',action:'show'}),{code:'GM_POSITION_TAKEN'});
+ const mix=await main.listing(db,input);
+ assert.equal(mix.recommended[1].product_id,'10005');
+ assert.equal(mix.recommended[0].product_id,'10001');
+ assert.equal(new Set([...mix.recommended,...mix.new].map(x=>x.product_id)).size,5);
+ await admin(db,{...pin,action:'reset'});
  await db.exec(`
  INSERT INTO gm_main_display(market,shop,section,product_uid,enabled) VALUES
  ('','','recommended','p1',true),('VN','','recommended','p2',true),('VN','a','recommended','p3',true),
@@ -58,22 +75,22 @@ test('search attribution and publication',async()=>{
  const cards=async ctx=>(await main.listing(db,ctx)).recommended.map(x=>x.product_id);
  assert.deepEqual(await cards(input),['10002','10001']);
  assert.deepEqual(await cards({...input,shop:'a'}),['10003','10002']);
- assert.deepEqual(await cards({lang:'en'}),['10001']);
+ assert.equal((await cards({lang:'en'}))[0],'10001');
  const korean=await main.listing(db,{lang:'kr'});
  assert.equal(korean.recommended[0].title,'상품');
  assert.equal(korean.recommended[0].titles.vi,'SP10001');
  await db.exec("INSERT INTO gm_main_display(market,section,product_uid) VALUES ('KR','new','p3'); DELETE FROM gm_product_translation WHERE product_id='10003'");
  assert.equal((await main.listing(db,{lang:'ko'})).new[0].title,'상품');
  assert.ok((await main.listing(db,{lang:'en'})).new.length);
- assert.equal((await main.listing(db,input)).new.length,1);
+ assert.equal((await main.listing(db,input)).new[0].product_id,'10004');
  await db.exec("UPDATE gm_product SET product_name='다른상품' WHERE product_uid='p4'");
- assert.equal((await main.listing(db,input)).new.length,0);
+ assert.ok(!(await main.listing(db,input)).new.some(x=>x.product_id==='10004'));
  const manage=require('../services/main_admin');
  const config={market:'VN',shop:'',section:'new',position:1,uid:'p1'};
  for(const action of ['show','hide','reset']){
   const rows=await manage(db,{...config,action});
   assert.equal(rows.find(x=>x.product_uid==='p1').enabled,action==='reset'?null:action==='show');
-  assert.equal((await main.listing(db,input)).new.length,action==='show'?1:0);
+  assert.equal((await main.listing(db,input)).new.some(x=>x.product_id==='10001'),action==='show');
  }
  }finally{await db.close();}
 });

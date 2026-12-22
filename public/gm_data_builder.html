@@ -95,6 +95,39 @@
 <a href="/builder/product_price_audit.html"><b>상품·옵션 판매가격 검증·교정</b><span class="small">마진 불일치 추출 → 건수 집계 → 선택 교정</span></a>
 <a href="/builder/image_hnsw.html"><b>HNSW / 대표이미지</b><span class="small">대표이미지 추출·RUN 생성·검증·LIVE 전환 전용 페이지</span></a>
 </div>
+<section class="card" data-builder-tab="mainDisplay" id="gmMainDisplay" style="display:none">
+<h2>메인 진열</h2>
+<p>지정한 상품을 제외한 빈자리는 자동으로 채웁니다. 개인 방문 이력에 따라 추천 순서가 달라질 수 있습니다.</p>
+<div class="main-controls">
+<label>언어 · 기본 국가 <select name="language"></select></label>
+<label>샵 <input name="shop" maxlength="64" size="12" placeholder="전체 샵"></label>
+<label>진열 영역 <select name="section"><option value="recommended">추천상품</option><option value="new">신상품</option></select></label>
+<button type="button" data-action="list">후보·지정 목록</button>
+</div>
+<div class="main-controls">
+<input type="search" name="term" maxlength="80" aria-label="상품 검색" placeholder="상품명, 번역명, 상품번호 또는 UID" size="34">
+<button type="button" data-action="search">상품 검색</button>
+</div>
+<div id="gmMainTerms" class="main-controls" aria-label="추천 검색어"></div>
+<div class="main-controls">
+<label>선택 상품 <input name="uid" placeholder="상품 선택 또는 UID 입력"></label>
+<label>기본 순위 <select name="position"></select></label>
+<button type="button" data-action="show">순위 지정</button>
+<button type="button" data-action="hide">진열 제외</button>
+<button type="button" data-action="reset">지정 해제</button>
+</div>
+<p id="gmMainSelected"></p>
+<p class="small">같은 순위는 샵 지정, 국가 지정 순으로 우선하며 겹치면 빈자리로 이동합니다. 품절·번역 누락 상품은 표시되지 않을 수 있습니다. 해제하면 자동 선정 대상이 됩니다. 검색은 고객 통계에 포함되지 않습니다.</p>
+<output role="status"></output>
+<div style="overflow:auto;max-height:55vh"><table><thead><tr><th>선택</th><th>상품명 · 번역명</th><th>판매가</th><th>최근 수집</th><th>상태</th><th>노출</th><th>30일 방문</th><th>누적 방문</th><th>진열</th></tr></thead><tbody></tbody></table></div>
+</section>
+<style>
+#gmMainDisplay .main-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+#gmMainDisplay #gmMainTerms button{font-size:12px;background:#edf4ff;color:#154e9f;padding:5px 8px}
+#gmMainDisplay td:nth-child(2){min-width:210px;white-space:normal;overflow-wrap:anywhere}
+#gmMainDisplay tr.selected{background:#eaf4ff}
+#gmMainDisplay th{position:sticky;top:0;background:white;z-index:1}
+</style>
 <div class="card" id="builderInventoryCard" data-builder-tab="inventory" style="display:none">
 <h2>운영 DB 테이블 목록</h2><div class="small">실제 public 스키마를 조회합니다. 미등록 테이블은 조회 목록에 나타나지만 업로드·수정 권한은 자동으로 부여되지 않습니다.</div>
 <p><button type="button" class="green" onclick="loadBuilderInventory()">목록 새로고침</button> <input id="builderInventoryFilter" class="builder-inventory-filter" placeholder="테이블명 검색" oninput="filterBuilderInventory()" aria-label="테이블명 검색"></p>
@@ -232,24 +265,6 @@
     <div class="small" id="gmDynamicStatus" role="status"></div>
   </details>
 
-  <details class="card" style="margin:14px 0 0 0;padding:16px">
-    <summary style="cursor:pointer;font-weight:bold">메인 추천·신상품 관리</summary>
-    <div id="gmMainDisplay">
-      <p>한국어를 포함한 모든 언어에 적용합니다. 국내 진열은 KR로 지정하세요. 국가를 비우면 전 국가 공통, 샵을 비우면 전체 샵 공통입니다. 검색 후 상세에 진입한 상품은 후보로만 집계합니다.</p>
-      <label>국가 <input name="market" value="VN" maxlength="2" size="4"></label>
-      <label>샵 <input name="shop" maxlength="64" size="12"></label>
-      <select name="section" aria-label="진열 구분"><option value="recommended">추천상품</option><option value="new">신상품</option></select>
-      <button type="button" data-action="list">후보·지정 목록 조회</button>
-      <p class="small">상품 UID를 누르거나 직접 입력하세요. 샵 지정 우선, 같은 범위에서는 작은 순서부터 표시합니다. 제외하면 공통 지정도 숨깁니다.</p>
-      <label>상품 UID <input name="uid" placeholder="CPKR_…"></label>
-      <label>순서 <input name="position" type="number" min="0" max="99999" value="100" style="width:80px"></label>
-      <button type="button" data-action="show">진열 지정</button>
-      <button type="button" data-action="hide">진열 제외</button>
-      <button type="button" data-action="reset">지정 해제</button>
-      <output></output>
-      <div style="overflow:auto;max-height:440px"><table><thead><tr><th>상품 UID</th><th>상품명</th><th>정상가</th><th>마지막 수집 확인</th><th>상태</th><th>누적 노출</th><th>30일 방문</th><th>누적 방문</th><th>진열</th></tr></thead><tbody></tbody></table></div>
-    </div>
-  </details>
   <details class="card" style="margin:14px 0 0 0;padding:16px">
     <summary style="cursor:pointer;font-weight:bold">옵션 사전 수집</summary>
     <div id="gmOptionCollector">
@@ -462,7 +477,7 @@
 </div>
 <div class="card" data-builder-tab="status"><h2>로그</h2><pre id="log">준비됨</pre></div>
 </div><script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script><script src="/builder/GM_BUILDER_COMMON.js?v=gm_builder_ui_v158"></script>
-<script src="/builder/GM_BUILDER_MAIN.js?v=158b"></script>
+<script src="/builder/GM_BUILDER_MAIN.js?v=159"></script>
 <!-- Builder UI modules are intentionally separate. Do not merge feature logic back into DASHBOARD.js. -->
 <script src="/builder/GM_BUILDER_DASHBOARD.js?v=gm_builder_stats_v008"></script>
 <script src="/builder/GM_BUILDER_RUN.js?v=4"></script>
@@ -551,5 +566,5 @@
 </script>
 
 <script src="/builder/GM_BUILDER_DETAIL_CONTENT.js?v=gm_detail_builder_v001"></script>
-<script src="/builder/GM_BUILDER_TABS.js?v=gm_collector_price_v005"></script>
+<script src="/builder/GM_BUILDER_TABS.js?v=159"></script>
 </body></html>

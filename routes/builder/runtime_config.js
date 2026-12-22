@@ -14,7 +14,10 @@ router.post('/api/gm/builder/main-display',async(req,res)=>{
     const rows=await manageMain(dbFrom(req),req.body||{});
     if(!rows)return fail(res,400,'INVALID_MAIN_SETTING');
     ok(res,{rows});
-  }catch(e){fail(res,503,e.code==='42P01'?'MIGRATION_158_REQUIRED':'MAIN_UNAVAILABLE');}
+  }catch(e){
+    if(e.code==='GM_POSITION_TAKEN')return fail(res,409,'GM_POSITION_TAKEN');
+    fail(res,503,e.code==='42P01'?'MIGRATION_158_REQUIRED':'MAIN_UNAVAILABLE');
+  }
 });
 // Same admin session and JSON-only POST policy as the inventory scan.
 for(const action of ['status','start','stop']){
