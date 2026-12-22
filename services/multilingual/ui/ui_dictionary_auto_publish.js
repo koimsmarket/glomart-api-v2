@@ -4,13 +4,14 @@
 const crypto=require('crypto');
 const fs=require('fs');
 const path=require('path');
+const storage=require('../../pack_storage');
 const os=require('os');
 const zlib=require('zlib');
 // Same writable-temp policy as category packs; never write into /app/public.
 const ROOT=path.resolve(process.env.GM_UI_AUTO_PACK_ROOT || path.join(os.tmpdir(),'glomart-ui-dictionary-auto'));
 function atomicJSON(file,data){fs.mkdirSync(path.dirname(file),{recursive:true});const tmp=file+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,JSON.stringify(data),'utf8');fs.renameSync(tmp,file);}
-function diskPack(lang,version){const file=path.join(ROOT,version,lang+'.json');try{const o=JSON.parse(fs.readFileSync(file,'utf8'));return o&&o.version===version&&o.lang===lang?o:null;}catch(_){return null;}}
-function materialize(version,hash,packs){for(const lang of LANGS)atomicJSON(path.join(ROOT,version,lang+'.json'),packs[lang]);atomicJSON(path.join(ROOT,'meta.json'),{ok:true,version,hash,languages:LANGS,count:packs.kr.count});}
+function diskPack(lang,version){const file=path.join(ROOT,version,lang+'.json');try{const o=storage.read(file);return o&&o.version===version&&o.lang===lang?o:null;}catch(_){return null;}}
+function materialize(version,hash,packs){for(const lang of LANGS)storage.write(path.join(ROOT,version,lang+'.json'),packs[lang]);atomicJSON(path.join(ROOT,'meta.json'),{ok:true,version,hash,languages:LANGS,count:packs.kr.count});}
 // GM_UI_PREPARE_V006: build current DB JSON into private temp workspace only.
 // This is NOT a public release; neither public version nor content hash is written.
 async function prepareDraft(db){
@@ -147,6 +148,7 @@ function queue(db){ /* GM_UI_AUTO_V002: retain changed DB, publish only after ad
 async function current(db){
  const v=await read(db,KEY),hash=await read(db,HASH);
  if(!v||!hash)return {version:v,ready:false};
+ if(published?.version===v&&published.hash===hash&&LANGS.every(l=>fs.existsSync(path.join(ROOT,v,l+'.json.gz'))))return {version:v,ready:true};
  let packs=await restorePublished(db,v,hash);
  if(!packs){
   // Pre-V009 published versions can be rebuilt ONLY when the live source is
@@ -170,7 +172,7 @@ async function current(db){
   await persistLegacySnapshot(db,v,hash,packs);
   console.log('[GM_UI_PACK_REBUILT_FROM_DB]',JSON.stringify({version:v,count:rows.length,languages:LANGS.length}));
  }
- if(!LANGS.every(l=>diskPack(l,v))){materialize(v,hash,packs);console.log('[GM_UI_PACK_FILES_RESTORED]',v);}
+ if(!LANGS.every(l=>fs.existsSync(path.join(ROOT,v,l+'.json.gz')))){materialize(v,hash,packs);console.log('[GM_UI_PACK_FILES_RESTORED]',v);}
  return {version:v,ready:true};
 }
 async function rehydrate(db){
@@ -180,7 +182,7 @@ async function rehydrate(db){
  return m;
 }
 
-async function getPack(db,lang,version){const m=await current(db);if(!m.ready||m.version!==version||!LANGS.includes(lang))return null;return diskPack(lang,version)||published.packs[lang]||null;}
+async function getPack(db,lang,version){const m=await current(db);if(!m.ready||m.version!==version||!LANGS.includes(lang))return null;return published.packs[lang]||diskPack(lang,version)||null;}
 // GM_UI_AUTO_V036: the server NEVER contacts Google for translation.
 // On deploy / incoming verified client translations, validate DB and publish JSON.
 let autoTimer=null, autoRunning=false, autoAgain=false, autoDb=null;

@@ -6,8 +6,7 @@ const fs=require('fs');
 const path=require('path');
 const {parentPort,workerData}=require('worker_threads');
 const categoryHnsw=require('./category_hnsw_pack');
-function mkdirp(p){fs.mkdirSync(p,{recursive:true});}
-function writeJson(file,obj){mkdirp(path.dirname(file));const tmp=file+'.tmp';fs.writeFileSync(tmp,JSON.stringify(obj),'utf8');fs.renameSync(tmp,file);}
+const {write:writeJson}=require('./pack_storage');
 (async()=>{
   try{
     const rows=Array.isArray(workerData&&workerData.rows)?workerData.rows:[];
@@ -18,7 +17,6 @@ function writeJson(file,obj){mkdirp(path.dirname(file));const tmp=file+'.tmp';fs
     const pack=categoryHnsw.build(rows,token,token);
     const file=path.join(root,'hnsw',token,'index.json');
     writeJson(file,pack);
-    if(legacyV>0)writeJson(path.join(root,'hnsw','v'+Math.trunc(legacyV),'index.json'),pack);
-    parentPort.postMessage({ok:true,result:{count:Number(pack.count||0),bytes:fs.statSync(file).size,version:token,build_ms:Number(pack.build_ms||0)}});
+    parentPort.postMessage({ok:true,result:{count:Number(pack.count||0),bytes:fs.statSync(file+'.gz').size,version:token,build_ms:Number(pack.build_ms||0)}});
   }catch(e){parentPort.postMessage({ok:false,error:String(e&&e.stack||e)});}
 })();

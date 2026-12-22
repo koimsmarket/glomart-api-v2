@@ -756,7 +756,8 @@ router.get('/api/gm/ui-dictionary/v2/auto/:lang/:version.json',async(req,res)=>{
  if(!svc.LANGS.includes(lang))return res.status(404).json({ok:false,error:'INVALID_LANG'});
  const pack=await svc.getPack(dbFrom(req),lang,String(req.params.version||''));
  if(!pack)return res.status(404).json({ok:false,error:'PACK_NOT_READY_OR_VERSION_MISMATCH'});
- res.set('Cache-Control','public,max-age=31536000,immutable');res.json(pack);
+ res.set('Cache-Control','public,max-age=31536000,immutable');
+ return require('../../services/pack_storage').send(res,require('path').join(svc.ROOT,pack.version,lang+'.json'));
  }catch(e){res.status(500).json({ok:false,error:String(e&&e.message||e)});}
 });
 
