@@ -180,7 +180,9 @@ test('builder load starts both workers once, other tabs stay idle and stops are 
    const ctx=vm.createContext({
      AbortSignal,AbortController,crypto:require('node:crypto'),console,setInterval,clearInterval,setTimeout,clearTimeout,
      window:{addEventListener(type,fn,opts){if(type==='DOMContentLoaded'&&opts?.once)events.push(fn)}},
-     document:{getElementById:get},navigator:{locks:{async request(name,opts,callback){
+     document:{getElementById:get,addEventListener(type,fn){this[type]=fn}},navigator:{locks:{
+       async query(){return {held:Array.from(locks,name=>({name}))}},
+       async request(name,opts,callback){
        if(locks.has(name))return callback(null);
        locks.add(name);try{return await callback({})}finally{locks.delete(name)}
      }}},
@@ -201,6 +203,7 @@ test('builder load starts both workers once, other tabs stay idle and stops are 
    ctx.readPcProductCursor=()=>({});
    ctx.loadProductFillProgress=async()=>{};
    ctx.pcAutoLoop=run=>ctx.pcAutoPause(run,30000);
+   ctx.setInterval=(fn,ms)=>ms===2000&&fn.name==='refresh'?0:setInterval(fn,ms);
    events.forEach(fn=>fn());
    const stopAuto=()=>ctx.requestProductFillManual('stopContinuous');
    const stopDynamic=()=>get('gmDynamicStop').click();
@@ -213,15 +216,25 @@ test('builder load starts both workers once, other tabs stay idle and stops are 
  assert.deepEqual(requests.find(r=>r.type==='continuous').filters,['missing']);
  assert.equal(requests.find(r=>r.type==='dynamic').count,10);
  assert.match(second.get('gmDynamicStatus').textContent,/다른 빌더 탭/);
+ assert.match(second.get('gmProductOtherTab').textContent,/다른 빌더 탭/);
+ for(const id of ['gmProductFillContinuous','gmProductFillManualStart','gmProductFillSecondaryStart','gmDynamicStart'])
+   assert.equal(second.get(id).disabled,true,id);
  assert.equal(first.get('gmProductFillContinuousStop').disabled,false);
  await first.ctx.requestProductFillManual('stop');await tick();
  assert.equal(finished.length,0);
  await first.stopAuto();await tick();
  assert.deepEqual(finished,['continuous']);
+ await second.ctx.document.visibilitychange();
+ assert.equal(second.get('gmProductFillContinuous').disabled,false);
+ assert.equal(second.get('gmProductOtherTab').textContent,'');
+ assert.equal(second.get('gmDynamicStart').disabled,true);
  assert.equal(first.get('gmProductFillContinuousStop').disabled,true);
  assert.equal(first.get('gmDynamicStart').disabled,true);
  first.stopDynamic();await tick();
  assert.deepEqual(finished,['continuous','dynamic']);
+ await second.ctx.document.visibilitychange();
+ assert.equal(second.get('gmDynamicStart').disabled,false);
+ assert.equal(second.get('gmDynamicStatus').textContent,'');
  assert.equal(locks.size,0);
  assert.equal(requests.length,2);
 });

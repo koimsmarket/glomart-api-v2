@@ -753,6 +753,46 @@ async function startAllProductLanguages(rows,updateButtons){
   }catch(error){status.textContent='일괄 시작 실패 · '+error.message;}
   finally{productGroupApproving=false;updateButtons();}
 }
+// Mirror Web Locks only. Never take over a job or unlock a local worker's controls.
+function watchOtherBuilderTabs(dynamicStart,dynamicStatus,ownsDynamic){
+  const locks=navigator.locks;
+  if(!locks?.query)return;
+  const productButtons=['gmProductFillContinuous','gmProductFillManualStart','gmProductFillSecondaryStart']
+    .map(id=>document.getElementById(id)).filter(Boolean);
+  const note=document.getElementById('gmProductOtherTab');
+  const state=document.getElementById('gmProductFillManualState');
+  const blocked=new Set();
+  function update(buttons,label,message,busy,local){
+    for(const button of buttons){
+      if(local){blocked.delete(button);continue;}
+      if(busy&&!button.disabled){button.disabled=true;blocked.add(button);}
+      if(!busy&&blocked.delete(button))button.disabled=false;
+    }
+    if(!label)return;
+    if(busy&&!local)label.textContent=message;
+    else if(label.textContent===message)label.textContent='';
+  }
+  let checking=false;
+  async function refresh(){
+    if(checking||document.hidden)return;
+    checking=true;
+    try{
+      const {held}=await locks.query();
+      const names=new Set(held.map(lock=>lock.name));
+      const product=names.has(pcProductRunLock)||names.has(pcProductRunLock+'.groups');
+      const local=!!pcProductRun||pcProductLanguageRuns.size>0;
+      update(productButtons,note,'다른 빌더 탭에서 실행 중',product,local);
+      if(!product&&state?.textContent==='다른 빌더 탭에서 상품 번역을 실행 중입니다.')state.textContent='';
+      update([dynamicStart],dynamicStatus,'다른 빌더 탭에서 작업을 받고 있습니다.',
+        names.has('gm.dynamic-translation.run'),ownsDynamic());
+    }catch(_){/* The original ifAvailable check remains authoritative. */}
+    finally{checking=false;}
+  }
+  window.addEventListener('focus',refresh);
+  document.addEventListener('visibilitychange',refresh);
+  setInterval(refresh,2000);
+  return refresh;
+}
 async function requestProductFillManual(action,controls,approved){
   const lang=controls?action:undefined;
   const status=controls?.status||document.getElementById('gmProductFillManualState');
@@ -1708,18 +1748,25 @@ window.addEventListener('DOMContentLoaded',()=>{
   async function receiveUntilStopped(){
     while(await receive()){ /* retain the worker ticket and tab lock on retry */ }
   }
+  let ownsLock=false;
   async function startDynamic(){
     if(start.disabled)return;
     try{
       if(!navigator.locks?.request)return await receiveUntilStopped();
       await navigator.locks.request('gm.dynamic-translation.run',{ifAvailable:true},lock=>{
-        if(lock)return receiveUntilStopped();
+        if(lock){
+          ownsLock=true;
+          start.disabled=false;
+          return receiveUntilStopped().finally(()=>{ownsLock=false;});
+        }
         if(!start.disabled)status.textContent='다른 빌더 탭에서 작업을 받고 있습니다.';
       });
     }catch(error){status.textContent='작업 시작 실패 · '+error.message;}
   }
+  const refreshLocks=watchOtherBuilderTabs(start,status,()=>ownsLock);
   start.addEventListener('click',startDynamic);
   void startDynamic();
+  refreshLocks?.();
 },{once:true});
 
 window.addEventListener('DOMContentLoaded',()=>{
