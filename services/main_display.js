@@ -67,7 +67,7 @@ async function listing(db,input){
  p.thumb_origin_url AS image,p.normal_price AS price,p.last_seen_at,p.delivery_type,
  p.unit_price_value,p.unit_base_unit,p.unit_base_qty,p.product_name,t.translations
  FROM gm_product p
- LEFT JOIN LATERAL (SELECT to_jsonb(tr) AS translations FROM gm_product_translation tr
+ LEFT JOIN LATERAL (SELECT to_jsonb(tr.*) AS translations FROM gm_product_translation tr
   WHERE tr.mall_code=p.mall_code AND tr.product_id=p.product_id LIMIT 1) t ON true
  WHERE p.product_uid=ANY($1::text[]) AND p.mall_code='CPKR' AND p.sale_status='active' AND p.soldout_yn='N'
  AND p.normal_price>0 AND p.thumb_origin_url LIKE 'https://%'

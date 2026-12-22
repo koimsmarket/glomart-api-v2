@@ -31,8 +31,8 @@ test('search attribution and publication',async()=>{
  CREATE TABLE gm_product(product_uid text,mall_code text,product_id text,item_id text,vendor_item_id text,pi_ii_vi text,product_name text,normal_price int,soldout_yn text,sale_status text,thumb_origin_url text,delivery_type text,last_seen_at timestamp);
  INSERT INTO gm_product SELECT 'p'||i,'CPKR',(10000+i)::text,'20000','30000',(10000+i)||'_20000_30000','상품',1000,'N','active','https://example.com/a','ROCKET',now() FROM generate_series(1,5)i;
  ALTER TABLE gm_product ADD created_at timestamp DEFAULT now(), ADD detail_view_count int DEFAULT 0, ADD search_count int DEFAULT 0, ADD order_count int DEFAULT 0, ADD cart_count int DEFAULT 0, ADD unit_price_value numeric, ADD unit_base_unit text, ADD unit_base_qty numeric;
- CREATE TABLE gm_product_translation(mall_code text,product_id text,ko text,en text,vi text,source_lang text,translation_status text,translation_source jsonb);
- INSERT INTO gm_product_translation SELECT 'CPKR',product_id,'상품','item','SP'||product_id,'ko','T','{}' FROM gm_product;`);
+ CREATE TABLE gm_product_translation(mall_code text,product_id text,ko text,en text,vi text,source_lang text,translation_status text,translation_source jsonb,tr text);
+ INSERT INTO gm_product_translation SELECT 'CPKR',product_id,'상품','item','SP'||product_id,'ko','T','{}','ürün' FROM gm_product;`);
  const input={rid:'abc',lang:'vi',key:'10001_20000_30000'};
  for(const invalid of [{rid:'old'},{rid:'missing'},{key:'10001_20000_39999'},{lang:'en'}])assert.equal((await main.record(db,{...input,...invalid})).matched,false);
  const batch={...input,keys:[input.key,input.key,'10002_20000_30000']};
@@ -93,6 +93,7 @@ test('search attribution and publication',async()=>{
  const korean=await main.listing(db,{lang:'kr'});
  assert.equal(korean.recommended[0].title,'상품');
  assert.equal(korean.recommended[0].titles.vi,'SP10001');
+ assert.equal(korean.recommended[0].titles.tr,'ürün');
  await db.exec("INSERT INTO gm_main_display(market,section,product_uid) VALUES ('KR','new','p3'); DELETE FROM gm_product_translation WHERE product_id='10003'");
  assert.equal((await main.listing(db,{lang:'ko'})).new[0].title,'상품');
  assert.ok((await main.listing(db,{lang:'en'})).new.length);
