@@ -1,7 +1,7 @@
 // A run secret stays in the active tab only. Never store an administrator password.
 async function beginBuilderRun(scope){
   const headers={'Content-Type':'application/json'};
-  if(!['dynamic','dictionary','category'].includes(scope.type)){
+  if(!['dynamic','dictionary','category','continuous'].includes(scope.type)){
     const password=await window.GMBuilderAskAdminPassword();
     if(!password)return null;
     headers['x-gm-builder-admin-password']=password;

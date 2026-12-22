@@ -756,9 +756,10 @@ async function startAllProductLanguages(rows,updateButtons){
 async function requestProductFillManual(action,controls,approved){
   const lang=controls?action:undefined;
   const status=controls?.status||document.getElementById('gmProductFillManualState');
-  if(action==='stop'){
-    if(!pcProductRun?.smartFit)stopPcProductRun(pcProductRun,
-      document.getElementById('gmProductFillManualStop'),
+  if(action==='stop'||action==='stopContinuous'){
+    const auto=action==='stopContinuous';
+    if(pcProductRun&&!pcProductRun.smartFit&&pcProductRun.continuous===auto)stopPcProductRun(pcProductRun,
+      document.getElementById(auto?'gmProductFillContinuousStop':'gmProductFillManualStop'),
       document.getElementById('gmProductFillManualMessage'));
     return;
   }
@@ -790,7 +791,7 @@ async function runPcProductGroup(priority,lang,controls,continuous=false,approve
   const message=controls?.message||document.getElementById('gmProductFillManualMessage');
   const status=controls?.status||document.getElementById('gmProductFillManualState');
   const first=controls?.first||document.getElementById('gmProductFillFirstProduct');
-  const stop=controls?.stop||document.getElementById('gmProductFillManualStop');
+  const stop=controls?.stop||document.getElementById(continuous?'gmProductFillContinuousStop':'gmProductFillManualStop');
   const startButtons=controls?[controls.start]:[
     document.getElementById('gmProductFillContinuous'),
     document.getElementById('gmProductFillManualStart'),
@@ -812,8 +813,12 @@ async function runPcProductGroup(priority,lang,controls,continuous=false,approve
   startButtons.forEach(button=>{if(button)button.disabled=true;});
   message.textContent='';
   try{
+    if(continuous){stop.disabled=false;status.textContent='연속 번역 시작 중';}
     run.token=approved?approved.token:await beginBuilderRun({type:continuous?'continuous':'product',priority,lang,filters});
-    if(!run.token||run.stopping)return;
+    if(!run.token||run.stopping){
+      if(continuous)status.textContent='연속 번역 중단';
+      return;
+    }
     stop.disabled=false;
     if(continuous&&pcGoogleTranslationHalted)throw Object.assign(Error('페이지 새로고침 후 다시 시작하세요.'),{status:429});
     if(continuous){
@@ -1557,7 +1562,7 @@ window.addEventListener('DOMContentLoaded',()=>{
   const status=document.getElementById('gmDynamicStatus');
   let stopRequested=false;
   let run=null;
-  let retryTimer=null;
+  let wakeRetry=null;
   let ticket=null;
   async function call(action,body,signal){
     const response=await workRequest(ticket.token,action,body,
@@ -1613,18 +1618,13 @@ window.addEventListener('DOMContentLoaded',()=>{
     return (await Promise.all(work)).flat();
   }
   stop.addEventListener('click',()=>{
-    if(retryTimer!==null){
-      clearTimeout(retryTimer);retryTimer=null;finishBuilderRun(ticket);ticket=null;
-      stopRequested=true;start.disabled=false;slots.disabled=false;stop.disabled=true;
-      status.textContent='중지';
-      return;
-    }
-    if(!run)return;
+    if(wakeRetry){stopRequested=true;wakeRetry();return;}
+    if(!run){stopRequested=true;stop.disabled=true;return;}
     stopRequested=true;stop.disabled=true;
     run.claim.abort();
     void call('release',{workerId:run.workerId}).catch(()=>{});
   });
-  start.addEventListener('click',async()=>{
+  async function receive(){
     if(!slots.reportValidity()||start.disabled)return;
     if(pcGoogleTranslationHalted){status.textContent='PC Google 429 · 제한 해제 후 빌더 새로고침 필요';return;}
     const count=Number(slots.value);
@@ -1633,10 +1633,12 @@ window.addEventListener('DOMContentLoaded',()=>{
     start.disabled=true;slots.disabled=true;stop.disabled=false;stopRequested=false;
     const controller=new AbortController();
     if(!ticket){
-      stop.disabled=true;
+      status.textContent='작업 요청 중';
       try{ticket={workerId,token:await beginBuilderRun({type:'dynamic',workerId,count})};}
-      catch(error){status.textContent=error.message;start.disabled=false;slots.disabled=false;return;}
-      stop.disabled=false;
+      catch(error){status.textContent=error.message;start.disabled=false;slots.disabled=false;stop.disabled=true;return;}
+      if(stopRequested){
+        finishBuilderRun(ticket);ticket=null;start.disabled=false;slots.disabled=false;status.textContent='중지';return;
+      }
     }
     run={workerId,claim:controller};
     let saved=0, active=0, failure=null, renewing=false, missed=0, lastError='';
@@ -1687,20 +1689,39 @@ window.addEventListener('DOMContentLoaded',()=>{
       await Promise.allSettled(batches);
       await call('release',{workerId},AbortSignal.timeout(2000)).catch(()=>{});
       run=null;
-      if(failure&&!failure.noRetry&&!stopRequested&&(!failure.status||failure.status===408||
-          failure.status===429||failure.status>=500)){
-        status.textContent='연결 복구 대기 · '+failure.message;
-        retryTimer=setTimeout(()=>{
-          retryTimer=null;
-          start.disabled=false;
-          start.click();
-        },2000);
-        stop.disabled=false;
-      }else{
-        finishBuilderRun(ticket);ticket=null;
-        status.textContent=failure?'연결 중단 · '+failure.message:`중지 · 완료 ${saved}건`;
-        start.disabled=false;slots.disabled=false;stop.disabled=true;
-      }
     }
-  });
-});
+    if(failure&&!failure.noRetry&&!stopRequested&&(!failure.status||failure.status===408||
+        failure.status===429||failure.status>=500)){
+      status.textContent='연결 복구 대기 · '+failure.message;
+      stop.disabled=false;
+      await new Promise(resolve=>{
+        const timer=setTimeout(resolve,2000);
+        wakeRetry=()=>{clearTimeout(timer);resolve();};
+      });
+      wakeRetry=null;
+      if(!stopRequested){start.disabled=false;return true;}
+    }
+    finishBuilderRun(ticket);ticket=null;
+    status.textContent=failure&&!stopRequested?'연결 중단 · '+failure.message:`중지 · 완료 ${saved}건`;
+    start.disabled=false;slots.disabled=false;stop.disabled=true;
+  }
+  async function receiveUntilStopped(){
+    while(await receive()){ /* retain the worker ticket and tab lock on retry */ }
+  }
+  async function startDynamic(){
+    if(start.disabled)return;
+    try{
+      if(!navigator.locks?.request)return await receiveUntilStopped();
+      await navigator.locks.request('gm.dynamic-translation.run',{ifAvailable:true},lock=>{
+        if(lock)return receiveUntilStopped();
+        if(!start.disabled)status.textContent='다른 빌더 탭에서 작업을 받고 있습니다.';
+      });
+    }catch(error){status.textContent='작업 시작 실패 · '+error.message;}
+  }
+  start.addEventListener('click',startDynamic);
+  void startDynamic();
+},{once:true});
+
+window.addEventListener('DOMContentLoaded',()=>{
+  if(document.getElementById('gmProductFillContinuous'))void requestProductFillManual('auto');
+},{once:true});

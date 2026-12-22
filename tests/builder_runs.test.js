@@ -149,7 +149,7 @@ test('24-language click uses one prompt, one approval and distinct scoped runs, 
  cancel=false;
  ctx.pcAutoLoop=async run=>{assert.equal(run.token,'continuous-ticket');continuous++;run.stopping=true};
  await ctx.requestProductFillManual('auto');
- assert.equal(prompts,3);assert.equal(starts,2);assert.equal(continuous,1);
+ assert.equal(prompts,2);assert.equal(starts,2);assert.equal(continuous,1);
  assert.equal(finished.at(-1),'continuous-ticket');
  assert.equal(require('../routes/builder/admin_reauth').protectedOperation({method:'POST',path:gatePath,body:{type:'product-group'}}),true);
 });
@@ -167,4 +167,61 @@ test('missing run table and approval timeout stop before translation with distin
  await assert.rejects(context.beginBuilderRun(group),/156/);
  context.fetch=async()=>{throw Object.assign(Error('signal timed out'),{name:'TimeoutError'})};
  await assert.rejects(context.beginBuilderRun(group),/30초/);
+});
+
+test('builder load starts both workers once, other tabs stay idle and stops are independent',async t=>{
+ const vm=require('node:vm'),fs=require('node:fs');
+ const {protectedOperation}=require('../routes/builder/admin_reauth');
+ const locks=new Set(),requests=[],finished=[];
+ const tick=()=>new Promise(resolve=>setImmediate(resolve));
+ const open=()=>{
+   const events=[],elements={};
+   const get=id=>elements[id]??={value:'10',reportValidity:()=>true,addEventListener(type,fn){this[type]=fn}};
+   const ctx=vm.createContext({
+     AbortSignal,AbortController,crypto:require('node:crypto'),console,setInterval,clearInterval,setTimeout,clearTimeout,
+     window:{addEventListener(type,fn,opts){if(type==='DOMContentLoaded'&&opts?.once)events.push(fn)}},
+     document:{getElementById:get},navigator:{locks:{async request(name,opts,callback){
+       if(locks.has(name))return callback(null);
+       locks.add(name);try{return await callback({})}finally{locks.delete(name)}
+     }}},
+     fetch:async(url,opts)=>{
+       const body=JSON.parse(opts.body);
+       if(url===gatePath){
+         assert.equal(protectedOperation({method:'POST',path:url,body}),false);
+         assert.ok(!opts.headers['x-gm-builder-admin-password']);
+         requests.push(body);
+         return {ok:true,json:async()=>({ok:true,token:body.type})};
+       }
+       if(url.endsWith('/claim'))return new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(Error('stopped'))));
+       if(url.endsWith('/finish'))finished.push(opts.headers['x-gm-run']);
+       return {ok:true,json:async()=>({ok:true})};
+     }
+   });
+   for(const file of ['RUN','RUNTIME_CONFIG'])vm.runInContext(fs.readFileSync(require.resolve('../public/builder/GM_BUILDER_'+file+'.js'),'utf8'),ctx);
+   ctx.readPcProductCursor=()=>({});
+   ctx.loadProductFillProgress=async()=>{};
+   ctx.pcAutoLoop=run=>ctx.pcAutoPause(run,30000);
+   events.forEach(fn=>fn());
+   const stopAuto=()=>ctx.requestProductFillManual('stopContinuous');
+   const stopDynamic=()=>get('gmDynamicStop').click();
+   t.after(()=>{stopAuto();stopDynamic()});
+   return {get,stopAuto,stopDynamic,ctx};
+ };
+ const first=open();await tick();
+ const second=open();await tick();
+ assert.deepEqual(requests.map(r=>r.type).sort(),['continuous','dynamic']);
+ assert.deepEqual(requests.find(r=>r.type==='continuous').filters,['missing']);
+ assert.equal(requests.find(r=>r.type==='dynamic').count,10);
+ assert.match(second.get('gmDynamicStatus').textContent,/다른 빌더 탭/);
+ assert.equal(first.get('gmProductFillContinuousStop').disabled,false);
+ await first.ctx.requestProductFillManual('stop');await tick();
+ assert.equal(finished.length,0);
+ await first.stopAuto();await tick();
+ assert.deepEqual(finished,['continuous']);
+ assert.equal(first.get('gmProductFillContinuousStop').disabled,true);
+ assert.equal(first.get('gmDynamicStart').disabled,true);
+ first.stopDynamic();await tick();
+ assert.deepEqual(finished,['continuous','dynamic']);
+ assert.equal(locks.size,0);
+ assert.equal(requests.length,2);
 });
