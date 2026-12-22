@@ -5,6 +5,17 @@ const router=express.Router();
 const {dbFrom,ok,fail}=require('./core');
 const productFill=require('../../services/product/i18n_fill');
 const optionDictionary=require('../../services/product/option_dictionary');
+const manageMain=require('../../services/main_admin');
+router.post('/api/gm/builder/main-display',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(res.get('X-GM-Builder-Reauth')!=='verified')return fail(res,403,'BUILDER_REAUTH_REQUIRED');
+  if(!req.is('application/json'))return fail(res,400,'JSON_REQUIRED');
+  try{
+    const rows=await manageMain(dbFrom(req),req.body||{});
+    if(!rows)return fail(res,400,'INVALID_MAIN_SETTING');
+    ok(res,{rows});
+  }catch(e){fail(res,503,e.code==='42P01'?'MIGRATION_158_REQUIRED':'MAIN_UNAVAILABLE');}
+});
 // Same admin session and JSON-only POST policy as the inventory scan.
 for(const action of ['status','start','stop']){
   router[action==='status'?'get':'post']('/api/gm/builder/config/option-dictionary/'+action,async(req,res)=>{

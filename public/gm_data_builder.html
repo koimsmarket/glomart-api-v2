@@ -233,6 +233,24 @@
   </details>
 
   <details class="card" style="margin:14px 0 0 0;padding:16px">
+    <summary style="cursor:pointer;font-weight:bold">메인 추천·신상품 관리</summary>
+    <div id="gmMainDisplay">
+      <p>한국어를 포함한 모든 언어에 적용합니다. 국내 진열은 KR로 지정하세요. 국가를 비우면 전 국가 공통, 샵을 비우면 전체 샵 공통입니다. 검색 후 상세에 진입한 상품은 후보로만 집계합니다.</p>
+      <label>국가 <input name="market" value="VN" maxlength="2" size="4"></label>
+      <label>샵 <input name="shop" maxlength="64" size="12"></label>
+      <select name="section" aria-label="진열 구분"><option value="recommended">추천상품</option><option value="new">신상품</option></select>
+      <button type="button" data-action="list">후보·지정 목록 조회</button>
+      <p class="small">상품 UID를 누르거나 직접 입력하세요. 샵 지정 우선, 같은 범위에서는 작은 순서부터 표시합니다. 제외하면 공통 지정도 숨깁니다.</p>
+      <label>상품 UID <input name="uid" placeholder="CPKR_…"></label>
+      <label>순서 <input name="position" type="number" min="0" max="99999" value="100" style="width:80px"></label>
+      <button type="button" data-action="show">진열 지정</button>
+      <button type="button" data-action="hide">진열 제외</button>
+      <button type="button" data-action="reset">지정 해제</button>
+      <output></output>
+      <div style="overflow:auto;max-height:440px"><table><thead><tr><th>상품 UID</th><th>상품명</th><th>정상가</th><th>마지막 수집 확인</th><th>상태</th><th>누적 노출</th><th>30일 방문</th><th>누적 방문</th><th>진열</th></tr></thead><tbody></tbody></table></div>
+    </div>
+  </details>
+  <details class="card" style="margin:14px 0 0 0;padding:16px">
     <summary style="cursor:pointer;font-weight:bold">옵션 사전 수집</summary>
     <div id="gmOptionCollector">
       <p class="small">기존 번역과 별도로 서버에서 수집합니다. 검색과 번역 결과에는 적용하지 않습니다. 중지해도 변경 기록은 남습니다.</p>
@@ -443,7 +461,8 @@
   <div id="ivUploadResult" class="small"></div>
 </div>
 <div class="card" data-builder-tab="status"><h2>로그</h2><pre id="log">준비됨</pre></div>
-</div><script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script><script src="/builder/GM_BUILDER_COMMON.js?v=gm_builder_ui_v002"></script>
+</div><script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script><script src="/builder/GM_BUILDER_COMMON.js?v=gm_builder_ui_v158"></script>
+<script src="/builder/GM_BUILDER_MAIN.js?v=158b"></script>
 <!-- Builder UI modules are intentionally separate. Do not merge feature logic back into DASHBOARD.js. -->
 <script src="/builder/GM_BUILDER_DASHBOARD.js?v=gm_builder_stats_v008"></script>
 <script src="/builder/GM_BUILDER_RUN.js?v=4"></script>

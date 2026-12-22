@@ -91,6 +91,7 @@ router.post('/api/gm/product/event', async (req,res)=>{
 });
 
 router.use(require('./featured_sync'));
+router.use(require('./main_display'));
 router.use(require('./detail_fast'));
 router.use(require('./detail_content')); // GM_DETAIL_CONTENT_V002 403 read only
 router.use(require('./queue'));

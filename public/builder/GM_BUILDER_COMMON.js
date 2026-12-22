@@ -10,6 +10,7 @@ const API = location.origin;
     try{u=new URL(typeof url==='string'?url:url.url,location.href);}catch(_){return false;}
     if(u.origin!==location.origin)return false;
     const p=u.pathname,m=String((options&&options.method)||'GET').toUpperCase();
+    if(m==='POST'&&p==='/api/gm/builder/main-display')return true;
     if(m==='GET')return p==='/api/gm/builder/export'||p==='/api/gm/builder/export-all'||p==='/api/gm/builder/cafe24-member-export';
     if(m!=='POST')return false;
     if(p==='/api/gm/background/image-vector/mode'||p==='/api/gm/background/image-vector/pending/import')return true;
