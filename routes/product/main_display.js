@@ -26,4 +26,27 @@ for(const [method,path,action] of [['get','display',display],['post','search-exp
   }
  });
 }
+const guard=require('../gm_member_access_guard');
+router.post('/api/gm/main/shop',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const member=guard.validate(req),body=req.body||{},ctx=main.context({lang:body.lang});
+ if(!member||member!==body.member)return res.sendStatus(401);
+ if(!ctx||body.contact&&!/^AG\d{6,16}$/.test(body.contact))return res.sendStatus(400);
+ const key=String(process.env.GPAY_TRUSTED_CALLER_KEY||'').trim();
+ if(key.length<32)return res.sendStatus(503);
+ try{
+  const r=await fetch('https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app/api/life/agent-room/internal/shop',{
+   method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),
+   headers:{'Content-Type':'application/json','x-gpay-trusted-caller':key},
+   body:JSON.stringify({member,lang:ctx.lang,device:String(body.device||'').slice(0,24),contact:body.contact||''})
+  });
+  if(!r.ok)return res.sendStatus(r.status===409?409:503);
+  const {ok,shop,ticket}=await r.json();
+  if(!ok)return res.sendStatus(503);
+  if(body.contact)return ticket?res.json({ok:true,ticket}):res.sendStatus(409);
+  if(!shop)return res.json({ok:true,shop:null});
+  const {code,name,photo,revision,canAsk}=shop;
+  return res.json({ok:true,shop:{code,name,photo,revision,canAsk}});
+ }catch(_){return res.sendStatus(503)}
+});
 module.exports=router;

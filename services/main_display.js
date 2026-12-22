@@ -123,7 +123,7 @@ async function listing(db,input){
  }
  function append(r,title,titles){
   const {product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type}=r;
-  out[r.section].push({product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type,title,titles,unit:comparableUnit(r)});
+  out[r.section].push({product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type,title,titles,pinned:r.specificity>=0,unit:comparableUnit(r)});
  }
  for(let i=0;i<9;i++){
   for(const section of ['recommended','new']){

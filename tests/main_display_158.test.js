@@ -77,6 +77,7 @@ test('search attribution and publication',async()=>{
  await admin(db,{...pin,action:'show'});
  await assert.rejects(()=>admin(db,{...pin,uid:'p4',action:'show'}),{code:'GM_POSITION_TAKEN'});
  const mix=await main.listing(db,input);
+ assert.equal(mix.recommended[1].pinned,true);
  assert.equal(mix.recommended[1].product_id,'10005');
  assert.equal(mix.recommended[0].product_id,'10001');
  assert.equal(new Set([...mix.recommended,...mix.new].map(x=>x.product_id)).size,5);
