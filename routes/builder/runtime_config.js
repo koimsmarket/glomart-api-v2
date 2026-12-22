@@ -6,6 +6,23 @@ const {dbFrom,ok,fail}=require('./core');
 const productFill=require('../../services/product/i18n_fill');
 const optionDictionary=require('../../services/product/option_dictionary');
 const manageMain=require('../../services/main_admin');
+// admin_session_gate checks the derzon session and same origin before this route.
+// Never pass a client-supplied mutation to the session-only endpoint.
+router.post('/api/gm/builder/main-display/query',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(!req.is('application/json'))return fail(res,400,'JSON_REQUIRED');
+  const b=req.body||{};
+  if(!['list','search'].includes(b.action))return fail(res,400,'READ_ONLY');
+  try{
+    const rows=await manageMain(dbFrom(req),{...b,paged:true});
+    if(!rows)return fail(res,400,'INVALID_QUERY');
+    const search=b.action==='search';
+    ok(res,{rows:search?rows.slice(0,50):rows,more:search&&rows.length>50});
+  }catch(e){
+    console.error('[GM_MAIN_QUERY]',e.code||'ERROR');
+    fail(res,503,'MAIN_UNAVAILABLE');
+  }
+});
 router.post('/api/gm/builder/main-display',async(req,res)=>{
   res.set('Cache-Control','no-store');
   if(res.get('X-GM-Builder-Reauth')!=='verified')return fail(res,403,'BUILDER_REAUTH_REQUIRED');

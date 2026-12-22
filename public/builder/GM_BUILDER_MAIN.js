@@ -33,47 +33,123 @@
  for(const [code,name] of languages)lang.add(new Option(name+' · '+code.slice(2),code));
  lang.add(new Option('전체 언어 공통',''));
  for(let i=1;i<=9;i++)rank.add(new Option(i+'위',i));
- let busy=false;
+ let writing=false,active=null,menuRequest=0,category='',page=0;
+ const pathBox=box.querySelector('#gmMainPath'),levels=box.querySelector('#gmMainLevels');
+ const mode=field('mode'),pager=box.querySelector('#gmMainPager');
+ const chosen=[],branches=new Map();
  function resetSelection(){
   uid.value='';selected.textContent='';rank.value='1';
   body.querySelector('.selected')?.classList.remove('selected');
  }
- function clear(){
-  body.replaceChildren();resetSelection();status.textContent='검색하거나 후보·지정 목록을 조회하세요.';
+ function cancelRead(){
+  if(active){active.abort();active=null;}
  }
+ function clear(){
+  cancelRead();page=0;pager.hidden=true;
+  body.replaceChildren();resetSelection();
+  status.textContent=category?'하위 분류를 포함합니다. 상품 검색을 누르세요.':'카테고리를 선택하거나 검색어를 입력하세요.';
+ }
+ function showPath(){
+  category=chosen.at(-1)?.gm_code||'';
+  pathBox.textContent=chosen.map(x=>x.name_ko).join(' › ')||'전체 카테고리';
+ }
+ async function branch(parent){
+  const seq=++menuRequest;
+  const note=box.querySelector('#gmMainMenuNote');
+  note.replaceChildren();
+  if(parent&&!parent.has_children)return;
+  const code=parent?.gm_code||'';
+  try{
+   let items=branches.get(code);
+   if(!items){
+    note.textContent='분류 조회 중…';
+    const q=new URLSearchParams({lang:'ko',levels:'1',gm_source:'builder_main',parent_code:code});
+    const res=await fetch('/api/gm/category/menu?'+q,{signal:AbortSignal.timeout(15000)});
+    const data=await res.json();
+    if(!res.ok||!data.ok||!Array.isArray(data.items))throw Error();
+    items=data.items;branches.set(code,items);
+   }
+   if(seq!==menuRequest)return;
+   note.replaceChildren();
+   if(!items.length)return;
+   const level=chosen.length,select=document.createElement('select');
+   select.setAttribute('aria-label','카테고리 '+(level+1)+'단계');
+   select.add(new Option(level?'하위 전체':'전체 카테고리',''));
+   for(const x of items)select.add(new Option(x.name_ko||x.name,x.gm_code));
+   select.onchange=()=>{
+    chosen.length=level;
+    while(select.nextElementSibling)select.nextElementSibling.remove();
+    const item=items.find(x=>x.gm_code===select.value);
+    if(item)chosen.push(item);
+    showPath();clear();
+    if(item){branch(item);if(!item.has_children)run('search');}
+    else{menuRequest++;note.replaceChildren();}
+   };
+   select.disabled=writing;levels.append(select);
+  }catch(e){
+   if(seq!==menuRequest)return;
+   const retry=document.createElement('button');retry.type='button';retry.textContent='분류 다시 불러오기';
+   retry.onclick=()=>branch(parent);note.replaceChildren(retry);
+  }
+ }
+ box.querySelector('#gmMainReset').onclick=()=>{
+  chosen.length=0;levels.replaceChildren();term.value='';mode.value='keyword';showPath();clear();branch();
+ };
+ box.querySelector('#gmMainMenu').ontoggle=e=>{
+  if(e.target.open&&!levels.children.length)branch();
+ };
  function suggestions(){
-  terms.replaceChildren();clear();term.value='';
+  terms.replaceChildren();clear();term.value='';mode.value='keyword';
   const item=languages.find(x=>x[0]===lang.value);
   if(!item)return;
   for(const word of item[2].split(' ')){
    const button=document.createElement('button');
    button.type='button';button.textContent=word;
-   button.onclick=()=>{term.value=word;run('search');};
+   button.onclick=()=>{mode.value='keyword';term.value=word;run('search');};
    terms.append(button);
   }
  }
  lang.onchange=suggestions;
  for(const key of ['shop','section'])field(key).oninput=clear;
  uid.oninput=()=>{selected.textContent='';body.querySelector('.selected')?.classList.remove('selected');};
- term.oninput=clear;
+ term.oninput=clear;mode.onchange=clear;
  term.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();run('search');}};
  box.addEventListener('click',e=>{if(e.target.dataset.action)run(e.target.dataset.action);});
+ pager.querySelector('[name=prev]').onclick=()=>run('search',page-1);
+ pager.querySelector('[name=next]').onclick=()=>run('search',page+1);
  suggestions();
- async function run(action){
-  if(busy)return;
+ async function run(action,target=0){
+  if(writing||target<0)return;
   const data={action,market:lang.value.slice(2),lang:lang.value.slice(0,2),shop:field('shop').value.trim(),
-   section:field('section').value,uid:uid.value.trim(),position:Number(rank.value),term:term.value.trim()};
+   section:field('section').value,uid:uid.value.trim(),position:Number(rank.value),term:term.value.trim(),
+   category,mode:mode.value,offset:target*50};
   const reading=action==='list'||action==='search';
   if(!reading&&!data.uid){status.textContent='상품을 선택하세요.';return;}
-  if(action==='search'&&!data.term){status.textContent='검색어를 입력하세요.';return;}
-  busy=true;status.textContent='처리 중';
-  const controls=box.querySelectorAll('input,button,select');
-  controls.forEach(x=>x.disabled=true);
+  if(action==='search'&&!data.term&&!category){status.textContent='카테고리를 선택하거나 검색어를 입력하세요.';return;}
+  cancelRead();
+  const controller=reading?new AbortController():null;
+  active=controller;writing=!reading;
+  const controls=()=>box.querySelectorAll('input,button,select');
+  let seconds=0,timer;
+  if(reading){
+   body.replaceChildren();resetSelection();pager.hidden=true;
+   const label=action==='list'?'후보·지정 목록':(data.term||pathBox.textContent);
+   status.textContent=label+' 조회 중…';
+   timer=setInterval(()=>{
+    status.textContent=label+' 조회 중 · '+(++seconds)+'초';
+    if(seconds>=45)controller.abort();
+   },1000);
+   controller.signal.addEventListener('abort',()=>clearInterval(timer),{once:true});
+  }else{
+   controls().forEach(x=>x.disabled=true);
+   status.textContent='관리자 인증 및 반영 중…';
+  }
   try{
-   const res=await fetch('/api/gm/builder/main-display',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+   const res=await fetch('/api/gm/builder/main-display'+(reading?'/query':''),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:controller?.signal});
    const out=await res.json();
+   if(reading&&active!==controller)return;
    if(res.status===409)throw Error('이미 지정한 순위입니다. 후보·지정 목록에서 기존 상품을 해제하거나 다른 순위를 선택하세요.');
-   if(!out.ok)throw Error([401,403].includes(res.status)?'관리자 인증을 확인하세요.':res.status===400?'상품의 판매 상태, 샵, 상품 UID와 순위를 확인하세요.':'진열 DB 상태를 확인하세요.');
+   if(!out.ok)throw Error([401,403].includes(res.status)?'관리자 인증을 확인하세요.':res.status===400?(reading?'검색 조건과 샵을 확인하세요.':'상품의 판매 상태, 샵, 상품 UID와 순위를 확인하세요.'):'진열 DB 상태를 확인하세요.');
    body.replaceChildren();resetSelection();
    for(const x of out.rows){
     const tr=body.insertRow(),button=document.createElement('button');
@@ -92,8 +168,24 @@
      x.soldout_yn==='Y'?'품절':x.sale_status==='active'?'판매 중':x.sale_status,x.exposures||0,x.recent||0,x.total||0,
      x.enabled==null?'자동':x.enabled?'지정 '+x.position+'위':'제외'])tr.insertCell().textContent=value;
    }
-   status.textContent=(action==='search'?'검색 결과':reading?'후보·지정 목록':'반영 완료 · 후보·지정 목록')+' '+out.rows.length+'건 (최대 300건)';
-  }catch(err){status.textContent=err.message;}
-  finally{busy=false;controls.forEach(x=>x.disabled=false);}
+   if(action==='search'){
+    page=target;
+    pager.hidden=!target&&!out.more;
+    field('prev').disabled=!target;field('next').disabled=!out.more;
+    status.textContent=out.rows.length?
+     (target*50+1)+'–'+(target*50+out.rows.length)+'번째 상품'+(out.more?' · 다음 페이지 있음':' · 마지막 페이지'):
+     '일치하는 상품이 없습니다. 상위 카테고리를 선택하거나 검색어를 바꿔 보세요.';
+   }else{
+    pager.hidden=true;
+    status.textContent=(reading?'후보·지정 목록':'반영 완료 · 후보·지정 목록')+' '+out.rows.length+'건 (최대 300건)';
+   }
+   body.parentElement.parentElement.scrollTop=0;
+  }catch(err){
+   if(!reading||active===controller)status.textContent=controller?.signal.aborted?'조회 시간이 초과됐습니다. 검색 조건을 좁혀 다시 시도하세요.':err.message;
+  }finally{
+   clearInterval(timer);
+   if(reading){if(active===controller)active=null;}
+   else{writing=false;controls().forEach(x=>x.disabled=false);}
+  }
  }
 })();
