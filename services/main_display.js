@@ -67,21 +67,49 @@ async function listing(db,input){
  FROM gm_main_display d WHERE shop IN ('',$1) AND market IN ('',$2)
  AND starts_at<=now() AND (ends_at IS NULL OR ends_at>now())
  ORDER BY section,product_uid,specificity DESC
+ ), pool AS MATERIALIZED (
+ SELECT p.product_uid,p.created_at,p.last_seen_at,p.detail_view_count,p.order_count,
+        p.cart_count,p.search_count
+ FROM gm_product p WHERE p.mall_code='CPKR' AND p.sale_status='active' AND p.soldout_yn='N'
+ AND p.normal_price>0 AND p.thumb_origin_url LIKE 'https://%' AND p.last_seen_at IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM scoped x WHERE x.product_uid=p.product_uid)
+ AND (NOT EXISTS (SELECT FROM scoped WHERE enabled AND section='new')
+   OR NOT EXISTS (SELECT FROM scoped WHERE enabled AND section='recommended'))
+ ), local_hits AS (
+ SELECT product_uid,sum(visit_count) AS visits FROM gm_product_view_monthly
+ WHERE market=$2 AND shop=$1 AND lang=$3 AND period_start >= date_trunc('month',current_date)-interval '1 month'
+ GROUP BY product_uid
+ ), latest AS (SELECT * FROM pool ORDER BY created_at DESC,last_seen_at DESC,product_uid LIMIT 500),
+ auto_new AS (
+ SELECT 'new'::text AS section,p.product_uid, -1 AS specificity,
+ row_number() OVER (ORDER BY h.visits DESC NULLS LAST,p.detail_view_count DESC,p.order_count DESC,p.cart_count DESC,p.search_count DESC,p.created_at DESC,p.product_uid) AS position
+ FROM latest p LEFT JOIN local_hits h USING(product_uid)
+ WHERE NOT EXISTS (SELECT FROM scoped WHERE enabled AND section='new')
+ ORDER BY position LIMIT 60
+ ), auto_rec AS (
+ SELECT 'recommended'::text AS section,p.product_uid,-1 AS specificity,
+ row_number() OVER (ORDER BY h.visits DESC NULLS LAST,p.detail_view_count DESC,p.order_count DESC,p.cart_count DESC,p.search_count DESC,p.last_seen_at DESC,p.product_uid) AS position
+ FROM pool p LEFT JOIN local_hits h USING(product_uid)
+ WHERE NOT EXISTS (SELECT FROM scoped WHERE enabled AND section='recommended')
+ ORDER BY position LIMIT 90
+ ), choices AS (
+ SELECT section,product_uid,specificity,position FROM scoped WHERE enabled
+ UNION ALL SELECT * FROM auto_new UNION ALL SELECT * FROM auto_rec
  ), valid AS (
  SELECT d.section,d.position,d.specificity,p.product_uid,p.product_id,p.item_id,p.vendor_item_id,
  p.thumb_origin_url AS image,p.normal_price AS price,p.last_seen_at,p.delivery_type,
  p.unit_price_value,p.unit_base_unit,p.unit_base_qty,p.product_name,to_jsonb(t) AS translations
- FROM scoped d JOIN gm_product p USING(product_uid)
+ FROM choices d JOIN gm_product p USING(product_uid)
  LEFT JOIN gm_product_translation t ON t.mall_code=p.mall_code AND t.product_id=p.product_id
- WHERE d.enabled AND p.mall_code='CPKR' AND p.sale_status='active' AND p.soldout_yn='N'
+ WHERE p.mall_code='CPKR' AND p.sale_status='active' AND p.soldout_yn='N'
  AND p.normal_price>0 AND p.thumb_origin_url LIKE 'https://%'
  AND p.last_seen_at IS NOT NULL AND p.product_id ~ '^[0-9]{5,20}$'
  AND p.item_id ~ '^[0-9]{5,20}$' AND p.vendor_item_id ~ '^[0-9]{5,20}$'
  )
  SELECT * FROM valid
- ORDER BY specificity DESC,position,product_uid`,[ctx.shop,ctx.market])).rows;
+ ORDER BY specificity DESC,position,section DESC,product_uid`,[ctx.shop,ctx.market,ctx.lang])).rows;
  const clean=x=>String(x||'').trim().replace(/\s+/g,' ');
- const seen=new Set();
+ const seen=new Set(),automatic={recommended:[],new:[]};
  for(const r of rows){
   const name=clean(r.product_name),src=/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(name)?'ko':/^[ -~]+$/.test(name)?'en':null;
   if(!name)continue;
@@ -98,10 +126,27 @@ async function listing(db,input){
   const title=titles[ctx.lang]||(ctx.lang==='ko'?name:'');
   if(!title)continue;
   const id=r.section+'/'+r.product_id;
-  if(seen.has(id)||out[r.section].length>=36)continue;
+  if(seen.has(id)||out[r.section].length>=(r.specificity<0?9:36))continue;
+  if(r.specificity<0){automatic[r.section].push({r,title,titles});continue;}
+  seen.add(r.product_id);
   seen.add(id);
+   append(r,title,titles);
+ }
+ function append(r,title,titles){
   const {product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type}=r;
   out[r.section].push({product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type,title,titles,unit:comparableUnit(r)});
+ }
+ for(let i=0;i<9;i++){
+  for(const section of ['recommended','new']){
+   const queue=automatic[section];
+   while(queue.length){
+    const {r,title,titles}=queue.shift();
+    if(seen.has(r.product_id))continue;
+    seen.add(r.product_id);
+    append(r,title,titles);
+    break;
+   }
+  }
  }
  return out;
 }
