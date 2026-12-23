@@ -1005,8 +1005,17 @@ router.post('/api/gm/member/auth/verify',async(req,res)=>{
     console.info('[GM_MEMBER_AUTH_TRACE_V023] stage=05_VERIFY_RESULT result='+(valid?'VERIFIED':'INVALID_CREDENTIALS'));
     if(!valid)return res.status(401).json({ok:false,authenticated:false,error:'INVALID_CREDENTIALS'});
     res.set('Cache-Control','no-store');
+    const access=require('./gm_member_access_guard');
+    const withdrawal=req.body.withdrawal;
+    if(withdrawal){
+      if(!Number.isSafeInteger(withdrawal.amount)||withdrawal.amount<=0||!['cash','gpay'].includes(withdrawal.method)||
+         typeof withdrawal.request_id!=='string'||!/^[a-f0-9-]{36}$/i.test(withdrawal.request_id))return gmAuthError(res,400,'INVALID_INPUT');
+      const proof=access.issueWithdrawal(x.memberId,withdrawal);
+      if(!proof)return gmAuthError(res,503,'MEMBER_AUTH_NOT_CONFIGURED');
+      return res.json({ok:true,authenticated:true,withdrawal_token:proof});
+    }
     const memberAccessToken=gmIssueMemberAccess(x.memberId);
-    const memberAuthFields=memberAccessToken?{member_access_token:memberAccessToken,member_access_token_expires_in:900}:{};
+    const memberAuthFields=memberAccessToken?{member_access_token:memberAccessToken,member_access_token_expires_in:900,shop_read_token:access.issueShopRead(x.memberId)}:{};
     try{
       const assignment=await gmAgentAssignment(x.memberId);
       if(!assignment.assigned)return res.json({ok:true,authenticated:true,agent_assigned:false,...memberAuthFields});

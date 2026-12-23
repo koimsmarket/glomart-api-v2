@@ -40,7 +40,8 @@ const guard=require('../gm_member_access_guard');
 const sales=require('../../services/shop_report');
 router.post('/api/gm/main/withdrawal',async(req,res)=>{
  res.set('Cache-Control','no-store');
- const member=guard.validate(req),body=req.body||{};
+ const body=req.body||{};
+ const member=body.action==='balance'?guard.validateShopRead(req):guard.validateWithdrawal(req,body);
  if(!member||member!==body.member)return res.sendStatus(401);
  const api=require('../../services/shop_withdrawal'),db=req.app.locals.pool;
  try{
@@ -51,7 +52,7 @@ router.post('/api/gm/main/withdrawal',async(req,res)=>{
 });
 router.post('/api/gm/main/order-contact',async(req,res)=>{
  res.set('Cache-Control','no-store');
- const member=guard.validate(req);
+ const member=guard.validateShopRead(req);
  if(!member||member!==req.body?.member)return res.sendStatus(401);
  try{
   if(req.body.action==='list'){

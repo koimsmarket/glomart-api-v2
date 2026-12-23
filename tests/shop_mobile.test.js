@@ -6,9 +6,15 @@ test('MY SHOPPING clears data on logout and only loads sales on expand',{skip:!p
  const root=node();
  let id='owner';
  const window={addEventListener:(name,fn)=>events[name]=fn,GM_MEMBER:{getMemberId:()=>id,getDepositAccessToken:()=>'test'}};
- vm.runInNewContext(fs.readFileSync(process.env.GM_SALES_UI,'utf8'),{window,crypto:require('node:crypto'),document:{getElementById:()=>root,createElement:node},
+ vm.runInNewContext(fs.readFileSync(process.env.GM_SALES_UI,'utf8'),{window,URL,crypto:require('node:crypto'),document:{getElementById:()=>root,createElement:node},
  localStorage:{getItem:()=>JSON.stringify({member_id:'owner',agency_id:1})},setInterval(){},clearInterval(){},
  fetch:async(url,options)=>{
+  if(url.endsWith('/member/auth/verify')){
+   assert.equal(JSON.parse(options.body).withdrawal.amount,20000);
+   return {ok:true,json:async()=>({withdrawal_token:'proof.token'})};
+  }
+  assert.ok(!options.body.includes('password'));
+  if(JSON.parse(options.body).action==='request')assert.equal(options.headers.Authorization,'Bearer proof.token');
   calls.push(JSON.parse(options.body));
   if(url.endsWith('/withdrawal'))return {ok:true,json:async()=>({ok:true,available:100000,gpay_available:90000,pending:0,state:'requested'})};
   const totals=Object.fromEntries(['ordered','shipping','confirmed','held','excluded'].map(k=>[k,{lines:1,sales:5000,margin:85,unclassified:0}]));
@@ -24,7 +30,7 @@ test('MY SHOPPING clears data on logout and only loads sales on expand',{skip:!p
  assert.equal(calls[2].action,'balance');
  method.value='gpay';input.valueAsNumber=90001;input.oninput();assert.equal(submit.disabled,true);
  input.valueAsNumber=20000;input.oninput();assert.equal(submit.disabled,false);
- await submit.onclick();assert.equal(calls[3].amount,20000);assert.equal(calls[3].method,'gpay');
+ await submit.onclick();assert.equal(calls.length,3);const pw=box.children[6];assert.equal(pw.type,"password");pw.value="mock";await submit.onclick();assert.equal(pw.value,"");assert.equal(calls[3].amount,20000);assert.equal(calls[3].method,'gpay');
  events['gm:member-cleared']();assert.equal(root.hidden,true);assert.equal(root.children.length,0);
  id='another';await events.pageshow();assert.equal(root.children.length,2);
 });
