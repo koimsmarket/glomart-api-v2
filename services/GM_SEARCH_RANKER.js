@@ -117,5 +117,7 @@ function rankDetailUrl(args){
   }
   return empty;
 }
-module.exports={VERSION,rankResults,relevance,tokens,keywordRotationQuery,recordShown,
+// Ranking input only. Does not affect actual reviews, sales or template scores.
+function shopBonus(){return Math.LN2;}
+module.exports={shopBonus,VERSION,rankResults,relevance,tokens,keywordRotationQuery,recordShown,
   DETAIL_URL_PRIORITY,DETAIL_URL_POLICY,rankDetailUrl};

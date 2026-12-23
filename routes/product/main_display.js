@@ -1,6 +1,16 @@
 'use strict';
 const router=require('express').Router();
 const main=require('../../services/main_display');
+const merchandising=require('../../services/shop_merchandising');
+router.post('/api/gm/main/internal/manage',async(req,res)=>{
+ const secret=String(process.env.GPAY_TRUSTED_CALLER_KEY||'').trim();
+ if(secret.length<32||req.get('x-gpay-trusted-caller')!==secret)return res.sendStatus(403);
+ try{
+  const items=await merchandising.manage(req.app.locals.pool,req.body||{});
+  if(!items)return res.status(409).json({ok:false});
+  res.json({ok:true,items});
+ }catch(_){res.status(503).json({ok:false});}
+});
 const cache=new Map();
 async function display(db,input){
  const ctx=main.context(input);
@@ -13,7 +23,7 @@ async function display(db,input){
  cache.set(key,{until:now+60000,value});
  try{return await value;}catch(err){cache.delete(key);throw err;}
 }
-for(const [method,path,action] of [['get','display',display],['post','search-exposure',main.impressions],['post','search-detail',main.record]]){
+for(const [method,path,action] of [['get','boost',merchandising.boosts],['get','display',display],['post','search-exposure',main.impressions],['post','search-detail',main.record]]){
  router[method]('/api/gm/main/'+path,async(req,res)=>{
   res.set('Cache-Control',method==='get'?'private, max-age=0':'no-store');
   try{

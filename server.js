@@ -305,6 +305,8 @@ function makePool(){
 }
 
 const pool = makePool();
+pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/159_shop_keyword.sql'),'utf8'))
+ .catch(()=>console.error('[shop] keyword table initialization failed'));
 // Log pressure and PostgreSQL backend IDs only. No SQL, parameters or credentials.
 const checkedOut = new Map();
 pool.on('acquire',client=>checkedOut.set(client,Date.now()));
