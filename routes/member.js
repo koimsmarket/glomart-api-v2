@@ -1186,3 +1186,5 @@ router.get('/api/gm/member/address/cafe24/test-list-v031', async (req,res)=>{
 // GM_CAFE24_ADDRESS_TEST_V031_END
 
 module.exports=router;
+// Decoding authenticates the issuer only. Recheck the live G-PAY assignment before use.
+module.exports.decodeAgentSession=gmAgentSessionDecode;

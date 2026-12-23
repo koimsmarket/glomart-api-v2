@@ -39,7 +39,10 @@ for(const [method,path,action] of [['get','boost',merchandising.boosts],['get','
 const guard=require('../gm_member_access_guard');
 router.post('/api/gm/main/fit-display',async(req,res)=>{
  res.set('Cache-Control','no-store');
- const member=guard.validate(req),b=req.body||{};
+ const verified=guard.validate(req),b=req.body||{};
+ const bearer=!verified&&/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.exec(req.get('authorization')||'');
+ const agent=bearer&&require('../member').decodeAgentSession(bearer[1]);
+ const member=verified||agent?.sub;
  if(!member||member!==b.member)return res.sendStatus(401);
  try{
   const key=String(process.env.GPAY_TRUSTED_CALLER_KEY||'').trim();
@@ -50,6 +53,7 @@ router.post('/api/gm/main/fit-display',async(req,res)=>{
   if(!r.ok)return res.sendStatus(503);
   const a=await r.json(),id=String(a.agency_id||'');
   if(!a.ok||!a.assigned||!/^[1-9]\d{0,15}$/.test(id))return res.sendStatus(403);
+  if(agent&&String(agent.agent)!==id)return res.sendStatus(403);
   if(b.action==='check')return res.json({ok:true,agency_id:id});
   if(id!==String(b.agency_id)||!['list','fit'].includes(b.action))return res.sendStatus(403);
   const items=await merchandising.fromFit(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b);
