@@ -110,7 +110,7 @@ router.post('/api/gm/main/shop',async(req,res)=>{
   const r=await fetch('https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app/api/life/agent-room/internal/shop',{
    method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),
    headers:{'Content-Type':'application/json','x-gpay-trusted-caller':key},
-   body:JSON.stringify({member,lang:ctx.lang,device:String(body.device||'').slice(0,24),contact:body.contact||''})
+   body:JSON.stringify({member,lang:ctx.lang,device:String(body.device||'').slice(0,24),contact:body.contact||'',visit:body.visit||''})
   });
   if(!r.ok)return res.sendStatus(r.status===409?409:503);
   const {ok,shop,ticket}=await r.json();
