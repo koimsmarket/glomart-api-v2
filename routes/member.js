@@ -1197,3 +1197,12 @@ router.get('/api/gm/member/address/cafe24/test-list-v031', async (req,res)=>{
 module.exports=router;
 // Decoding authenticates the issuer only. Recheck the live G-PAY assignment before use.
 module.exports.decodeAgentSession=gmAgentSessionDecode;
+module.exports.activeShopOwner=async function(req,member){
+ const match=/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.exec(req.get('authorization')||'');
+ const agent=match&&gmAgentSessionDecode(match[1]);
+ if(!agent||agent.sub!==member)return null;
+ try{
+  const current=await gmAgentAssignment(agent.sub);
+  return current.assigned===true&&String(current.agency_id)===String(agent.agent)?agent.sub:null;
+ }catch(_){return null;}
+};
