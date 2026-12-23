@@ -15,7 +15,7 @@ const cache=new Map();
 async function display(db,input){
  const ctx=main.context(input);
  if(!ctx||ctx.shop)return main.listing(db,input);
- const key=ctx.market+'/'+ctx.lang,now=Date.now();
+ const key=ctx.market+'/'+ctx.lang+(String(input.limit)==='36'?'/36':'/9'),now=Date.now();
  const existing=cache.get(key);
  if(existing&&existing.until>now)return existing.value;
  if(cache.size>=40)cache.delete(cache.keys().next().value);

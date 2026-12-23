@@ -116,6 +116,19 @@ test('search attribution and publication',async()=>{
  assert.deepEqual(await ramen(),['10002']);
  await db.exec("INSERT INTO gm_product_view_monthly(period_start,market,shop,lang,product_uid,exposure_count,visit_count) VALUES(date_trunc('month',current_date),'KR','','ko','p1',1,1)");
  assert.deepEqual(await ramen(),['10001']);
+ await db.exec(`DELETE FROM gm_main_display;
+ INSERT INTO gm_main_display(market,shop,section,position,product_uid,enabled)
+ VALUES ('','AG000001','recommended',9,'p4',true),('','AG000001','recommended',5,'p2',true),('','AG000001','new',9,'p3',true);
+ INSERT INTO gm_product(product_uid,mall_code,product_id,item_id,vendor_item_id,pi_ii_vi,product_name,normal_price,soldout_yn,sale_status,thumb_origin_url,delivery_type,last_seen_at)
+ SELECT 'p'||i,'CPKR',(10000+i)::text,'20000','30000',(10000+i)||'_20000_30000','테스트상품'||i,1000,'N','active','https://example.com/a','ROCKET',now() FROM generate_series(10,130)i;`);
+ const scope={lang:'ko',shop:'AG000001'};
+ const full=await main.listing(db,{...scope,limit:'36'});
+ assert.deepEqual(full.recommended.slice(0,2).map(x=>x.product_id),['10002','10004']);
+ assert.equal(full.new[0].product_id,'10003');
+ assert.equal(full.recommended.length,36);
+ assert.equal(full.new.length,36);
+ assert.equal(new Set([...full.recommended,...full.new].map(x=>x.product_id)).size,72);
+ assert.equal((await main.listing(db,scope)).recommended.length,9);
  }finally{await db.close();}
 });test('25 language sets and comparable unit selection',()=>{
  const {rank,keys}=require('../services/main_candidates');

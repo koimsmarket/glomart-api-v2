@@ -58,6 +58,7 @@ function comparableUnit(row){
 async function listing(db,input){
  const ctx=context(input);
  if(!ctx) return null;
+ const limit=String(input.limit)==='36'?36:9;
  const out={...ctx,recommended:[],new:[]};
  const candidates=require('./main_candidates');
  const choices=await candidates.choices(db,ctx,comparableUnit);
@@ -101,8 +102,8 @@ async function listing(db,input){
   if(r.specificity<0){automatic[r.section].push({r,title,titles});continue;}
   if(seen.has(r.product_id))continue;
   const target=slots[r.section];
-  // More specific rules arrive first. Reserve only the requested slot.
-  const requested=Number(r.position)-1;
+  // Shop positions order the shop picks. Market-only builder positions stay absolute.
+  const requested=r.specificity>=2?target.length:Number(r.position)-1;
   const index=requested>=0&&requested<9&&!target[requested]?requested:
     Array.from({length:9},(_,i)=>i).find(i=>!target[i]);
   if(index===undefined)continue;
@@ -125,7 +126,7 @@ async function listing(db,input){
   const {product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type}=r;
   out[r.section].push({product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type,title,titles,pinned:r.specificity>=0,unit:comparableUnit(r)});
  }
- for(let i=0;i<9;i++){
+ for(let i=0;i<limit;i++){
   for(const section of ['recommended','new']){
    const fixed=slots[section][i];
    if(fixed){append(fixed.r,fixed.title,fixed.titles);continue;}

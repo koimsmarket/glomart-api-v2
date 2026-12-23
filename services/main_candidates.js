@@ -84,7 +84,7 @@ async function choices(db,ctx,unit){
   for(const uid of new Set(ids))if(!excluded.has(uid)&&(visits.includes(uid)||!noise.test(pool.get(uid)?.product_name)))picks.push({section,product_uid:uid,specificity:-1,visited:visits.includes(uid)});
  };
  append('recommended',[...visits,...rank(available,words,unit),...popular]);
- append('new',[...visits.filter(id=>fresh.has(id)),...rank(recent,words,unit),...rank(recent,terms,unit).slice(0,70),...[...fresh].slice(0,65)]);
+ append('new',[...visits.filter(id=>fresh.has(id)),...rank(recent,words,unit),...rank(recent,terms,unit).slice(0,70),...[...fresh].slice(0,140)]);
  return picks;
 }
 module.exports={choices,keys,rank};
