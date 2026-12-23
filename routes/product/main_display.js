@@ -118,7 +118,7 @@ router.post('/api/gm/main/shop',async(req,res)=>{
   if(body.contact)return ticket?res.json({ok:true,ticket}):res.sendStatus(409);
   if(!shop)return res.json({ok:true,shop:null});
   const {code,name,photo,revision,canAsk}=shop;
-  return res.json({ok:true,shop:{code,name,photo,revision,canAsk}});
+  return res.json({ok:true,shop:{code,name,photo,revision,canAsk,...(typeof shop.intro==='string'?{intro:shop.intro}:{})}});
  }catch(_){return res.sendStatus(503)}
 });
 module.exports=router;
