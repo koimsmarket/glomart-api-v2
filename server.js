@@ -1670,6 +1670,7 @@ console.log('[GM_SMARTFIT_ROUTE_V001] routes/smartfit registered');
 console.log('[GM_MESSAGE_ROUTE_V002] routes/message registered');
 
 app.listen(PORT, ()=>{
+  require('./services/shop_attribution').start(pool);
   console.log(`[${VERSION}] listening on ${PORT}`);
   // GM_MISSING_SCAN_WORKER_V004: independent of browser translation/pc-next.
   try {

@@ -1003,6 +1003,7 @@ router.post('/api/gm/order/cafe24-confirm', async (req,res)=>{
     const basketDeleted=basketCleanup.rowCount||0;
 
     await client.query('COMMIT');
+    void require('../services/shop_attribution').wake(pool);
     console.log('[GM_CAFE24_ORDER_CONFIRM_OK]',JSON.stringify({
       order_no:orderNo,cafe24_order_no:cafeNo,items:itemResult.itemCount,action,basket_deleted:basketDeleted,tax_complete:taxTotals.complete,supply_amount:taxTotals.supply_amount,vat_amount:taxTotals.vat_amount
     }));
@@ -1204,6 +1205,7 @@ async function gmOrderCreateHandler(req, res) {
     }
 
     await client.query('COMMIT');
+    void require('../services/shop_attribution').wake(pool);
     console.log('[GM_ORDER_CREATE_BASKET_DELETE]', JSON.stringify({
       order_no:orderRow.order_no,
       before:basketBefore,

@@ -77,10 +77,10 @@
 </div>
 <div class="card" id="purchaseConfirmCard" data-builder-tab="purchase">
   <h2>구매확정 / 적립금 / G-PAY 인센티브</h2>
-  <div class="small">배송완료 주문만 대상으로 합니다. 구매확정 시 고객 적립금은 <b>순상품 실결제금액의 <span data-gpay-reward-pct>2.5</span>%</b>를 10원 미만 절사하여 생성하고, 배송비는 제외합니다. 동시에 G-PAY 사용이력에 발행 시 고정된 D0~D5 계보로 대리점 인센티브를 확정합니다. 같은 주문은 중복 확정되지 않습니다.</div>
+  <div class="small">배송완료 주문만 대상으로 합니다. 구매확정 시 고객 적립금은 <b>순상품 실결제금액의 <span data-gpay-reward-pct>1.00</span>%</b>를 10원 미만 절사하여 생성하고, 배송비는 제외합니다. 동시에 G-PAY 사용이력에 발행 시 고정된 D0~D5 계보로 대리점 인센티브를 확정합니다. 같은 주문은 중복 확정되지 않습니다.</div>
   <p><button class="green" onclick="loadPurchaseConfirmCandidates()">구매확정 대상 조회</button> <button class="gray" onclick="purchaseConfirmSelectAll(true)">전체 선택</button> <button class="gray" onclick="purchaseConfirmSelectAll(false)">선택 해제</button> <button onclick="confirmSelectedPurchases()">선택 구매확정</button></p>
   <div id="purchaseConfirmStatus" class="status">조회 전</div>
-  <div style="overflow:auto;max-height:620px;margin-top:10px"><table><thead><tr><th>선택</th><th>주문번호</th><th>회원</th><th>순상품가</th><th>적립금 사용</th><th>순상품 실결제</th><th><span data-gpay-reward-pct>2.5</span>% 적립</th><th>배송비(제외)</th><th>결제상태</th><th>배송상태</th><th>배송완료일</th></tr></thead><tbody id="purchaseConfirmRows"><tr><td colspan="11">조회 전</td></tr></tbody></table></div>
+  <div style="overflow:auto;max-height:620px;margin-top:10px"><table><thead><tr><th>선택</th><th>주문번호</th><th>회원</th><th>순상품가</th><th>적립금 사용</th><th>순상품 실결제</th><th><span data-gpay-reward-pct>1.00</span>% 적립</th><th>배송비(제외)</th><th>결제상태</th><th>배송상태</th><th>배송완료일</th></tr></thead><tbody id="purchaseConfirmRows"><tr><td colspan="11">조회 전</td></tr></tbody></table></div>
 </div>
 <div class="head" data-builder-tab="status"><div><h1>GM Data Builder</h1><div class="small">기능별 완전 분리형 관리 화면 · IMAGE VECTOR 독립 모듈</div></div></div>
 <div class="warning" data-builder-tab="status"><b>구조 변경 원칙</b><br>다운로드·안전 업데이트·개발 복원·회원 작업을 서로 다른 화면/서버 모듈로 분리했습니다. DB 구조와 기존 API URL은 변경하지 않습니다.</div>
@@ -365,10 +365,36 @@
     <b>G-PAY 적립률 설정</b>
     <div class="small">기존 gm_runtime_config 테이블의 gpay_reward_rate_pct 값입니다. 새 주문부터 적용하며 기존 주문의 확정 예정액은 유지합니다.</div>
     <label for="gmGpayRewardPercent">구매확정 적립률 (%)</label>
-    <input id="gmGpayRewardPercent" type="number" min="0" max="100" step="0.01" style="max-width:130px" placeholder="2.5">
+    <input id="gmGpayRewardPercent" type="number" min="0" max="100" step="0.01" style="max-width:130px" placeholder="1.00">
     <button class="green" type="button" onclick="saveGpayRewardPolicy()">적립률 저장</button>
     <span id="gmGpayRewardPolicyStatus" class="small"></span>
   </div>
+  <fieldset id="commissionPanel" disabled style="padding:14px;border:1px solid #d4d8df;border-radius:10px">
+    <legend><b>추천인·샵 수수료율 설정</b></legend>
+    <div id="commissionFields" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+    <p><label>순상품 결제금액 (원) <input type="number" min="1" step="1" id="commissionPaid" value="100000"></label></p>
+    <div class="small">위 G-PAY 적립률과 추천 5단계 전부, 스마트핏 1회, 판매마진 한 종류를 합산합니다. 적립은 10원, 수수료는 항목별 1원 미만을 버립니다.</div>
+    <p>전체 지급액 <output id="commissionPreview" aria-live="polite"></output></p>
+    <p>판매자 몫 <output id="commissionSeller"></output></p>
+    <div class="small">같은 판매자가 스마트핏 수수료와 판매마진을 받는 경우입니다. 본인 구매에도 같은 기준을 적용합니다. 판매마진을 받는 판매자가 해당 상품의 고객 응대를 담당합니다.</div>
+    <button type="button" onclick="saveCommissionDraft()">수수료율만 저장</button>
+    <span id="commissionStatus" role="status"></span>
+    <div class="small">저장 후 신규 주문에 적용합니다. 구매자 적립은 별도입니다. 월 정산 시 판매마진·스마트핏·추천인 수당을 합산합니다. 지급 비율은 아래 월 정산 설정을 따릅니다.</div>
+  </fieldset>
+  <fieldset id="monthlyPanel" disabled style="padding:14px;border:1px solid #d4d8df;border-radius:10px">
+    <legend><b>월 정산 · 지급 비율과 원천징수</b></legend>
+    <div id="monthlyFields" style="display:flex;flex-wrap:wrap;gap:14px"></div>
+    <p>세전 월 합계로 소액 여부를 판단합니다. 세후 금액 중 인출 가능 비율을 제외한 나머지는 월 정산 때 적립금으로 지급합니다.</p>
+    <p>외국인 세율은 미확정이면 비워 두세요. 정산 전 세법상 거주 여부·소득 종류·조세조약을 확인해야 합니다.</p>
+    <button type="button" onclick="saveMonthlyPolicy()">월 정산 설정 저장</button> <span id="monthStatus" role="status"></span>
+    <hr>
+    <label>월 정산 예시 (원) <input id="monthTotal" type="number" min="0" value="500000"></label>
+    <select id="monthProfile" aria-label="정산 예시 대상"><option value="domestic">비등록 내국인</option><option value="foreign">비등록 외국인</option><option value="business">등록사업자 · 공제 없음 가정</option></select>
+    <select id="monthMethod" aria-label="예시 지급 방법"><option value="cash">현금</option><option value="gpay">G-PAY</option></select>
+    <label>G-PAY 금액 (원) <input id="monthGpay" type="number" step="1" min="0" placeholder="공란은 가능액 전부"></label>
+    <p>위 예시는 정산 후 인출 시의 계산입니다. 정산 잔액은 이월됩니다. 소액 기준을 초과한 비등록 사업자는 필요할 때마다 잔액 안에서 현금 인출이나 G-PAY 수령을 신청합니다.</p>
+    <p><output id="monthResult" aria-live="polite"></output></p>
+  </fieldset>
   <fieldset id="gmPlayerFlags" disabled style="margin:16px 0;padding:14px;border:1px solid #d4d8df;border-radius:10px">
     <legend><b>구피 영상 · G-PLAYER 기능 설정</b></legend>
     <div style="display:flex;gap:18px;flex-wrap:wrap;margin:8px 0">
@@ -498,7 +524,9 @@
 <!-- Builder UI modules are intentionally separate. Do not merge feature logic back into DASHBOARD.js. -->
 <script src="/builder/GM_BUILDER_DASHBOARD.js?v=gm_builder_stats_v008"></script>
 <script src="/builder/GM_BUILDER_RUN.js?v=4"></script>
-<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=GM_AUTO_TRANSLATE_V002"></script>
+<script src="/builder/GM_MONTHLY_POLICY.js?v=1"></script>
+<script src="/builder/GM_COMMISSION_DRAFT.js?v=4"></script>
+<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=COMMISSION_3"></script>
 <script src="/builder/GM_OPTION_DICTIONARY.js?v=157.2"></script>
 <script src="/builder/GM_BUILDER_DEVICE_LANG.js?v=gm_builder_v065"></script>
 <script src="/builder/GM_BUILDER_ASSET_PACK.js?v=gm_category_pc_v003"></script>

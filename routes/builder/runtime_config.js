@@ -127,7 +127,7 @@ router.get('/api/gm/config',async(req,res)=>{
   const db=dbFrom(req);
   try{
     await ensureSpecialCategoryDefaults(db);
-    const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE enabled=TRUE ORDER BY category,config_key`);
+    const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE enabled=TRUE AND config_key NOT IN ('shop_commission_draft','shop_monthly_policy') ORDER BY category,config_key`);
     const config={};for(const row of r.rows)config[row.config_key]=typedValue(row);
     res.set('Cache-Control','no-store, no-cache, must-revalidate');
     res.json({ok:true,config,items:r.rows});
@@ -236,6 +236,16 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   }
   if(key==='translation_badge_show'){
     if(type!=='BOOLEAN'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||! /^(true|false)$/.test(value))return fail(res,400,'translation_badge_show requires true/false, BOOLEAN, SYSTEM, FIXED, enabled');
+  }
+  if(key==='shop_monthly_policy'){
+    if(type!=='JSON'||category!=='GPAY'||mode!=='FIXED'||!enabled)return fail(res,400,'invalid monthly metadata');
+    try{require('../../public/builder/GM_MONTHLY_POLICY').validate(JSON.parse(value));}
+    catch(_){return fail(res,400,'invalid monthly policy');}
+  }
+  if(key==='shop_commission_draft'){
+    if(type!=='JSON'||category!=='GPAY'||mode!=='FIXED'||!enabled)return fail(res,400,'invalid commission metadata');
+    try{require('../../public/builder/GM_COMMISSION_DRAFT').validate(JSON.parse(value));}
+    catch(_){return fail(res,400,'invalid commission rates');}
   }
   if(key==='gpay_reward_rate_pct'){
     if(type!=='NUMBER'||category!=='GPAY'||mode!=='FIXED'||!enabled)return fail(res,400,'G-PAY reward policy metadata invalid');

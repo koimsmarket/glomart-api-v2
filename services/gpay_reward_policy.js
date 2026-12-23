@@ -1,7 +1,7 @@
 'use strict';
 // GM_GPAY_REWARD_POLICY_V002: gm_runtime_config is the only mutable reward percentage.
 const KEY='gpay_reward_rate_pct';
-const DEFAULT_PERCENT=2.5; // Used only before the policy row is migrated; never silently on DB failure.
+const DEFAULT_PERCENT=1.00; // Used only before the policy row is migrated; never silently on DB failure.
 function validate(v){
  const n=Number(v);
  if(!Number.isFinite(n)||n<0||n>100||!/^\d+(?:\.\d{1,2})?$/.test(String(v).trim()))throw Error('GPAY_REWARD_RATE_INVALID');

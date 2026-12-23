@@ -1,0 +1,111 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
+const {split,allocate,closeMonth}=require('../services/shop_monthly');
+const {report,contact}=require('../services/shop_report');
+test('monthly cash and points thresholds and remainder',()=>{
+ for(const n of [0,1,299999,300000,300001,500000]){
+  assert.deepEqual(split(n,'business'),{total:n,cash_due:n,points:0});
+  const r=split(n,'individual');
+  assert.equal(r.points,n<=300000?n:Math.floor(n/5));
+  assert.equal(r.points+r.cash_due,n);
+ }
+ assert.throws(()=>split(-1,'individual'));assert.throws(()=>split(50000,'unknown'));
+});
+const {estimate}=require('../services/shop_withholding');
+const reviewed={profile:'domestic',recipient:'A',month:'2025-01',kind:'individual',method:'gpay',review_id:'test-1',gross:342178,tax_basis:'withheld',income_tax:10260,local_tax:1020};
+test('G-PAY and cash share one gross threshold, verified deductions precede payout',()=>{
+ const r={...reviewed,gross:500000,income_tax:15000,local_tax:1500};
+ assert.deepEqual(estimate(500000),{income_tax:15000,local_tax:1500,needs_small_payment_review:false});
+ assert.equal(estimate(1700).needs_small_payment_review,true);
+ assert.deepEqual(allocate(500000,'individual',r),{total:500000,income_tax:15000,local_tax:1500,points:96700,cash_due:0,gpay_due:386800});
+ assert.deepEqual(allocate(500000,'individual',{...r,gpay_amount:100000}),{total:500000,income_tax:15000,local_tax:1500,points:96700,cash_due:286800,gpay_due:100000});
+ assert.throws(()=>allocate(500000,'individual',{...r,profile:'foreign'}));
+ for(const n of [-1,386801,0.5])assert.throws(()=>allocate(500000,'individual',{...r,gpay_amount:n}));
+ assert.equal(allocate(500000,'individual',{...r,method:'cash'}).cash_due,386800);
+ assert.equal(allocate(300000,'individual',{...r,gross:300000,income_tax:9000,local_tax:900}).points,290100);
+ assert.equal(allocate(300001,'individual',{...r,gross:300001,income_tax:9000,local_tax:900}).gpay_due,232081);
+ assert.throws(()=>allocate(500000,'business',r));
+ assert.throws(()=>allocate(500000,'individual',{...r,income_tax:-1}));
+ assert.throws(()=>allocate(500001,'individual',r));
+});
+test('KST order report, CS isolation and month close once',async()=>{
+ const {PGlite}=require(process.env.GM_PGLITE||'@electric-sql/pglite');
+ const db=new PGlite(),pool={connect:async()=>({query:db.query.bind(db),release(){}})};
+ async function sql(prefix){
+  const path='migrations/'+fs.readdirSync('migrations').find(x=>x.startsWith(prefix+'_'));
+  await db.exec(fs.readFileSync(path,'utf8').replace(/^\uFEFF/,''));
+ }
+ const one=async q=>(await db.query(q)).rows[0];
+ try{
+ await sql('07');await sql('112');await sql('149');await sql('160');
+ const rate="select config_value from gm_runtime_config where config_key='gpay_reward_rate_pct'";
+ assert.equal((await one(rate)).config_value,'1.00');
+ await db.exec("update gm_runtime_config set config_value='1.25' where config_key='gpay_reward_rate_pct'");
+ await sql('160');assert.equal((await one(rate)).config_value,'1.25');
+ await db.exec(`create table gm_order(order_no text primary key,member_id text,order_status text,payment_status text,shipping_status text,seller_status text,customer_status text,cs_status text,cancel_status text,purchase_confirmed_yn text,total_product_price int,purchase_confirmed_at timestamp);
+ create table gm_order_item(order_no text,pi_ii_vi text,item_order_status text,item_shipping_status text,product_amount int,primary key(order_no,pi_ii_vi));
+ insert into gm_member(member_id) values('A'),('B'),('customer'),('other');
+ update gm_member set recommender_id='A' where member_id='other';
+ create table gm_smartfit_template(template_id int,creator_member_id text);
+ create table gm_smartfit_item(template_id int,pi_ii_vi text,creator_purchase_confirmed_yn text,creator_purchase_confirmed_at timestamptz,creator_purchase_order_no text);
+ insert into gm_smartfit_template values(9,'A');
+ insert into gm_smartfit_item values(9,'p','Y','2024-12-15','prior');
+ insert into gm_order(order_no,member_id,order_status,payment_status,purchase_confirmed_yn) values('prior','A','ordered','paid','Y');`);
+ for(const prefix of ['128','161','162','163'])await sql(prefix);
+ await db.exec(`insert into gm_shop_seller_terms values ('AG000001','A','individual','2024-01-01'),('AG000002','B','business','2024-01-01');
+ insert into gm_order(order_no,member_id,order_status,payment_status,purchase_confirmed_yn,total_product_price,purchase_confirmed_at)
+ values('first','customer','ordered','paid','Y',20000000,'2025-01-01'),('second','other','ordered','paid','Y',100000,'2025-01-01');
+ insert into gm_order_item values ('first','p','ordered','delivered',20000000),('second','p','ordered','delivered',100000);
+ update gm_order_shop_attribution set state='assigned',shop='AG000001',seller_id='A',purchase_id='1',captured_at='2024-12-31 15:00Z';
+ update gm_order_shop_attribution set shop='AG000002',seller_id='B',purchase_id='2' where order_no='second';
+ update gm_order set point_used_amount=1000 where order_no='second';`);
+ assert.equal((await contact(db,'customer','first')).seller_id,'A');
+ assert.equal((await contact(db,'other','second')).seller_id,'B');
+ assert.equal(await contact(db,'A','first'),null);
+ assert.equal((await report(db,'A','AG000001','2025-01-01')).totals.confirmed.margin,340000);
+ assert.equal((await report(db,'B','AG000002','2025-01-01')).totals.confirmed.margin,3267);
+ assert.equal((await report(db,'B','AG000001','2025-01-01')).totals.confirmed.sales,0);
+ assert.equal((await one('select count(*) n from gm_point_transaction')).n,0);
+ const {prepareOrder}=require('../services/shop_accrual');
+ await db.exec("update gm_member set recommender_id=null where member_id='other'");
+ assert.equal(await prepareOrder(db,'first',new Map()),1);
+ assert.equal(await prepareOrder(db,'first',new Map()),0);
+ await assert.rejects(prepareOrder(db,'second',new Map([['p',8]])),/unverified/);
+ assert.equal(await prepareOrder(db,'second',new Map([['p',9]])),3);
+ await db.exec(`update gm_order set cancel_status='requested' where order_no='second'`);
+ await assert.rejects(closeMonth(pool,'A','2025-01'),/review/);
+ await db.exec('update gm_order set cancel_status=null');
+ await assert.rejects(closeMonth(pool,'A','2025-01'),/tax review/);
+ const wallet=require('../services/shop_withdrawal');
+ const request_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ const req={request_id,amount:50000,method:'gpay'};
+ assert.equal(await wallet.request(pool,'A',req),null);
+ const closed=await closeMonth(pool,'A','2025-01',reviewed);
+ assert.equal(closed.withdrawable,264719);
+ assert.equal((await wallet.balance(db,'A')).pending,0);
+ assert.equal((await wallet.request(pool,'A',req)).available,214719);
+ assert.equal((await wallet.request(pool,'A',req)).available,214719);
+ assert.equal(await wallet.request(pool,'A',{...req,amount:1}),null);
+ const cash={request_id:require('crypto').randomUUID(),amount:100000,method:'cash'};
+ assert.equal((await wallet.request(pool,'A',cash)).available,114719);
+ assert.equal(await wallet.request(pool,'A',{...req,request_id:require('crypto').randomUUID(),amount:114720}),null);
+ assert.equal(await wallet.resolve(db,'A',request_id,'paid','receipt1'),true);
+ assert.equal(await wallet.resolve(db,'A',request_id,'rejected'),false);
+ assert.equal(await wallet.resolve(db,'A',cash.request_id,'rejected'),true);
+ assert.deepEqual(await wallet.balance(db,'A'),{available:214719,gpay_available:214719,pending:0});
+ assert.equal((await closeMonth(pool,'A','2025-01')).repeated,true);
+ const b={...reviewed,recipient:'B',kind:'business',method:'cash',gross:3267,income_tax:0,local_tax:0,tax_basis:'not_subject'};
+ assert.equal((await closeMonth(pool,'B','2025-01',b)).withdrawable,3267);
+ assert.equal(await wallet.request(pool,'B',{...req,amount:1}),null);
+ assert.equal((await one('select count(*) n from gm_point_transaction')).n,1);
+ assert.equal((await one("select balance_amount from gm_point_balance where member_id='A'")).balance_amount,66179);
+ await db.exec("insert into gm_order(order_no,member_id,order_status,payment_status,purchase_confirmed_yn,total_product_price,purchase_confirmed_at) values('small','customer','ordered','paid','Y',100000,'2025-02-01');insert into gm_order_item values('small','p','ordered','delivered',100000); update gm_order_shop_attribution set state='assigned',shop='AG000001',seller_id='A',purchase_id='3',captured_at='2025-02-01' where order_no='small'");
+ await prepareOrder(db,'small',new Map());
+ assert.equal((await one("select count(*) n from gm_point_transaction")).n,1);
+ const small={...reviewed,month:'2025-02',gross:1700,income_tax:0,local_tax:0,tax_basis:'small_exempt'};
+ assert.equal((await closeMonth(pool,'A','2025-02',small)).withdrawable,0);
+ assert.equal((await wallet.balance(db,'A')).available,214719);
+ await assert.rejects(closeMonth(pool,'A','2099-01'),/month open/);
+ await assert.rejects(db.exec("delete from gm_shop_commission_line where recipient='A'"),/closed/);
+ }finally{await db.close();}
+});

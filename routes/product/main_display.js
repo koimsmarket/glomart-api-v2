@@ -37,6 +37,40 @@ for(const [method,path,action] of [['get','boost',merchandising.boosts],['get','
  });
 }
 const guard=require('../gm_member_access_guard');
+const sales=require('../../services/shop_report');
+router.post('/api/gm/main/withdrawal',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const member=guard.validate(req),body=req.body||{};
+ if(!member||member!==body.member)return res.sendStatus(401);
+ const api=require('../../services/shop_withdrawal'),db=req.app.locals.pool;
+ try{
+  const result=body.action==='balance'?await api.balance(db,member):
+   body.action==='request'?await api.request(db,member,body):null;
+  return result?res.json({ok:true,...result}):res.sendStatus(409);
+ }catch(_){return res.sendStatus(503);}
+});
+router.post('/api/gm/main/order-contact',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const member=guard.validate(req);
+ if(!member||member!==req.body?.member)return res.sendStatus(401);
+ try{
+  if(req.body.action==='list'){
+   const result=await req.app.locals.pool.query("SELECT a.order_no FROM gm_order_shop_attribution a JOIN gm_order o ON o.order_no=a.order_no AND o.member_id=a.buyer WHERE a.buyer=$1 AND a.state='assigned' AND lower(a.seller_id)<>lower(a.buyer) ORDER BY a.captured_at DESC LIMIT 50",[member]);
+   return res.json({ok:true,orders:result.rows.map(x=>x.order_no)});
+  }
+  const target=await sales.contact(req.app.locals.pool,member,req.body.order);
+  if(!target)return res.sendStatus(404);
+  const key=String(process.env.GPAY_TRUSTED_CALLER_KEY||'').trim();
+  if(key.length<32)return res.sendStatus(503);
+  const r=await fetch('https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app/api/life/agent-room/internal/order-contact',{
+   method:'POST',redirect:'error',signal:AbortSignal.timeout(5000),
+   headers:{'Content-Type':'application/json','x-gpay-trusted-caller':key},
+   body:JSON.stringify({member,...target})
+  });
+  if(!r.ok)return res.sendStatus(503);
+  return res.json({ok:true,ticket:(await r.json()).ticket});
+ }catch(_){return res.sendStatus(503);}
+});
 router.post('/api/gm/main/fit-display',async(req,res)=>{
  res.set('Cache-Control','no-store');
  const verified=guard.validate(req),b=req.body||{};
@@ -54,6 +88,10 @@ router.post('/api/gm/main/fit-display',async(req,res)=>{
   const a=await r.json(),id=String(a.agency_id||'');
   if(!a.ok||!a.assigned||!/^[1-9]\d{0,15}$/.test(id))return res.sendStatus(403);
   if(agent&&String(agent.agent)!==id)return res.sendStatus(403);
+  if(b.action==='sales'){
+   const result=await sales.report(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b.day);
+   return result?res.json({ok:true,...result}):res.sendStatus(400);
+  }
   if(b.action==='check')return res.json({ok:true,agency_id:id});
   if(id!==String(b.agency_id)||!['list','fit'].includes(b.action))return res.sendStatus(403);
   const items=await merchandising.fromFit(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b);
