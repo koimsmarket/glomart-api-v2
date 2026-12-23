@@ -6,7 +6,7 @@ router.post('/api/gm/main/internal/manage',async(req,res)=>{
  const secret=String(process.env.GPAY_TRUSTED_CALLER_KEY||'').trim();
  if(secret.length<32||req.get('x-gpay-trusted-caller')!==secret)return res.sendStatus(403);
  try{
-  const items=await merchandising.manage(req.app.locals.pool,req.body||{});
+  const items=await merchandising.fromFit(req.app.locals.pool,req.body?.member,req.body?.shop,req.body||{});
   if(!items)return res.status(409).json({ok:false});
   res.json({ok:true,items});
  }catch(_){res.status(503).json({ok:false});}
@@ -37,6 +37,25 @@ for(const [method,path,action] of [['get','boost',merchandising.boosts],['get','
  });
 }
 const guard=require('../gm_member_access_guard');
+router.post('/api/gm/main/fit-display',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ const member=guard.validate(req),b=req.body||{};
+ if(!member||member!==b.member)return res.sendStatus(401);
+ try{
+  const key=String(process.env.GPAY_TRUSTED_CALLER_KEY||'').trim();
+  if(key.length<32)return res.sendStatus(503);
+  const base=String(process.env.GPAY_API_BASE_URL||'https://port-0-guppy-pay-api-mss6kcqn688f1333.sel3.cloudtype.app').replace(/\/+$/,'');
+  const r=await fetch(base+'/api/gpay/customer-agents/internal/member-assignment?member_id='+encodeURIComponent(member),{
+   redirect:'error',headers:{'x-gpay-trusted-caller':key},signal:AbortSignal.timeout(6000)});
+  if(!r.ok)return res.sendStatus(503);
+  const a=await r.json(),id=String(a.agency_id||'');
+  if(!a.ok||!a.assigned||!/^[1-9]\d{0,15}$/.test(id))return res.sendStatus(403);
+  if(b.action==='check')return res.json({ok:true,agency_id:id});
+  if(id!==String(b.agency_id)||!['list','fit'].includes(b.action))return res.sendStatus(403);
+  const items=await merchandising.fromFit(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b);
+  return items?res.json({ok:true,items}):res.status(409).json({ok:false});
+ }catch(_){return res.sendStatus(503);}
+});
 router.post('/api/gm/main/shop',async(req,res)=>{
  res.set('Cache-Control','no-store');
  const member=guard.validate(req),body=req.body||{},ctx=main.context({lang:body.lang});

@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
-const {manage,boosts,normalize}=require('../services/shop_merchandising');
+const {manage,boosts,normalize,fromFit}=require('../services/shop_merchandising');
 const {shopBonus}=require('../services/GM_SEARCH_RANKER');
 test('keyword match and stable boost',()=>{
  assert.equal(normalize('  ＡB   C '),'ab c');
@@ -41,5 +41,20 @@ test('agency isolation, display swap, visibility and keyword lifetime',{skip:!pr
  assert.equal((await boosts(db,{shop,keyword})).items.length,1);
  await act('product','put','u1');
  assert.equal((await boosts(db,{shop,keyword})).items.length,2);
+ await db.exec(`alter table gm_smartfit_template add creator_member_id text default 'owner';
+ create table gm_smartfit_collection(template_id bigint,member_id text,is_active text,is_deleted text);
+ create table gm_smartfit_item(template_id bigint,mall_code text,pi_ii_vi text);
+ insert into gm_smartfit_item values(1,'CPKR','12001_12345_67890');
+ insert into gm_smartfit_collection values (1,'saved','T','F');`);
+ const save=(user,params)=>fromFit(pool,user,'AG000002',{action:'fit',kind:'recommended',position:1,template_id:1,pi:'12001_12345_67890',keyword:'test',...params});
+ assert.equal(await save('other'),null);
+ assert.equal(await save('owner',{pi:'12002_12345_67890'}),null);
+ assert.equal(await save('owner',{action:'move',uid:'u2'}),null);
+ assert.deepEqual(await save('saved'),[]);
+ assert.deepEqual(await save('owner',{action:'move',uid:'u1',position:3}),[]);
+ assert.equal((await save('owner',{action:'list'}))[0].position,3);
+ assert.deepEqual(await save('owner',{kind:'product'}),[]);
+ assert.deepEqual(await save('owner',{kind:'smartfit'}),[]);
+ assert.equal((await boosts(db,{shop:'AG000002',keyword:'test'})).items.length,2);
  }finally{await db.close();}
 });

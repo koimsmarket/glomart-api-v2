@@ -21,7 +21,7 @@ const product=`SELECT product_uid uid,product_id id,product_name title,normal_pr
 const fit=`SELECT template_id::text uid,template_id::text id,coalesce(nullif(template_title_source,''),template_title_ko) title
  FROM gm_smartfit_template WHERE visibility='public' AND is_active='T' AND coalesce(is_deleted,'F')<>'T' AND coalesce(search_visible,'T')='T'`;
 const active="enabled AND starts_at<=now() AND (ends_at IS NULL OR ends_at>now())";
-async function manage(pool,{shop,kind,action,uid,keyword,term,position}){
+async function manage(pool,{shop,kind,action,uid,keyword,term,position,moveOnly}){
  const display=['recommended','new'].includes(kind),key=normalize(keyword);
  if(!validShop(shop)||(!display&&!['product','smartfit'].includes(kind)))return null;
  const source=kind==='smartfit'?fit:product;
@@ -31,12 +31,12 @@ async function manage(pool,{shop,kind,action,uid,keyword,term,position}){
   return (await pool.query(`SELECT * FROM (${source}) s WHERE id=$1 OR uid=$1 OR strpos(lower(title),$1)>0 ORDER BY title,uid LIMIT 40`,[q])).rows;
  }
  if(action==='list'){
-  if(display)return (await pool.query(`SELECT product_uid uid,product_name title,position FROM gm_main_display
+  if(display)return (await pool.query(`SELECT product_uid uid,product_name title,thumb_origin_url image,normal_price price,position FROM gm_main_display
    LEFT JOIN gm_product USING(product_uid) WHERE shop=$1 AND market='' AND section=$2 AND ${active} ORDER BY position`,[shop,kind])).rows;
   return (await pool.query(`SELECT b.target_id uid,b.keyword,
    (SELECT title FROM (${source}) s WHERE s.id=b.target_id ORDER BY uid LIMIT 1) title
    FROM gm_shop_keyword_boost b WHERE shop=$1 AND kind=$2 AND enabled AND ($3='' OR keyword=$3)
-   ORDER BY created_at DESC LIMIT 100`,[shop,kind,key])).rows;
+   ORDER BY keyword,created_at DESC`,[shop,kind,key])).rows;
  }
  if(!['put','remove'].includes(action)||typeof uid!=='string'||!uid||uid.length>200||(!display&&!key))return null;
  const db=await pool.connect(); let done=false;
@@ -54,6 +54,7 @@ async function manage(pool,{shop,kind,action,uid,keyword,term,position}){
     const slots=(await db.query(`SELECT section,position,product_uid,product_id FROM gm_main_display d LEFT JOIN gm_product USING(product_uid)
      WHERE shop=$1 AND market='' AND ${active} FOR UPDATE OF d`,[shop])).rows;
     const old=slots.find(x=>x.section===kind&&x.product_uid===uid);
+    if(moveOnly&&!old)return null;
     const dest=slots.find(x=>x.section===kind&&x.position===position);
     if(slots.some(x=>x!==old&&x.product_id===item.id)||(!old&&dest))return null;
     if(dest&&dest!==old)await db.query("UPDATE gm_main_display SET position=$4 WHERE shop=$1 AND section=$2 AND market='' AND product_uid=$3",[shop,kind,dest.product_uid,old.position]);
@@ -68,4 +69,30 @@ async function manage(pool,{shop,kind,action,uid,keyword,term,position}){
   return [];
  }finally{try{if(!done)await db.query('ROLLBACK');}finally{db.release();}}
 }
-module.exports={manage,boosts,normalize};
+// Operator and shop are resolved by the authenticated server, never the form.
+async function fromFit(pool,member,shop,b){
+ const {kind,action,template_id,keyword,position}=b;
+ if(!validShop(shop)||!member)return null;
+ if(action==='list'||action==='remove')return manage(pool,{...b,shop});
+ if(action==='move'&&['recommended','new'].includes(kind))
+  return manage(pool,{shop,kind,action:'put',uid:b.uid,position,moveOnly:true});
+ if(action!=='fit'||!Number.isSafeInteger(template_id)||template_id<1)return null;
+ const template=await pool.query(`SELECT 1 FROM gm_smartfit_template t WHERE t.template_id=$1
+  AND t.is_active='T' AND coalesce(t.is_deleted,'F')<>'T'
+  AND (t.creator_member_id=$2 OR EXISTS(SELECT 1 FROM gm_smartfit_collection c
+   WHERE c.template_id=t.template_id AND c.member_id=$2 AND c.is_active='T' AND coalesce(c.is_deleted,'F')<>'T'))`,[template_id,member]);
+ if(!template.rows.length)return null;
+ let uid=String(template_id);
+ if(kind!=='smartfit'){
+  if(typeof b.pi!=='string'||!b.pi||b.pi.length>180)return null;
+  const hit=await pool.query(`SELECT p.product_uid FROM gm_smartfit_item i JOIN gm_product p ON p.mall_code=i.mall_code
+   AND p.product_id=split_part($2,'_',1)
+   WHERE i.template_id=$1 AND i.mall_code='CPKR' AND i.pi_ii_vi IN ($2,'CPKR_'||$2)
+   AND coalesce(to_jsonb(i)->>'is_active','T')='T' AND coalesce(to_jsonb(i)->>'is_deleted','F')<>'T'
+   GROUP BY p.product_uid LIMIT 2`,[template_id,b.pi]);
+  if(hit.rows.length!==1)return null;
+  uid=hit.rows[0].product_uid;
+ }
+ return manage(pool,{shop,kind,action:'put',uid,keyword,position});
+}
+module.exports={manage,boosts,normalize,fromFit};
