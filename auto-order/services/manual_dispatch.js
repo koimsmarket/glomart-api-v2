@@ -92,6 +92,20 @@ async function run(db,actor,action,b={}){
   await log({profile:p.id,shop});
   return {};
  }
+ if(action==='profileEdit'||action==='profileDelete'){
+  check(b.confirmed===true && /^[1-9][0-9]{0,17}$/.test(String(b.id)),'계정과 변경 내용을 확인하세요.',400);
+  const before=await one('SELECT id,mall,pc,profile,login FROM gm_dispatch_profile WHERE enabled AND id=$1 AND member_id=$2 AND shop=$3 FOR UPDATE',[b.id,id,shop]);
+  check(before,'본인 샵에 등록한 발주 계정만 관리할 수 있습니다.',403);
+  check(['mall','login','pc','profile'].every(k=>before[k]===b.before?.[k]),'계정 정보가 변경됐습니다. 새로고침 후 다시 확인하세요.',409);
+  const active=await one("SELECT order_no,state FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[before.id]);
+  if(active)check(false,'주문 '+active.order_no+' · '+(active.state==='VERIFY'?'결제 결과 확인 필요':'상품 확인 중')+'. 공급처 주문 내역을 확인하고 미주문인 경우에만 본사에서 미발주 확인 후 해제하세요.',409);
+  let after=null;
+  if(action==='profileEdit'){
+   after=await one('UPDATE gm_dispatch_profile SET pc=$2,profile=$3,login=$4 WHERE id=$1 RETURNING id,mall,pc,profile,login',[before.id,field(b.pc),field(b.profile),field(b.login,160)]);
+  }else await rows('UPDATE gm_dispatch_profile SET enabled=false WHERE id=$1',[before.id]);
+  await log({shop,profile:before.id,before,after});
+  return {};
+ }
  if(action==='profiles')return {profiles:await rows('SELECT id,pc,profile,mall,login FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND member_id=$2 ORDER BY id',[shop,id])};
  const p=recovery?await one("SELECT id,mall FROM gm_dispatch_profile WHERE id=$1 FOR UPDATE",[b.profile]):await one(`SELECT id,mall,login,pc,profile FROM gm_dispatch_profile
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
@@ -116,7 +130,7 @@ async function run(db,actor,action,b={}){
     VALUES($1,$2,$3,$4,$5,$6,'CHECKING') RETURNING id`,[w.work_id,p.id,w.order_no,p.mall,shop,id]);
   await rows("UPDATE gm_auto_order_work SET work_status='RUNNING',admin_id=$2,mall_account_id=$3,started_at=now(),updated_at=now() WHERE work_id=$1",[w.work_id,id,'profile:'+p.id]);
   await rows("UPDATE gm_auto_order SET process_status='RUNNING',admin_id=$2,mall_account_id=$3,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,id,'profile:'+p.id]);
-  await log({job:job.id,work:w.work_id});
+  await log({job:job.id,work:w.work_id,account:p});
   return {};
  }
  conflict(j && String(b.job)===String(j.id));

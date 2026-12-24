@@ -59,11 +59,48 @@ function profilePicker(root,profiles,current){
  }
  const launch=add(row,'button','프로필 열기');
  launch.type='button';
+ const edit=add(row,'button','수정'),remove=add(row,'button','삭제','warn');
+ edit.type=remove.type='button';
+ const editor=add(root,'div','');
  const note=add(root,'small','');
  note.setAttribute('aria-live','polite');
  const update=()=>{
   const selected=profiles.find(x=>String(x.id)===select.value);
   const here=!!selected && String(current?.id)===select.value;
+  editor.replaceChildren();
+  edit.disabled=remove.disabled=!selected;
+  const change=async(action,data={})=>{
+   if(busy||!selected)return;
+   busy=true;
+   try{
+    await api(action,{...data,id:selected.id,before:selected,confirmed:true});
+   }catch(e){
+    if(!$('auth').hidden) $('work').replaceChildren();
+    note.textContent=e.message;
+    $('msg').textContent=e.message;
+    return;
+   }finally{busy=false;}
+   const url=new URL(location.href);
+   if(action==='profileDelete'&&url.searchParams.get('profile')===String(selected.id)){
+    url.searchParams.delete('profile');
+    history.replaceState(history.state,'',url);
+   }
+   await refresh();
+   if(!$('msg').textContent)$('msg').textContent=action==='profileDelete'?'글로마트 발주 연결만 해제했습니다.':'발주 계정 정보를 수정했습니다.';
+  };
+  edit.onclick=()=>{
+   if(!selected)return;
+   editor.replaceChildren();
+   add(editor,'p',mall(selected.mall)+' 구매 계정 · 이름을 바꿔도 실제 Chrome 프로필과 로그인은 그대로 유지됩니다.');
+   const f=form(editor,{pc:'PC 식별명',profile:'Chrome 프로필명',login:'구매용 로그인 ID'},'저장',data=>{
+    if(confirm(mall(selected.mall)+' 구매 ID가 '+data.login+'인지 확인하셨나요?'))change('profileEdit',data);
+   });
+   for(const k of ['pc','profile','login'])f.elements.namedItem(k).value=selected[k];
+   btn(f,'취소',()=>editor.replaceChildren());
+  };
+  remove.onclick=()=>{
+   if(selected&&confirm(mall(selected.mall)+' · '+selected.login+' · '+selected.profile+' 연결을 삭제할까요? 공급처 계정과 기존 발주 이력은 유지됩니다.'))change('profileDelete');
+  };
   launch.disabled=!selected||here;
   launch.textContent=here?'현재 사용 중':'프로필 열기';
   note.textContent=here?'아래에서 바로 발주할 수 있습니다.':selected?'선택한 계정의 PC에서 열어 주세요. 현재 창의 발주 계정은 변경되지 않습니다.':profiles.length?'등록된 계정을 선택하거나 새 프로필을 연결하세요.':'아래에서 현재 Chrome 프로필을 처음 한 번만 연결하세요.';

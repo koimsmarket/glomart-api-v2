@@ -38,6 +38,10 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call({...h,browser:'wrong'},'claim',p),/프로필/);
  await assert.rejects(call(h,'claim',{...p,work:'2'}),/작업/);
  await call(h,'claim',p);
+ const before=(await view()).profile;
+ const change={before,id:before.id,...profile,login:'correct',confirmed:true};
+ await assert.rejects(call(b,'profileDelete',change),/본인/);
+ for(const key of ['profileEdit','profileDelete'])await assert.rejects(call(h,key,change),/상품 확인 중/);
  const j=(await view()).job;
  assert.ok((await view()).delivery);
  await assert.rejects(call(h,'claim',{...p,work:'5'}),/작업/);
@@ -63,7 +67,11 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call(b,'reconcile',recovery),/권한/);
  await call(h,'reconcile',recovery);
  assert.equal((await view()).queue.length,0);
- await call(h,'disable',{id:'1'});
+ await call(h,'profileEdit',change);
+ assert.equal((await view()).profile.login,'correct');
+ await assert.rejects(call(h,'profileDelete',change),/변경/);
+ await call(h,'profileDelete',{...change,before:(await view()).profile});
+ assert.equal((await call(h,'profiles')).profiles.length,0);
  await call(h,'bind',{...profile,mall:'ALKR'});
  assert.equal((await view()).queue.length,0);
  await db.exec("INSERT INTO gm_shop_seller_terms VALUES('AG000002','shop2','individual',now())");
