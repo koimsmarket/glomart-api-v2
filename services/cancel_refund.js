@@ -7,6 +7,10 @@ function money(v){
  if(!Number.isSafeInteger(n)||n<0)throw Error('refund_amount_invalid');
  return n;
 }
+async function deposits(c,no,lock=false){
+ return (await c.query("SELECT bank_transaction_id,matched_amount FROM gm_bank_transaction WHERE matched_order_no=$1 AND process_status IN ('MATCHED','MANUAL') AND source_type='FILE' AND matched_amount=deposit_amount AND deposit_amount>0 AND COALESCE(withdraw_amount,0)=0 ORDER BY bank_transaction_id"+(lock?' FOR UPDATE':''),[no])).rows;
+}
+const deposited=rows=>money(rows.reduce((a,x)=>a+money(x.matched_amount),0));
 async function split(c,o){
  const key=[o.order_no,o.member_id];
  const used=await one(c,"SELECT (SELECT sum(use_amount) FROM gm_point_transaction WHERE order_no=$1 AND member_id=$2 AND transaction_type='ORDER_USE') points,(SELECT sum(withdraw_amount) FROM gm_deposit_transaction WHERE order_no=$1 AND member_id=$2 AND transaction_type='ORDER_USE') deposit",key);
@@ -21,6 +25,13 @@ async function split(c,o){
   cash=money(saga.gpay_amount);
  }
  const total=money(o.total_payment_price||o.expected_payment_amount);
+ if(!isG){
+  // A submitted amount or PAID label is not a bank receipt.
+  const received=deposited(await deposits(c,o.order_no));
+  if(!received)return {origin:'BANK',cash:0,points,deposit:dep,bank_unverified:true};
+  if(received!==paid)throw Error('bank_reconciliation_required');
+  return {origin:'BANK',cash:received,points,deposit:dep};
+ }
  if(!cash&&['PAID','OVERPAID','PAYMENT_COMPLETE','PAYMENT_COMPLETED','COMPLETED','COMPLETE','DONE','SUCCESS','SETTLED'].includes(up(o.payment_status)))cash=money(total-points-dep);
  if(isG&&cash&&total&&cash+points+dep!==total)throw Error('gpay_payment_mismatch');
  return {origin:isG?'GPAY':'BANK',cash,points,deposit:dep};
@@ -61,6 +72,11 @@ async function apply(c,o,plan,method,review){
   if(method==='BANK')await bank.memberRefundAccount(c,o.member_id);
   return out;
  }
+ if(origin==='BANK'&&cash){
+  const proof=await deposits(c,o.order_no,true);
+  if(deposited(proof)!==cash)throw Error('bank_reconciliation_required');
+  for(const x of proof)await c.query('INSERT INTO gm_cancel_bank_proof(bank_transaction_id,order_no) VALUES($1,$2)',[x.bank_transaction_id,o.order_no]);
+ }
  await restorePoints(c,o,points);
  if(dep)await deposit.apply(c,{order_no:o.order_no,member_id:o.member_id,amount:dep});
  if(method==='BANK')await bank.prepare(c,{order_no:o.order_no,member_id:o.member_id,amount:cash});
@@ -94,12 +110,9 @@ async function deliver(pool,send=credit){
   const k=[p.order_no,p.member_id];
   let verified=true;
   if(p.origin==='BANK'){
-   const proof=(await c.query("SELECT bank_transaction_id,matched_amount FROM gm_bank_transaction WHERE matched_order_no=$1 AND process_status IN ('MATCHED','MANUAL') AND source_type='FILE' AND matched_amount=deposit_amount AND deposit_amount>0 AND COALESCE(withdraw_amount,0)=0 ORDER BY bank_transaction_id FOR UPDATE",[p.order_no])).rows;
-   verified=proof.length>0&&proof.reduce((a,x)=>a+money(x.matched_amount),0)===money(p.cash);
-   if(verified)for(const x of proof){
-    const ok=await one(c,'INSERT INTO gm_cancel_bank_proof(bank_transaction_id,order_no) VALUES($1,$2) ON CONFLICT(bank_transaction_id) DO UPDATE SET order_no=excluded.order_no WHERE gm_cancel_bank_proof.order_no=excluded.order_no RETURNING order_no',[x.bank_transaction_id,p.order_no]);
-    if(!ok)verified=false;
-   }
+   const proof=await deposits(c,p.order_no,true);
+   const reserved=(await c.query('SELECT bank_transaction_id FROM gm_cancel_bank_proof WHERE order_no=$1',[p.order_no])).rows;
+   verified=deposited(proof)===money(p.cash)&&proof.length===reserved.length&&proof.every(x=>reserved.some(r=>String(r.bank_transaction_id)===String(x.bank_transaction_id)));
   }
   let r;
   if(verified)try{r=await send(p);}catch{r=null;}

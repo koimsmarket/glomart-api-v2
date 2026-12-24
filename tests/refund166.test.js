@@ -25,6 +25,10 @@ test('refund routes, split balances, review, proof and retry',async t=>{
  const one=async sql=>(await db.query(sql)).rows[0];
  assert.equal(Number((await one('SELECT * FROM gm_member')).point_balance),200);
  const order={...o,order_no:'B',actual_payment_amount:700};
+ const unpaid=await f.split(c,{...order,payment_status:'PAID'});
+ assert.equal(unpaid.cash,0);assert.equal(unpaid.deposit,300);
+ assert.equal(f.destination(unpaid,'GPAY'),'NONE');
+ await db.exec("INSERT INTO gm_bank_transaction VALUES(1,'B',700,'MATCHED','FILE',700,0),(2,'C',700,'MANUAL','FILE',700,0)");
  const b=await f.split(c,order);
  assert.equal(b.deposit,300);
  assert.throws(()=>f.destination(b,'DEPOSIT'));
@@ -37,9 +41,10 @@ test('refund routes, split balances, review, proof and retry',async t=>{
  assert.equal((await one("SELECT * FROM gm_order WHERE order_no='C'")).refund_status,'PENDING');
  let sent=[];
  const send=async row=>{sent.push(row.order_no);return {ok:true,request_id:'r',member_id:'u',order_no:row.order_no,refund_amount_g:row.cash}};
+ await db.exec("UPDATE gm_bank_transaction SET process_status='EXCLUDED' WHERE matched_order_no='B'");
  await f.deliver(pool,send);await f.deliver(pool,send);
  assert.deepEqual(sent,['A']);
- await db.exec("INSERT INTO gm_bank_transaction VALUES(1,'B',700,'MATCHED','FILE',700,0);UPDATE gm_cancel_refund SET retry_at=now()");
+ await db.exec("UPDATE gm_bank_transaction SET process_status='MATCHED' WHERE matched_order_no='B';UPDATE gm_cancel_refund SET retry_at=now()");
  await f.deliver(pool,async()=>{throw Error('timeout')});
  await db.exec("UPDATE gm_cancel_refund SET retry_at=now()");
  await f.deliver(pool,send);await f.deliver(pool,send);
