@@ -94,16 +94,19 @@ async function run(db,actor,action,b={}){
  }
  if(action==='profileEdit'||action==='profileDelete'){
   check(b.confirmed===true && /^[1-9][0-9]{0,17}$/.test(String(b.id)),'계정과 변경 내용을 확인하세요.',400);
-  const before=await one('SELECT id,mall,pc,profile,login FROM gm_dispatch_profile WHERE enabled AND id=$1 AND member_id=$2 AND shop=$3 FOR UPDATE',[b.id,id,shop]);
+  const before=await one('SELECT id,mall,pc,profile,login,browser_hash=$4 AS local FROM gm_dispatch_profile WHERE enabled AND id=$1 AND member_id=$2 AND shop=$3 FOR UPDATE',[b.id,id,shop,actor.browser]);
   check(before,'본인 샵에 등록한 발주 계정만 관리할 수 있습니다.',403);
   check(['mall','login','pc','profile'].every(k=>before[k]===b.before?.[k]),'계정 정보가 변경됐습니다. 새로고침 후 다시 확인하세요.',409);
-  const active=await one("SELECT order_no,state FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[before.id]);
-  if(active)check(false,'주문 '+active.order_no+' · '+(active.state==='VERIFY'?'결제 결과 확인 필요':'상품 확인 중')+'. 공급처 주문 내역을 확인하고 미주문인 경우에만 본사에서 미발주 확인 후 해제하세요.',409);
+  const active=await one("SELECT id,order_no,state FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[before.id]);
+  if(active && active.state==='CHECKING' && action==='profileEdit'){
+   check(before.local && b.noPurchase===true && String(b.job)===String(active.id) && b.order===active.order_no,
+    '상품 확인 중입니다. 연결된 Chrome에서 새로고침하고 공급처 미주문 확인 후 수정하세요.',409);
+  }else if(active)check(false,'주문 '+active.order_no+' · '+(active.state==='VERIFY'?'결제 결과 확인 필요':'상품 확인 중')+'. 공급처 주문 내역을 확인하고 미주문인 경우에만 본사에서 미발주 확인 후 해제하세요.',409);
   let after=null;
   if(action==='profileEdit'){
    after=await one('UPDATE gm_dispatch_profile SET pc=$2,profile=$3,login=$4 WHERE id=$1 RETURNING id,mall,pc,profile,login',[before.id,field(b.pc),field(b.profile),field(b.login,160)]);
   }else await rows('UPDATE gm_dispatch_profile SET enabled=false WHERE id=$1',[before.id]);
-  await log({shop,profile:before.id,before,after});
+  await log({shop,profile:before.id,before,after,job:active?.id,noPurchase:!!active});
   return {};
  }
  if(action==='profiles')return {profiles:await rows('SELECT id,pc,profile,mall,login FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND member_id=$2 ORDER BY id',[shop,id])};
@@ -136,6 +139,7 @@ async function run(db,actor,action,b={}){
  conflict(j && String(b.job)===String(j.id));
  const w=await one(`SELECT w.auto_order_no`+source+`WHERE w.work_id=$1 AND w.work_status='RUNNING' AND a.process_status='RUNNING' AND `+eligible+' FOR UPDATE OF g,w,a',[j.work_id]);
  if(action==='verify'){
+  check(b.login===p.login,'구매 ID가 변경됐습니다. 새로고침 후 공급처 계정을 다시 확인하세요.',409);
   conflict(w && j.state==='CHECKING' && b.confirmed===true);
   await rows("UPDATE gm_dispatch_job SET state='VERIFY',changed_at=now() WHERE id=$1",[j.id]);
  }else{

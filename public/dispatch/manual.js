@@ -34,14 +34,14 @@ async function refresh(action,body){
   const {profiles}=await api('profiles');
   const launcher=add($('work'),'section','');
   const expected=new URL(location.href).searchParams.get('profile');
-  profilePicker(launcher,profiles,view.profile);
+  profilePicker(launcher,profiles,view.profile,view.job);
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
   render(view,profiles.length);
   $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다.':'';
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
  finally{busy=false;}
 }
-function profilePicker(root,profiles,current){
+function profilePicker(root,profiles,current,job){
  add(root,'h2','등록된 발주 계정');
  const row=add(root,'div','','row');
  const select=add(row,'select','');
@@ -68,7 +68,9 @@ function profilePicker(root,profiles,current){
   const selected=profiles.find(x=>String(x.id)===select.value);
   const here=!!selected && String(current?.id)===select.value;
   editor.replaceChildren();
-  edit.disabled=remove.disabled=!selected;
+  const active=here&&job;
+  edit.disabled=!selected||active?.state==='VERIFY';
+  remove.disabled=!selected||!!active;
   const change=async(action,data={})=>{
    if(busy||!selected)return;
    busy=true;
@@ -76,6 +78,7 @@ function profilePicker(root,profiles,current){
     await api(action,{...data,id:selected.id,before:selected,confirmed:true});
    }catch(e){
     if(!$('auth').hidden) $('work').replaceChildren();
+    note.style.color='#aa271b';
     note.textContent=e.message;
     $('msg').textContent=e.message;
     return;
@@ -93,7 +96,11 @@ function profilePicker(root,profiles,current){
    editor.replaceChildren();
    add(editor,'p',mall(selected.mall)+' 구매 계정 · 이름을 바꿔도 실제 Chrome 프로필과 로그인은 그대로 유지됩니다.');
    const f=form(editor,{pc:'PC 식별명',profile:'Chrome 프로필명',login:'구매용 로그인 ID'},'저장',data=>{
-    if(confirm(mall(selected.mall)+' 구매 ID가 '+data.login+'인지 확인하셨나요?'))change('profileEdit',data);
+    const msg=mall(selected.mall)+' 구매 ID를 '+data.login+'로 저장할까요?';
+    if(active){
+     if(confirm('주문 '+job.order_no+'의 공급처 주문 내역을 확인해 아직 주문·결제하지 않은 경우에만 진행하세요. 기존 작업은 유지됩니다.\n'+msg))
+      change('profileEdit',{...data,job:job.id,order:job.order_no,noPurchase:true});
+    }else if(confirm(msg))change('profileEdit',data);
    });
    for(const k of ['pc','profile','login'])f.elements.namedItem(k).value=selected[k];
    btn(f,'취소',()=>editor.replaceChildren());
@@ -104,6 +111,7 @@ function profilePicker(root,profiles,current){
   launch.disabled=!selected||here;
   launch.textContent=here?'현재 사용 중':'프로필 열기';
   note.textContent=here?'아래에서 바로 발주할 수 있습니다.':selected?'선택한 계정의 PC에서 열어 주세요. 현재 창의 발주 계정은 변경되지 않습니다.':profiles.length?'등록된 계정을 선택하거나 새 프로필을 연결하세요.':'아래에서 현재 Chrome 프로필을 처음 한 번만 연결하세요.';
+  if(active)note.textContent=job.state==='CHECKING'?'상품 확인 중 · 공급처에 아직 주문하지 않았다면 등록 정보를 수정할 수 있습니다. 삭제는 잠겨 있습니다.':'결제 결과 확인 필요 · 처리 완료 전까지 수정과 삭제가 잠겨 있습니다.';
   const panel=$('dispatchPanel');
   if(panel)panel.hidden=!!selected&&!here;
  };
@@ -196,7 +204,7 @@ function render({shop:code,profile:p,queue,job:j,delivery,items},count){
  if(!delivery){add(root,'p','주문 상태 변경으로 처리가 중지됐습니다. 추가 결제 없이 본사에 문의하세요.');return;}
  for(const i of items)add(root,'div',[i.product_name,i.option_name,i.option_value,i.quantity+'개','참고 판매가 '+Number(i.mall_sale_price).toLocaleString('ko-KR')+'원',i.pi_ii_vi,i.source_uid].filter(Boolean).join(' · '),'row');
  add(root,'p',Object.values(delivery).filter(Boolean).join(' '));
- const args={profile:p.id,job:j.id,confirmed:true};
+ const args={profile:p.id,login:p.login,job:j.id,confirmed:true};
  if(j.state==='CHECKING'){
   add(root,'small','Chrome의 Glomart 발주 도우미에서 상품을 선택하고, 주문서의 새 배송지 화면에서 도우미를 다시 여세요.');
   add(root,'p','공급처 계정과 상품, 옵션, 수량, 배송지, 가격을 확인하세요. 아직 결제하지 마세요.');
