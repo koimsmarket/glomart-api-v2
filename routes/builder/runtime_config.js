@@ -84,6 +84,7 @@ async function ensureSpecialCategoryDefaults(db){
     ['special_category_order',JSON.stringify(SPECIAL_DEFAULT_ORDER),'JSON','SPECIAL','AUTO','SPECIAL 대분류 처리 번호순'],
     ['gplayer_features','{"recording":false,"translation":true,"editing":true,"playback":true}','JSON','SYSTEM','FIXED','구피 영상 기능'],
     ['web_android_download','apk','STRING','SYSTEM','FIXED','웹 앱 다운로드 방식'],
+    ['storefront_timers','{"detail":true,"search":true}','JSON','SYSTEM','FIXED','상품 상세 및 검색 결과 타이머 표시'],
     ['translation_badge_show','true','BOOLEAN','SYSTEM','FIXED','번역 배지 표시 여부 (Glomart/Guppy 공통)'],
     ['external_search_interval_hours','24','NUMBER','SEARCH','AUTO','동일 정규화 검색어 외부검색 재실행 간격(시간, CPKR/ALKR 공통)'],
     ['product_queue_concurrency_min','2','NUMBER','SEARCH','AUTO','상품 업서트 큐 최소 동시 처리수'],
@@ -247,6 +248,13 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   }
   if(key==='web_android_download' && (!enabled || type!=='STRING' || mode!=='FIXED' || !webModes.has(value)))
     return fail(res,400,'invalid Android download mode');
+  if(key==='storefront_timers'){
+    let timers;
+    try{timers=JSON.parse(value);}catch(_){}
+    if(!enabled||type!=='JSON'||category!=='SYSTEM'||mode!=='FIXED'||!timers||
+       typeof timers.detail!=='boolean'||typeof timers.search!=='boolean'||Object.keys(timers).length!==2)
+      return fail(res,400,'Invalid storefront timer settings');
+  }
   if(key==='translation_badge_show'){
     if(type!=='BOOLEAN'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||! /^(true|false)$/.test(value))return fail(res,400,'translation_badge_show requires true/false, BOOLEAN, SYSTEM, FIXED, enabled');
   }

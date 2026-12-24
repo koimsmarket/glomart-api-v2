@@ -222,6 +222,18 @@
     </div>
   </div>
   <div class="card" style="margin-top:14px;padding:16px">
+    <h3 style="margin-top:0">상품 타이머 표시</h3>
+    <div class="small">설정은 최대 24시간 후 반영됩니다. 바로 반영하려면 쇼핑몰 다운로드 메뉴에서 ‘운영 설정·회원정보 새로고침’을 누르세요.</div>
+    <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <label for="gmDetailTimerShow">상세페이지</label>
+      <select id="gmDetailTimerShow" disabled style="max-width:110px"><option value="true">표시</option><option value="false">숨김</option></select>
+      <label for="gmSearchTimerShow">검색 결과</label>
+      <select id="gmSearchTimerShow" disabled style="max-width:110px"><option value="true">표시</option><option value="false">숨김</option></select>
+      <button type="button" class="green" id="gmTimerSave" disabled onclick="saveStorefrontTimers()">저장</button>
+      <span class="small" id="gmTimerStatus" role="status"></span>
+    </div>
+  </div>
+  <div class="card" style="margin-top:14px;padding:16px">
     <h3 style="margin-top:0">번역 배지 표시</h3>
     <div class="small">Glomart/Guppy 공통 GATE 배지의 표시 여부만 변경합니다. 번역 결과와 저장된 출처 정보는 그대로 유지됩니다.</div>
     <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -536,7 +548,7 @@
 <script src="/builder/GM_BUILDER_RUN.js?v=4"></script>
 <script src="/builder/GM_MONTHLY_POLICY.js?v=1"></script>
 <script src="/builder/GM_COMMISSION_DRAFT.js?v=4"></script>
-<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=WEB_APK_6"></script>
+<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=STORE_TIMERS_1"></script>
 <script src="/builder/GM_OPTION_DICTIONARY.js?v=157.2"></script>
 <script src="/builder/GM_BUILDER_DEVICE_LANG.js?v=gm_builder_v065"></script>
 <script src="/builder/GM_BUILDER_ASSET_PACK.js?v=gm_category_pc_v003"></script>

@@ -72,6 +72,14 @@ async function loadRuntimeConfig(){
       mode.onchange=()=>{promo.disabled=mode.value==='off';if(promo.disabled)promo.checked=false;};
       mode.onchange();
     }
+    const timerRow=items.find(x=>x.config_key==='storefront_timers');
+    const timers=timerRow?JSON.parse(timerRow.config_value):{detail:true,search:true};
+    for(const [key,id] of [['detail','gmDetailTimerShow'],['search','gmSearchTimerShow']]){
+      const el=document.getElementById(id);
+      if(el){el.value=String(timers[key]!==false);el.disabled=false;}
+    }
+    const saveTimer=document.getElementById('gmTimerSave');
+    if(saveTimer)saveTimer.disabled=false;
     const badge=items.find(x=>x.config_key==='translation_badge_show');
     const badgeSelect=document.getElementById('gmTranslationBadgeShow'),badgeSave=document.getElementById('gmTranslationBadgeSave');
     if(badgeSelect){badgeSelect.value=badge&&String(badge.config_value)==='false'?'false':'true';badgeSelect.disabled=false;}
@@ -80,7 +88,7 @@ async function loadRuntimeConfig(){
     const rewardInput=document.getElementById('gmGpayRewardPercent');if(rewardInput)rewardInput.value=reward?String(reward.config_value):'1.00';
     document.querySelectorAll('[data-gpay-reward-pct]').forEach(el=>el.textContent=reward?String(reward.config_value):'1.00');
     window.paintCommissionDraft?.(items);window.paintMonthlyPolicy?.(items);
-    tb.innerHTML=items.filter(x=>!['web_android_download','shop_monthly_policy','shop_commission_draft','gplayer_features','translation_engine_policy','product_translation_fill'].includes(x.config_key)).map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
+    tb.innerHTML=items.filter(x=>!['storefront_timers','web_android_download','shop_monthly_policy','shop_commission_draft','gplayer_features','translation_engine_policy','product_translation_fill'].includes(x.config_key)).map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
   }catch(e){tb.innerHTML=`<tr><td colspan="8">설정 조회 실패: ${cfgEsc(e&&e.message||e)}</td></tr>`;}
 }
 const productFillLangNames={
@@ -1332,6 +1340,20 @@ async function saveRuntimeRow(btn){
   const tr=btn.closest('tr');const body={config_key:tr.dataset.key,config_value:tr.querySelector('.c-val').value,value_type:tr.querySelector('.c-type').value,category:tr.children[0].textContent.trim(),mode:tr.querySelector('.c-mode').value,enabled:tr.querySelector('.c-on').checked,description:tr.querySelector('.c-desc').value};
   const r=await fetch(`${API}/api/gm/builder/config`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const j=await r.json();if(!r.ok||!j.ok){alert(j.error||`HTTP ${r.status}`);return;}log({action:'runtime-config.saved',key:body.config_key,value:body.config_value});await loadRuntimeConfig();
 }
+window.saveStorefrontTimers=async function(){
+  const [detail,search,btn,status]=['gmDetailTimerShow','gmSearchTimerShow','gmTimerSave','gmTimerStatus'].map(id=>document.getElementById(id));
+  if(btn.disabled)return;
+  const password=await window.GMBuilderAskAdminPassword();if(!password)return;
+  btn.disabled=detail.disabled=search.disabled=true;
+  try{
+    const settings={detail:detail.value==='true',search:search.value==='true'};
+    const body={config_key:'storefront_timers',config_value:JSON.stringify(settings),value_type:'JSON',category:'SYSTEM',mode:'FIXED',enabled:true,description:'상품 상세 및 검색 결과 타이머 표시'};
+    const response=await fetch(API+'/api/gm/builder/config',{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify(body)});
+    if(!response.ok||!(await response.json()).ok)throw Error('설정을 저장하지 못했습니다');
+    status.textContent='저장 완료';
+  }catch(e){status.textContent='저장 실패 · '+e.message;}
+  finally{btn.disabled=detail.disabled=search.disabled=false;}
+};
 async function saveTranslationBadgeSetting(){
   const el=document.getElementById('gmTranslationBadgeShow'),btn=document.getElementById('gmTranslationBadgeSave'),st=document.getElementById('gmTranslationBadgeStatus');if(!el||!btn)return;
   const value=el.value;if(!/^(true|false)$/.test(value))return;
