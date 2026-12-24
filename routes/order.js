@@ -228,6 +228,8 @@ function normalizeUrl(v){
   return s;
 }
 function externalProductUrl(v){
+  // Do not decode already absolute search URLs. Decoding %26 can change query boundaries.
+  if(/^https:\/\/(?:www|m)\.coupang\.com\/v[pm]\/products\/\d+(?:[/?#]|$)/i.test(clean(v)))return clean(v);
   let s = decodeUrlMaybe(v);
   if(!s) return '';
   try{

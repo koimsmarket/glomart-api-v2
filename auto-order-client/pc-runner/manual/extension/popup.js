@@ -8,6 +8,7 @@ async function current(){
  const [{result}]=await chrome.scripting.executeScript({target:{tabId:pages[0].id},func:async expected=>{
   if(location.origin!==expected||location.pathname!=='/dispatch/')return null;
   const r=await fetch('/api/dispatch/view',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',cache:'no-store',redirect:'error'});
+  if(r.status===401)return {expired:true};
   if(!r.ok)return null;
   const data=await r.json();
   const requested=new URL(location.href).searchParams.get('profile');
@@ -20,6 +21,7 @@ async function current(){
   }
   return data;
  },args:[base]});
+ requireOk(!result?.expired,'발주 로그인이 만료되었습니다. 글로마트 발주 화면에서 다시 로그인하세요.');
  requireOk(result?.job?.state==='CHECKING'&&result.delivery&&result.items?.length,'담당 작업과 권한, 취소 상태를 확인하세요. 결제 확인 단계에서는 실행할 수 없습니다.');
  return result;
 }
@@ -39,10 +41,11 @@ async function run(tabId,spec){
 }
 async function init(){
  const data=await current(),{profile:p,job:j}=data;
- const key='work-'+p.id+'-'+j.id;
+ const key='work-v2-'+p.id+'-'+j.id;
+ const signature=item=>JSON.stringify([p.login,item.product_url,item.pi_ii_vi,item.source_uid,item.quantity,item.option_name,item.option_value]);
  const fresh=async()=>{
   const now=await current();
-  requireOk(now.job.id===j.id && now.profile.id===p.id && JSON.stringify(now.items)===JSON.stringify(data.items),'작업이 변경됐습니다. 다시 여세요.');
+  requireOk(now.job.id===j.id && now.profile.id===p.id && now.profile.login===p.login && JSON.stringify(now.items)===JSON.stringify(data.items),'작업이 변경됐습니다. 다시 여세요.');
   return now;
  };
  document.querySelector('#info').textContent=[data.shop,p.pc,p.profile,p.login,j.order_no].join(' · ');
@@ -60,14 +63,14 @@ async function init(){
    await fresh();
    await run(tab.id,spec);
    const done=(await chrome.storage.session.get(key))[key]||{};
-   done[idx]=true;
+   done[idx]=signature(item);
    await chrome.storage.session.set({[key]:done});
    await chrome.tabs.update(tab.id,{active:true});
   });
  }
  button('현재 주문서의 새 배송지 입력',async()=>{
   const done=(await chrome.storage.session.get(key))[key]||{};
-  requireOk(data.items.every((_,i)=>done[i]),'먼저 모든 상품을 준비해 주세요.');
+  requireOk(data.items.every((item,i)=>done[i]===signature(item)),'먼저 모든 상품을 준비해 주세요.');
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   requireOk(tab && confirm(j.id==='demo'?'가상 수령 정보로 시험합니다. 새 배송지 화면이며 저장이나 결제를 하지 않음을 확인하세요.':'공급처 로그인 ID와 전체 상품·옵션·수량 및 배송 대상 주문을 직접 대조했습니까? 현재 새 배송지 양식에 수령 정보를 입력합니다.'),'입력을 중지했습니다.');
   const now=await fresh();

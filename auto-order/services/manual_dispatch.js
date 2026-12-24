@@ -119,7 +119,11 @@ async function run(db,actor,action,b={}){
   if(j){
    result.delivery=await one(`SELECT g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
     g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+'WHERE w.work_id=$1 AND w.work_status=\'RUNNING\' AND '+eligible,[j.work_id]);
-   result.items=await rows(`SELECT product_name,option_name,option_value,quantity,mall_sale_price,source_uid,pi_ii_vi FROM gm_auto_order_item
+   result.items=await rows(`SELECT product_name,option_name,option_value,quantity,mall_sale_price,source_uid,pi_ii_vi,
+    COALESCE(NULLIF(to_jsonb(i)->>'product_url',''),(
+      SELECT CASE WHEN count(*)=1 THEN min(o.product_url) END
+      FROM gm_order_item o WHERE o.order_no=i.order_no AND o.pi_ii_vi=i.pi_ii_vi AND o.mall_code=i.mall_code
+    )) AS product_url FROM gm_auto_order_item i
     JOIN gm_auto_order_work USING(auto_order_no) WHERE work_id=$1 ORDER BY auto_order_item_id`,[j.work_id]);
   }
   return result;

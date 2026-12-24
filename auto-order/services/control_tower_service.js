@@ -232,10 +232,22 @@ async function existingWork(client, aoNo){
   return r.rows[0] || null;
 }
 
+// Apply once per pool. A busy database can retry on the next sync.
+const urlReady=new WeakMap();
+function ensureDispatchUrl(pool){
+  if(!urlReady.has(pool))urlReady.set(pool,(async()=>{
+    const col=await pool.query("SELECT 1 FROM pg_attribute WHERE attrelid='gm_auto_order_item'::regclass AND attname='product_url' AND NOT attisdropped");
+    if(col.rows.length)return;
+    const sql=require('fs').readFileSync(require('path').join(__dirname,'../../migrations/165_dispatch_product_url.sql'),'utf8');
+    await pool.query(sql);
+  })().catch(e=>{urlReady.delete(pool);throw e;}));
+  return urlReady.get(pool);
+}
 async function ingestOrder(pool, orderNo, meta){
   const loaded = await loadOrder(pool,orderNo);
   if(!loaded) return { order_no:orderNo, created:0, works:0, reason:'order_not_found' };
 
+  await ensureDispatchUrl(pool);
   const order = loaded.order;
   const groups = groupOrderTargets(loaded.items, order);
   if(!groups.size){
@@ -361,13 +373,13 @@ async function ingestOrder(pool, orderNo, meta){
           const itemTax = splitTaxIncludedAmount(purchaseGross(row), itemTaxType);
           await client.query(`
             INSERT INTO gm_auto_order_item (
-              auto_order_no,order_no,pi_ii_vi,mall_code,source_uid,
+              auto_order_no,order_no,pi_ii_vi,mall_code,source_uid,product_url,
               product_name,option_name,option_value,
               quantity,ordered_quantity,mall_sale_price,product_amount,
               tax_type,supply_amount,vat_amount,
               item_order_status,process_status,created_at,updated_at
             ) VALUES (
-              $1,$2,$3,$4,$5,$6,$7,$8,$9,0,$10,$11,$12,$13,$14,
+              $1,$2,$3,$4,$5,$16,$6,$7,$8,$9,0,$10,$11,$12,$13,$14,
               'NOT_ORDERED',$15,now(),now()
             )
           `,[
@@ -385,7 +397,8 @@ async function ingestOrder(pool, orderNo, meta){
             itemTaxType || null,
             itemTax.supply_amount,
             itemTax.vat_amount,
-            workTarget
+            workTarget,
+            clean(row.product_url)||null
           ]);
           itemsWritten += 1;
         }
@@ -764,6 +777,7 @@ async function retryFailedWork(pool, input){
 
 module.exports = {
   VERSION:'GM_AUTO_ORDER_CONTROL_TOWER_SERVICE_V006',
+  ensureDispatchUrl,
   ingestOrder,
   syncRecentOrders,
   listControlTower,

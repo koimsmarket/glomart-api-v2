@@ -10,6 +10,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await db.exec(`CREATE TABLE gm_member(member_id text primary key);
  INSERT INTO gm_member VALUES('derzon'),('shop2');
  CREATE TABLE gm_shop_seller_terms(shop text,seller_id text,seller_kind text,effective_at timestamptz default now());
+ CREATE TABLE gm_order_item(order_no text,pi_ii_vi text,mall_code text,product_url text,created_at timestamp);
  CREATE TABLE gm_order(order_no text primary key,member_id text,payment_status text,order_status text,customer_status text,seller_status text,
  receiver_name text,receiver_mobile text,receiver_phone text,receiver_safe_phone text,receiver_zipcode text,receiver_address1 text,receiver_address2 text,delivery_memo text);`);
  for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','164_manual_dispatch'])
@@ -30,6 +31,10 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  INSERT INTO gm_auto_order_work(auto_order_no,work_type,work_status) SELECT order_no,'ORDER','READY' FROM gm_order ORDER BY order_no;
  INSERT INTO gm_auto_order_item(auto_order_no,order_no,mall_code) SELECT order_no,order_no,'CPKR' FROM gm_order;`);
  const view=()=>call(h,'view');
+ const url='https://www.coupang.com/vp/products/7958974?itemId=29106215288&vendorItemId=72742507245&q=a%26b&rank=1';
+ const pi='7958974_1084656771_72742507245';
+ await db.query("INSERT INTO gm_order_item VALUES ('a',$1,'CPKR',$2,now())",[pi,url]);
+ await db.query("UPDATE gm_auto_order_item SET pi_ii_vi=$1 WHERE order_no='a'",[pi]);
  assert.deepEqual((await call(h,'profiles')).profiles.map(p=>[p.profile,p.login]),[['cp','owner']]);
  assert.deepEqual((await call(b,'profiles')).profiles.map(p=>p.profile),['other']);
  assert.deepEqual((await view()).queue.map(x=>x.order_no),['a','e']);
@@ -38,6 +43,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call({...h,browser:'wrong'},'claim',p),/프로필/);
  await assert.rejects(call(h,'claim',{...p,work:'2'}),/작업/);
  await call(h,'claim',p);
+ assert.equal((await view()).items[0].product_url,url);
  const before=(await view()).profile;
  const change={before,id:before.id,...profile,login:'correct',confirmed:true};
  await assert.rejects(call(b,'profileDelete',change),/본인/);
@@ -90,6 +96,15 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call(b,'view'),/등록사업자/);
  await call(h,'grant',{...grant,enabled:false});
  await assert.rejects(call(b,'view'),/권한/);
+ await db.exec(fs.readFileSync('migrations/115_gm_order_tax_amount.sql','utf8'));
+ const svc=require('../auto-order/services/control_tower_service');
+ const pool={query:(...args)=>db.query(...args),connect:async()=>({release(){},query:(...args)=>db.query(...args)})};
+ await db.exec("INSERT INTO gm_order(order_no,payment_status) VALUES ('fresh','PAID');INSERT INTO gm_order_item SELECT 'fresh',pi_ii_vi,mall_code,product_url,now() FROM gm_order_item WHERE order_no='a'");
+ await svc.ingestOrder(pool,'fresh');
+ const snapshot=(await db.query("SELECT * FROM gm_auto_order_item WHERE order_no='fresh'")).rows[0];
+ assert.equal(snapshot.product_url,url);
+ assert.equal(snapshot.pi_ii_vi,pi);
+ assert.equal(require('../auto-order-client/pc-runner/manual/extension/prepare').productSpec('CPKR',snapshot).url,url);
  await db.exec(fs.readFileSync('rollback/164_manual_dispatch.sql','utf8').replace(/^\uFEFF/,''));
  assert.equal((await db.query("SELECT count(*) AS n FROM gm_dispatch_164_archive.gm_dispatch_job WHERE state='DONE'")).rows[0].n.toString(),'2');
  assert.equal((await db.query("SELECT count(*) AS n FROM gm_auto_order WHERE order_status='ORDERED'")).rows[0].n.toString(),'2');

@@ -53,3 +53,20 @@ test('new shipping address only, no writes to existing addresses or wrong sites'
   assert.deepEqual([...elements.values()].map(x=>x.value),['Demo','01000000000','101','Test Road 1','12345']);
  }
 });
+
+test('preserve order URL and allow changed item only for the same product and vendor',async()=>{
+ const url='https://www.coupang.com/vp/products/7958974?itemId=29106215288&vendorItemId=72742507245&q=a%26b&rank=3';
+ const row={product_url:url,pi_ii_vi:'7958974_1084656771_72742507245',quantity:1};
+ const spec=productSpec('CPKR',row);
+ assert.equal(spec.url,url);
+ assert.equal(spec.id,'29106215288');
+ for(const bad of [url.replace('7958974','1234'),url.replace('72742507245','1234'),url.replace('.com/','.com.example/'),url+'&itemId=123',url.replace('https:','http:')]){
+  assert.throws(()=>productSpec('CPKR',{...row,product_url:bad}));
+ }
+ elements.clear();
+ global.location=new URL(url);
+ elements.set('input[name="quantity"]',new Field('1'));
+ assert.equal((await prepare(spec)).ok,true);
+ global.location.searchParams.set('itemId','1084656771');
+ assert.equal((await prepare(spec)).ok,false);
+});
