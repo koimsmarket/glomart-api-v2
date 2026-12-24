@@ -1,4 +1,5 @@
 'use strict';
+const landing=require('./landing');
 // GM_PRODUCT_SPLIT_V003_UPSERT
 const {classifyProduct}=require('../glomart_code');
 const {recalcProductUnitByUid}=require('../unit_price');
@@ -69,22 +70,7 @@ async function upsertProduct(pool, raw, parent={}){
     return { ok:false, skipped:true, reason:'required field missing: ' + missing.join(','), missing, uid:id.uid||'', pi_ii_vi:id.pi||'', mall_code:id.mallCode||'', product_id:id.productId||'', source_url:pickProductUrl(p), title_sample:cleanText(p.title||p.name||p.productName||p.product_name).slice(0,120) };
   }
 
-  // GM_SEARCH_ORIGINAL_URL_V002: store the actual search-result href without
-  // synthesizing a URL or removing its search context. Detail updates keep it.
-  let productUrl = '';
-  if(id.mallCode === 'CPKR' && /^(connector-tab|ldjson-search)$/i.test(cleanText(p.source))){
-    const originalHref = cleanText(p.url || p.detailHref || p.product_url || p.productUrl || '');
-    try{
-      const u = new URL(originalHref);
-      const m = u.pathname.match(/^\/v[pm]\/products\/(\d+)\/?$/i);
-      const iid = u.searchParams.get('itemId') || u.searchParams.get('itemid') || '';
-      const vid = u.searchParams.get('vendorItemId') || u.searchParams.get('vendoritemid') || '';
-      if(u.protocol === 'https:' && /^(?:www\.)?coupang\.com$/i.test(u.hostname) && m &&
-         m[1] === id.productId && iid === id.itemId && vid === id.vendorItemId){
-        productUrl = originalHref;
-      }
-    }catch(_invalidSearchHref){}
-  }
+  const productUrl = id.mallCode==='CPKR' ? landing.observed(p,id) : '';
   const thumbUrl = pickThumbUrl(p);
   const sourceMall = sourceMallFrom(p, p.source_uid || p.sourceUid, productUrl, id.mallCode);
   const sourceMallStored = cleanText(sourceMall).toUpperCase() === cleanText(id.mallCode).toUpperCase() ? '' : sourceMall;
@@ -282,7 +268,7 @@ async function upsertProduct(pool, raw, parent={}){
         WHEN ${sameRepresentativeOption} AND gm_product.item_id IS DISTINCT FROM EXCLUDED.item_id
           THEN COALESCE(NULLIF(EXCLUDED.product_url,''),'')
         WHEN ${sameRepresentativeOption} AND NULLIF(EXCLUDED.product_url,'') IS NOT NULL
-          THEN EXCLUDED.product_url
+          THEN CASE WHEN ${landing.preferStored("gm_product")} THEN gm_product.product_url ELSE EXCLUDED.product_url END
         ELSE gm_product.product_url END,
       thumb_origin_url=COALESCE(NULLIF(EXCLUDED.thumb_origin_url,''), gm_product.thumb_origin_url),
       soldout_yn=CASE WHEN (${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'}) AND NOT (gm_product.sale_status='inactive' AND NOT (${detailIdentityTrusted} OR ${freshSearchSaleEvidence})) THEN EXCLUDED.soldout_yn ELSE gm_product.soldout_yn END,

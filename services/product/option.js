@@ -8,21 +8,7 @@ const {resetOptionName,withSourceTransaction,norm:sourceNorm}=require('./i18n_so
 
 // The search-result href belongs to its exact PID+IID+VID option.
 // Keep the original href bytes, including its actual search context.
-function coupangHrefParts(raw){
-  const value=cleanText(raw);
-  try{
-    const url=new URL(value);
-    const m=url.pathname.match(/^\/v[pm]\/products\/(\d+)\/?$/i);
-    if(url.protocol!=='https:' || !/^(?:www\.)?coupang\.com$/i.test(url.hostname) || !m) return null;
-    return {value,pid:m[1],iid:url.searchParams.get('itemId')||url.searchParams.get('itemid')||'',vid:url.searchParams.get('vendorItemId')||url.searchParams.get('vendoritemid')||''};
-  }catch(_e){return null;}
-}
-function verifiedSearchOptionHref(p,opt){
-  if(cleanText(opt.mall_code).toUpperCase()!=='CPKR') return '';
-  if(!/^(connector-tab|ldjson-search)$/i.test(cleanText(p && p.source))) return '';
-  const found=coupangHrefParts(p.url || p.detailHref || p.product_url || p.productUrl || '');
-  return found && found.pid===cleanText(opt.product_id) && found.vid===cleanText(opt.vendor_item_id) && found.iid===cleanText(opt.item_id) ? found.value : '';
-}
+const {landing:coupangHrefParts,observed,preferStored}=require('./landing');
 // Never invent a Coupang URL by replacing an old observed itemId.
 // A URL is usable only for the exact PID+IID+VID that was observed.
 function validatedStoredHref(raw,pid,vid,iid){
@@ -443,7 +429,7 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
         if(result.samples.length < 5) result.samples.push({ action:'skip', reason:'required option field missing', opt });
         continue;
       }
-      const incomingOptionUrl=verifiedSearchOptionHref(p,opt);
+      const incomingOptionUrl=mall==='CPKR'?observed(p,opt):'';
       if(mall==='CPKR'){
         const rep=await pool.query(`SELECT item_id,vendor_item_id FROM gm_product
           WHERE mall_code='CPKR' AND product_id=$1 LIMIT 1`,[opt.product_id]);
@@ -544,7 +530,7 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
               THEN EXCLUDED.option_display_name
             ELSE gm_product_option.option_display_name END,
           option_image_url=COALESCE(NULLIF(EXCLUDED.option_image_url,''), gm_product_option.option_image_url),
-          product_url=COALESCE(NULLIF(EXCLUDED.product_url,''), gm_product_option.product_url),
+          product_url=CASE WHEN ${preferStored('gm_product_option')} THEN gm_product_option.product_url ELSE COALESCE(NULLIF(EXCLUDED.product_url,''), gm_product_option.product_url) END,
           option_sort_no=EXCLUDED.option_sort_no,
           mall_sale_price=EXCLUDED.mall_sale_price,
           final_supply_price=COALESCE(EXCLUDED.final_supply_price, gm_product_option.final_supply_price),
@@ -597,15 +583,16 @@ async function upsertProductOptionsImpl(pool, id, optionJson, p, parent){
   // The linked option might already exist in DB even if the search payload
   // carries only a different option list. Attach the original href to that
   // exact row without changing any option ID or creating an invented option.
-  if(searchHref && searchHref.pid===cleanText(id.productId) && searchHref.iid && searchHref.vid &&
-     !optionRows.some(o=>cleanText(o.product_id)===searchHref.pid &&
-       cleanText(o.item_id)===searchHref.iid && cleanText(o.vendor_item_id)===searchHref.vid)){
+  const attachedHref=searchHref||(mall==='CPKR'&&detailPayload&&coupangHrefParts(observed(p,id)));
+  if(attachedHref && attachedHref.pid===cleanText(id.productId) &&
+     !optionRows.some(o=>cleanText(o.product_id)===attachedHref.pid &&
+       cleanText(o.item_id)===attachedHref.iid && cleanText(o.vendor_item_id)===attachedHref.vid)){
     try{
       const attached=await pool.query(`UPDATE gm_product_option
         SET product_url=$4,updated_at=now()
-        WHERE mall_code='CPKR' AND product_id=$1 AND item_id=$2 AND vendor_item_id=$3`,
-        [searchHref.pid,searchHref.iid,searchHref.vid,searchHref.value]);
-      if(!attached.rowCount)console.warn('[GM_CPKR_SEARCH_HREF_OPTION_MISSING]',{pid:searchHref.pid,iid:searchHref.iid,vid:searchHref.vid});
+        WHERE mall_code='CPKR' AND product_id=$1 AND item_id=$2 AND vendor_item_id=$3 AND ($5::boolean OR COALESCE(product_url,'') !~ '[?&](rank|searchId|q|searchRank|sourceType)=[^&#]+')`,
+        [attachedHref.pid,attachedHref.iid,attachedHref.vid,attachedHref.value,attachedHref.context]);
+      if(!attached.rowCount)console.warn('[GM_CPKR_SEARCH_HREF_OPTION_MISSING]',{pid:attachedHref.pid,iid:attachedHref.iid,vid:attachedHref.vid});
     }catch(e){result.errors.push(compactError(e));}
   }
   if(mall==='CPKR' && !detailPayload && result.errors.length===0 && result.skipped===0){

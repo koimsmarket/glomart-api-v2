@@ -227,7 +227,9 @@ function normalizeUrl(v){
   if(/^\/\//.test(s)) return 'https:' + s;
   return s;
 }
+const {orderLanding,landing}=require('../services/product/landing');
 function externalProductUrl(v){
+  const original=landing(v);if(original)return original.value;
   // Do not decode already absolute search URLs. Decoding %26 can change query boundaries.
   if(/^https:\/\/(?:www|m)\.coupang\.com\/v[pm]\/products\/\d+(?:[/?#]|$)/i.test(clean(v)))return clean(v);
   let s = decodeUrlMaybe(v);
@@ -604,7 +606,8 @@ function mergeDuplicateItems(inputItems){
   return Array.from(map.values());
 }
 async function replaceOrderItems(client, orderRow, inputItems){
-  await client.query('DELETE FROM gm_order_item WHERE order_no=$1', [orderRow.order_no]);
+  const previous=await client.query('DELETE FROM gm_order_item WHERE order_no=$1 RETURNING pi_ii_vi,source_uid,product_url', [orderRow.order_no]);
+  const previousLinks=new Map(previous.rows.map(row=>[row.source_uid||row.pi_ii_vi,row.product_url]));
   inputItems = mergeDuplicateItems(inputItems);
   let itemCount = 0;
   const savedItems = [];
@@ -631,6 +634,10 @@ async function replaceOrderItems(client, orderRow, inputItems){
         lookup_key:supply.key || ''
       }));
     }catch(_supplyLog){}
+    const cpKey=[pi,sourceUid].find(k=>/^(?:CPKR_)?\d+_\d+_\d+$/i.test(k));
+    const productLink=cpKey && (sourceMall==='CPKR'||mallCode==='CPKR')
+      ? await orderLanding(client,cpKey,src,previousLinks.get(sourceUid||pi))
+      : externalProductUrl(rawUrlForPrice);
     const tax = await resolveOrderTaxType(client, src, mallCode, sourceMall, sourceUid, pi);
     const taxAmounts = splitTaxIncludedAmount(amount, tax.tax_type);
     try{
@@ -656,7 +663,7 @@ async function replaceOrderItems(client, orderRow, inputItems){
       amount, clean(itemVal(src, ['delivery_type','ship_type','shipping_type'], '')),
       money(itemVal(src, ['delivery_fee','shipping_fee'], 0), 0), money(itemVal(src, ['extra_area_delivery_fee','extra_fee'], 0), 0),
       mallCode, clean(itemVal(src, ['supplier_id','supplierId'], '')), clean(itemVal(src, ['supplier_name','supplierName','seller','seller_name'], '')),
-      externalProductUrl(itemVal(src, ['product_url','source_url','sourceUrl','url','productUrl','pageUrl','detailHref'], '')), clean(itemVal(src, ['thumb_file_name','thumb','thumb_url','image','image_url'], '')),
+      productLink, clean(itemVal(src, ['thumb_file_name','thumb','thumb_url','image','image_url'], '')),
       clean(itemVal(src, ['hs_code','hsCode'], '')), clean(itemVal(src, ['origin_country','origin','country'], '')),
       clean(itemVal(src, ['carrier_name','carrier'], '')), clean(itemVal(src, ['tracking_number','tracking'], '')),
       'READY_TO_ORDER', clean(itemVal(src, ['item_shipping_status','shipping_status'], 'pending')),
@@ -692,7 +699,7 @@ async function replaceCafe24InternalItems(client, orderRow, inputItems){
     const line=money(itemVal(src,['product_amount','amount','line_amount','customer_order_price'],0),0);
     const unit=money(itemVal(src,['customer_order_price','sale_price','price'],0),0) || (qty?Math.round(line/qty):line);
     const productUrl=cpkrValid
-      ? ('https://www.coupang.com/vp/products/'+encodeURIComponent(pi.split('_')[0])+'?itemId='+encodeURIComponent(pi.split('_')[1])+'&vendorItemId='+encodeURIComponent(pi.split('_')[2]))
+      ? await orderLanding(client,pi,src) || ('https://www.coupang.com/vp/products/'+encodeURIComponent(pi.split('_')[0])+'?itemId='+encodeURIComponent(pi.split('_')[1])+'&vendorItemId='+encodeURIComponent(pi.split('_')[2]))
       : normalizeUrl(itemVal(src,['product_url','url'],''));
     await client.query(`
       INSERT INTO gm_order_item (
@@ -814,7 +821,8 @@ router.post('/api/gm/order/gpay/prepare',async(req,res)=>{
     const summary=await pointService.getSummary(pool,memberId);
     if(!summary.found)return res.status(404).json({ok:false,code:'MEMBER_NOT_FOUND'});
     prepareStage='SETTLEMENT_QUOTE';
-    const amounts=quoteContract.quote({product_amount_krw:b.product_amount_krw,
+    const rewardRate=await require('../services/gpay_reward_policy').getRate(pool);
+    const amounts=quoteContract.quote({reward_rate:rewardRate,product_amount_krw:b.product_amount_krw,
       shipping_amount_krw:b.shipping_amount_krw,point_use_krw:b.point_use_krw,
       available_point_krw:summary.point.available_point});
     const crypto=require('crypto');
