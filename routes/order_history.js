@@ -79,11 +79,34 @@ router.get('/api/gm/order-cs/shipping-quote', async(req,res)=>{
   }catch(e){console.error('[GM_CANCEL_SHIPPING_QUOTE_ERROR]',String(e&&e.message||e));return res.status(statusFor(e)).json({ok:false,error:String(e&&e.message||e)});}
 });
 
+async function orderMember(req,memberId){
+  if(!memberId)return null;
+  let verified=require('./gm_member_access_guard').validate(req)||await require('./member').activeShopOwner(req,memberId);
+  // Existing Guppy Life session, only if the token is already available to
+  // this origin. The Life server must independently authenticate the session.
+  if(!verified){
+    const authorization=String(req.get('authorization')||'');
+    const match=/^Bearer (life_[A-Za-z0-9_-]{12,256})$/.exec(authorization);
+    if(match && memberId){
+      try{
+        const response=await fetch('https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app/api/life/membership/status',{
+          headers:{'X-GM-Life-Member':memberId,'X-GM-Life-Token':match[1],'Accept':'application/json'},
+          signal:AbortSignal.timeout(2500),redirect:'error',cache:'no-store'
+        });
+        if(response.ok){
+          const answer=await response.json();
+          if(answer&&answer.ok===true&&answer.member_id===memberId)verified=memberId;
+        }
+      }catch(_e){ /* fail closed */ }
+    }
+  }
+  return verified===memberId?verified:null;
+}
 router.post('/api/gm/order-cs/action', async (req, res) => {
   const body = req.body || {};
   try{
     if(['direct_cancel','cancel_request','cancel_withdraw'].includes(clean(body.action))){
-      const mid=require('./gm_member_access_guard').validate(req);
+      const mid=await orderMember(req,clean(body.member_id||body.memberId));
       if(!mid||mid!==clean(body.member_id||body.memberId))return res.status(401).json({ok:false,error:'MEMBER_LOGIN_REQUIRED'});
     }
     const result = await service.action(db(req), {
