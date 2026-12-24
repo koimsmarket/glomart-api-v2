@@ -30,6 +30,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  SELECT order_no,order_no,current_date,'user','CPKR',1,'READY' FROM gm_order;
  INSERT INTO gm_auto_order_work(auto_order_no,work_type,work_status) SELECT order_no,'ORDER','READY' FROM gm_order ORDER BY order_no;
  INSERT INTO gm_auto_order_item(auto_order_no,order_no,mall_code) SELECT order_no,order_no,'CPKR' FROM gm_order;`);
+ await db.exec("ALTER TABLE gm_order ADD COLUMN ordered_at timestamp DEFAULT now(), ADD COLUMN total_payment_price integer DEFAULT 12000; ALTER TABLE gm_order_item ADD COLUMN product_name text DEFAULT '신라면',ADD COLUMN option_value text,ADD COLUMN quantity integer DEFAULT 1");
  const view=()=>call(h,'view');
  const url='https://www.coupang.com/vp/products/7958974?itemId=29106215288&vendorItemId=72742507245&q=a%26b&rank=1';
  const pi='7958974_1084656771_72742507245';
@@ -43,6 +44,19 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call({...h,browser:'wrong'},'claim',p),/프로필/);
  await assert.rejects(call(h,'claim',{...p,work:'2'}),/작업/);
  await call(h,'claim',p);
+ const all=await call(h,'orders',{shop:'AG000002'});
+ assert.equal(all.total,3);
+ assert.deepEqual(all.orders.map(o=>o.order_no).sort(),['a','c','e']);
+ assert.deepEqual((await call(b,'orders')).orders.map(o=>o.order_no),['b']);
+ assert.equal((await call(h,'orders',{filter:'WAIT'})).orders[0].order_no,'c');
+ const active=await call(h,'orders',{query:'신라면',filter:'ACTIVE'});
+ assert.equal(active.orders[0].products[0].name,'신라면');
+ assert.equal(active.orders[0].receiver_name,undefined);
+ await assert.rejects(call(h,'orders',{page:-1}),/조회 조건/);
+ await db.exec("INSERT INTO gm_order(order_no,payment_status,order_status) SELECT 'old'||n,'PAID','CANCELLED' FROM generate_series(1,26) n");
+ const last=await call(h,'orders',{filter:'CS',page:2});
+ assert.equal(last.total,26);assert.equal(last.orders.length,1);
+ await db.exec("DELETE FROM gm_order WHERE order_no LIKE 'old%'");
  assert.equal((await view()).items[0].product_url,url);
  const before=(await view()).profile;
  const change={before,id:before.id,...profile,login:'correct',confirmed:true};

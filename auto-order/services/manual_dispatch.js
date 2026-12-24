@@ -85,6 +85,7 @@ async function run(db,actor,action,b={}){
  const g=recovery?{}:await grant(db,actor.id);
  if(!recovery && actor.version!==undefined)check(String(g.changed_at)===actor.version,'발주 권한이 변경됐습니다. 다시 로그인하세요.',401);
  const id=g.member_id,shop=g.shop;
+ if(action==='orders')return require('./dispatch_orders')(rows,shop,DEFAULT_SHOP,b);
  if(action==='bind'){
   check(['CPKR','ALKR'].includes(b.mall) && actor.browser && b.confirmed===true,'현재 Chrome 프로필과 쇼핑몰 로그인을 확인하세요.',400);
   const p=await one(`INSERT INTO gm_dispatch_profile(shop,member_id,mall,login,pc,profile,browser_hash)

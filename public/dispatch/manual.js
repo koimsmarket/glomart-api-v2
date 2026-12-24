@@ -36,6 +36,7 @@ async function refresh(action,body){
   const expected=new URL(location.href).searchParams.get('profile');
   profilePicker(launcher,profiles,view.profile,view.job);
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
+  orderList(view.shop);
   render(view,profiles.length);
   $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다.':'';
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
@@ -162,6 +163,39 @@ function form(root,fields,label,submit){
  add(f,'button',label);
  f.onsubmit=e=>{e.preventDefault();submit(Object.fromEntries(new FormData(f)));};
  return f;
+}
+function orderList(code){
+ const panel=add($('work'),'details','');panel.open=true;
+ add(panel,'summary',shop(code)+' · 전체 주문');
+ const f=add(panel,'form','');
+ const q=add(f,'input','');q.placeholder='주문번호 또는 상품명';q.maxLength=100;q.setAttribute('aria-label',q.placeholder);
+ const filter=add(f,'select','');filter.setAttribute('aria-label','주문 상태');
+ const labels={ALL:'전체 상태',PENDING:'발주 대기',ACTIVE:'발주 진행 중',DONE:'발주 완료',WAIT:'결제 확인 필요',CS:'취소·환불·교환·반품',OTHER:'기타'};
+ for(const [v,t] of Object.entries(labels))add(filter,'option',t).value=v;
+ add(f,'button','조회').type='submit';
+ const note=add(panel,'small',''),list=add(panel,'div',''),pager=add(panel,'div','','row');
+ let seq=0;
+ async function load(page=1){
+  const n=++seq;
+  list.replaceChildren();pager.replaceChildren();note.textContent='조회 중…';
+  try{
+   const data=await api('orders',{page,query:q.value.trim(),filter:filter.value});
+   if(n!==seq||!panel.isConnected)return;
+   note.textContent='총 '+data.total+'건 · 최신순 · 조회 전용';
+   if(!data.orders.length)add(list,'p','해당 주문이 없습니다.');
+   for(const o of data.orders){
+    const row=add(list,'div','','orderLine');
+    add(row,'strong',o.order_no+' · '+labels[o.stage]);
+    add(row,'small',[new Date(o.ordered_at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),Number(o.total_payment_price).toLocaleString('ko-KR')+'원',o.payment_status,o.order_status].filter(Boolean).join(' · '));
+    for(const i of o.products||[])add(row,'div',[['CPKR','ALKR'].includes(i.mall)?mall(i.mall):i.mall,i.name,i.option,'수량 '+i.quantity].filter(Boolean).join(' · '));
+   }
+   if(page>1)btn(pager,'이전',()=>load(page-1));
+   if(data.total)add(pager,'span',page+' / '+Math.ceil(data.total/25));
+   if(page*25<data.total)btn(pager,'다음',()=>load(page+1));
+  }catch(e){if(n===seq)note.textContent=e.message;}
+ }
+ f.onsubmit=e=>{e.preventDefault();load();};filter.onchange=()=>load();
+ load();
 }
 function render({shop:code,profile:p,queue,job:j,delivery,items},count){
  const root=add($('work'),p?'section':'details','');
