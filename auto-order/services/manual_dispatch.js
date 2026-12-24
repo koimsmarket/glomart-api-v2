@@ -1,0 +1,142 @@
+'use strict';
+const DEFAULT_SHOP='AG000001';
+function check(ok,message='발주 권한이 없습니다.',status=403){
+ if(!ok) throw Object.assign(new Error(message),{status});
+}
+function field(s,max=80){
+ check(typeof s==='string' && s.trim() && s.length<=max && !/[\x00-\x1f]/.test(s),'입력값을 확인하세요.',400);
+ return s.trim();
+}
+const business=`SELECT seller_id,seller_kind FROM gm_shop_seller_terms
+ WHERE shop=$1 AND effective_at<=now() ORDER BY effective_at DESC FETCH FIRST 1 ROW WITH TIES`;
+async function verifySeller(db,shop,id){
+ const r=(await db.query(business,[shop])).rows;
+ check(r.length===1 && r[0].seller_id===id && r[0].seller_kind==='business','현재 등록사업자 정보가 일치하지 않습니다.');
+}
+async function grant(db,id){
+ const g=(await db.query('SELECT * FROM gm_dispatch_grant WHERE member_id=$1 AND enabled FOR SHARE',[id])).rows[0];
+ check(g);
+ if(g.kind==='BUSINESS')await verifySeller(db,g.shop,id);
+ return g;
+}
+const eligible=`w.work_type='ORDER' AND a.order_status='NOT_ORDERED' AND a.cancel_status='NONE'
+ AND a.return_status='NONE' AND a.exchange_status='NONE' AND nullif(a.mall_order_no,'') IS NULL
+ AND upper(trim(g.payment_status)) IN ('PAID','PAYMENT_COMPLETE','PAYMENT_COMPLETED','COMPLETED','COMPLETE','DONE','SUCCESS','SETTLED')
+ AND upper(coalesce(g.customer_status,'')) !~ 'CANCEL|RETURN|REFUND|EXCHANGE|PURCHASE_CONFIRMED'
+ AND upper(coalesce(g.seller_status,'')) !~ 'CANCEL|RETURN|REFUND|EXCHANGE'
+ AND upper(coalesce(g.order_status,'')) !~ 'CANCEL|RETURN|REFUND|EXCHANGE'
+ AND NOT EXISTS(SELECT FROM gm_auto_order_work x WHERE x.auto_order_no=a.auto_order_no AND x.work_type='ORDER' AND x.work_id<>w.work_id)
+ AND a.received_item_count>0 AND a.ordered_item_count=0
+ AND a.received_item_count=(SELECT count(*) FROM gm_auto_order_item i WHERE i.auto_order_no=a.auto_order_no
+ AND i.quantity>0 AND i.mall_code=a.mall_code AND i.ordered_quantity=0 AND nullif(i.mall_order_no,'') IS NULL AND i.item_order_status='NOT_ORDERED')`;
+const source=` FROM gm_auto_order_work w JOIN gm_auto_order a USING(auto_order_no)
+ JOIN gm_order g ON g.order_no=a.order_no `;
+const ready=`SELECT w.work_id,a.auto_order_no,a.order_no,a.received_item_count,w.requested_at
+ `+source+` LEFT JOIN gm_order_shop_attribution t ON t.order_no=g.order_no
+ WHERE a.mall_code=$1 AND coalesce(t.state,'unassigned') IN ('assigned','unassigned')
+ AND coalesce(CASE WHEN t.state='assigned' THEN t.shop END,'`+DEFAULT_SHOP+`')=$2 AND `+eligible+` AND w.work_status='READY' AND a.process_status='READY'
+ AND coalesce(w.admin_id,w.mall_account_id,w.lock_token,a.admin_id,a.mall_account_id) IS NULL
+ AND NOT EXISTS(SELECT FROM gm_dispatch_job j WHERE j.order_no=a.order_no AND j.mall=a.mall_code AND state<>'RELEASED')`;
+async function run(db,actor,action,b={}){
+ const rows=async(sql,p=[])=>(await db.query(sql,p)).rows;
+ const one=async(...args)=>(await rows(...args))[0];
+ const log=details=>rows('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,action,JSON.stringify(details)]);
+ const conflict=(ok)=>check(ok,'작업 상태가 변경되었거나 발주할 수 없습니다. 새로고침 후 확인하세요.',409);
+ const recovery=action==='reconcile';
+ if(recovery)check(actor.hq && actor.id==='derzon');
+ if(['admin','grant','disable','release'].includes(action)){
+  check(actor.hq && actor.id==='derzon');
+  if(action==='admin')return {
+   grants:await rows('SELECT member_id,shop,kind,enabled FROM gm_dispatch_grant ORDER BY shop,member_id'),
+   profiles:await rows('SELECT id,shop,member_id,mall,login,pc,profile FROM gm_dispatch_profile WHERE enabled ORDER BY shop,id'),
+   jobs:await rows("SELECT id,order_no,shop,member_id,profile_id,mall,state FROM gm_dispatch_job WHERE state IN ('CHECKING','VERIFY') ORDER BY id")
+  };
+  if(action==='grant'){
+   const id=field(b.member,64),shop=field(b.shop,18),kind=b.kind;
+   check(/^AG[0-9]{6,16}$/.test(shop)&&['HQ','BUSINESS'].includes(kind)&&typeof b.enabled==='boolean','권한 설정을 확인하세요.',400);
+   const old=await one('SELECT * FROM gm_dispatch_grant WHERE member_id=$1 FOR UPDATE',[id]);
+   if(b.enabled){
+    check(await one('SELECT 1 FROM gm_member WHERE member_id=$1',[id]),'회원이 없습니다.',400);
+    if(kind==='BUSINESS')await verifySeller(db,shop,id);
+    if(old && old.shop!==shop)conflict(!await one('SELECT 1 FROM gm_dispatch_profile WHERE member_id=$1 AND enabled',[id]));
+   }else conflict(old && old.shop===shop && old.kind===kind);
+   await rows(`INSERT INTO gm_dispatch_grant VALUES($1,$2,$3,$4,$5,now())
+     ON CONFLICT(member_id) DO UPDATE SET shop=$2,kind=$3,enabled=$4,approved_by=$5,changed_at=now()`,[id,shop,kind,b.enabled,actor.id]);
+   await log({id,shop,kind,enabled:b.enabled});
+   return {};
+  }
+  if(action==='disable'){
+   conflict(await one('UPDATE gm_dispatch_profile SET enabled=false WHERE id=$1 AND enabled RETURNING id',[b.id]));
+   conflict(!await one("SELECT 1 FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY')",[b.id]));
+   await log({profile:b.id});
+   return {};
+  }
+  // Only HQ may clear an unfinished job, after verifying no vendor purchase exists.
+  const reason=field(b.reason,240);
+  const j=await one("SELECT * FROM gm_dispatch_job WHERE id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[b.id]);
+  conflict(j && b.noPurchase===true && j.order_no===b.order);
+  await rows("UPDATE gm_dispatch_job SET state='RELEASED',changed_at=now() WHERE id=$1",[j.id]);
+  const w=await one(`UPDATE gm_auto_order_work SET work_status='READY',admin_id=NULL,mall_account_id=NULL,started_at=NULL,updated_at=now()
+    WHERE work_id=$1 AND work_status='RUNNING' RETURNING auto_order_no`,[j.work_id]);
+  if(w)await rows("UPDATE gm_auto_order SET process_status='READY',admin_id=NULL,mall_account_id=NULL,updated_at=now() WHERE auto_order_no=$1 AND process_status='RUNNING'",[w.auto_order_no]);
+  await log({job:j.id,reason});
+  return {};
+ }
+ const g=recovery?{}:await grant(db,actor.id);
+ if(!recovery && actor.version!==undefined)check(String(g.changed_at)===actor.version,'발주 권한이 변경됐습니다. 다시 로그인하세요.',401);
+ const id=g.member_id,shop=g.shop;
+ if(action==='bind'){
+  check(['CPKR','ALKR'].includes(b.mall) && actor.browser && b.confirmed===true,'현재 Chrome 프로필과 쇼핑몰 로그인을 확인하세요.',400);
+  const p=await one(`INSERT INTO gm_dispatch_profile(shop,member_id,mall,login,pc,profile,browser_hash)
+   VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,[shop,id,b.mall,field(b.login,160),field(b.pc),field(b.profile),actor.browser]);
+  await log({profile:p.id,shop});
+  return {};
+ }
+ if(action==='profiles')return {profiles:await rows('SELECT id,pc,profile,mall FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND member_id=$2 ORDER BY id',[shop,id])};
+ const p=recovery?await one("SELECT id,mall FROM gm_dispatch_profile WHERE id=$1 FOR UPDATE",[b.profile]):await one(`SELECT id,mall,login,pc,profile FROM gm_dispatch_profile
+ WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
+ const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);
+ if(action==='view'){
+  const result={id,shop,profile:p,job:j,queue:[]};
+  if(p&&!j)result.queue=await rows(ready+' ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 100',[p.mall,shop]);
+  if(j){
+   result.delivery=await one(`SELECT g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
+    g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+'WHERE w.work_id=$1 AND w.work_status=\'RUNNING\' AND '+eligible,[j.work_id]);
+   result.items=await rows(`SELECT product_name,option_name,option_value,quantity,mall_sale_price,source_uid,pi_ii_vi FROM gm_auto_order_item
+    JOIN gm_auto_order_work USING(auto_order_no) WHERE work_id=$1 ORDER BY auto_order_item_id`,[j.work_id]);
+  }
+  return result;
+ }
+ check(p && String(b.profile)===String(p.id),'현재 연결된 프로필을 확인하세요.');
+ if(action==='claim'){
+  conflict(!j && b.login===p.login);
+  const w=await one(ready+' AND w.work_id=$3 FOR UPDATE OF g,w,a',[p.mall,shop,b.work]);
+  conflict(w);
+  const job=await one(`INSERT INTO gm_dispatch_job(work_id,profile_id,order_no,mall,shop,member_id,state)
+    VALUES($1,$2,$3,$4,$5,$6,'CHECKING') RETURNING id`,[w.work_id,p.id,w.order_no,p.mall,shop,id]);
+  await rows("UPDATE gm_auto_order_work SET work_status='RUNNING',admin_id=$2,mall_account_id=$3,started_at=now(),updated_at=now() WHERE work_id=$1",[w.work_id,id,'profile:'+p.id]);
+  await rows("UPDATE gm_auto_order SET process_status='RUNNING',admin_id=$2,mall_account_id=$3,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,id,'profile:'+p.id]);
+  await log({job:job.id,work:w.work_id});
+  return {};
+ }
+ conflict(j && String(b.job)===String(j.id));
+ const w=await one(`SELECT w.auto_order_no`+source+`WHERE w.work_id=$1 AND w.work_status='RUNNING' AND a.process_status='RUNNING' AND `+eligible+' FOR UPDATE OF g,w,a',[j.work_id]);
+ if(action==='verify'){
+  conflict(w && j.state==='CHECKING' && b.confirmed===true);
+  await rows("UPDATE gm_dispatch_job SET state='VERIFY',changed_at=now() WHERE id=$1",[j.id]);
+ }else{
+  conflict((action==='done'||recovery) && j.state==='VERIFY' && b.confirmed===true);
+  if(recovery)conflict(j.order_no===b.order && field(b.reason,240));
+  const no=field(b.vendor,100);
+  check(/^[A-Za-z0-9_-]+$/.test(no)&&Number.isSafeInteger(b.cost)&&b.cost>0&&b.cost<=999999999999,'공급처 주문번호와 실제 결제액을 확인하세요.',400);
+  conflict(!await one("SELECT 1 FROM gm_auto_order WHERE mall_code=$1 AND lower(mall_order_no)=lower($2)",[p.mall,no]));
+  conflict(w);
+  await rows("UPDATE gm_dispatch_job SET state='DONE',vendor_no=$2,cost=$3,changed_at=now() WHERE id=$1",[j.id,no,b.cost]);
+  await rows("UPDATE gm_auto_order_work SET work_status='COMPLETED',completed_at=now(),updated_at=now() WHERE work_id=$1",[j.work_id]);
+  await rows("UPDATE gm_auto_order SET process_status='COMPLETED',order_status='ORDERED',ordered_item_count=received_item_count,mall_order_no=$2,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,no]);
+  await rows("UPDATE gm_auto_order_item SET ordered_quantity=quantity,item_order_status='ORDERED',process_status='COMPLETED',mall_order_no=$2,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,no]);
+ }
+ await log(recovery?{job:j.id,reason:b.reason}:{job:j.id});
+ return {};
+}
+module.exports={run,grant,check};

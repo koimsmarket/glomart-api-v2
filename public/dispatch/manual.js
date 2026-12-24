@@ -1,0 +1,143 @@
+'use strict';
+const $=id=>document.getElementById(id);
+function add(root,tag,text,cls=''){
+ const e=document.createElement(tag);e.textContent=text;e.className=cls;root.append(e);return e;
+}
+function btn(root,text,fn,danger=false){
+ const el=add(root,'button',text,danger?'warn':'');el.type='button';el.onclick=fn;
+}
+let busy=false;
+async function api(action,body={}){
+ const r=await fetch('/api/dispatch/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});
+ if(r.status===401)$('auth').hidden=false;
+ const data=await r.json();
+ if(!r.ok)throw Error(data.error||'로그인과 권한을 확인하세요.');
+ return data;
+}
+function mall(x){return x==='CPKR'?'쿠팡':'알리';}
+function shop(code){return code==='AG000001'?'더존샵 · '+code:code;}
+function reset(){
+ for(const k of ['work','who','management'])$(k).replaceChildren();
+ $('admin').hidden=$('auth').hidden=true;
+}
+async function refresh(action,body){
+ if(busy)return;
+ busy=true;$('msg').textContent='확인 중…';reset();
+ try{
+  if(action)await api(action,body);
+  const me=await api('identity');
+  $('who').textContent=me.id+' ';
+  if(me.operator)btn($('who'),'발주 로그아웃',()=>refresh('logout'));
+  else if(me.hq)add($('who'),'a','본사 대시보드').href='/auto-order/';
+  if(me.hq)management(await api('admin'));
+  const view=await api('view');
+  const {profiles}=await api('profiles');
+  const launcher=add($('work'),'section','');
+  add(launcher,'h2','내 PC 발주 프로필');
+  add(launcher,'small','PC 실행기에 연결한 번호를 선택하세요. 다른 PC에 등록한 프로필은 해당 PC에서 여세요.');
+  for(const p of profiles)openLink(add(launcher,'div','','row'),p);
+  const expected=new URL(location.href).searchParams.get('profile');
+  if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
+  render(view);
+  $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다.':'';
+ }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
+ finally{busy=false;}
+}
+function openLink(root,p){
+ const link=add(root,'a','#'+p.id+' · '+p.pc+' · '+p.profile+' · '+mall(p.mall)+' 열기');
+ link.href='glomart-dispatch://open/'+p.id;
+}
+function management(data){
+ $('admin').hidden=false;
+ const root=$('management');
+ add(root,'h2','담당자');
+ for(const g of data.grants){
+  const row=add(root,'div',[shop(g.shop),g.member_id,g.kind==='HQ'?'본사 지정':'등록사업자',g.enabled?'승인':'중지'].join(' · '),'row');
+  if(g.enabled)btn(row,'권한 중지',()=>confirm(g.member_id+' 발주 권한을 중지할까요?')&&refresh('grant',{member:g.member_id,shop:g.shop,kind:g.kind,enabled:false}),true);
+ }
+ add(root,'h2','연결된 Chrome 프로필');
+ for(const p of data.profiles){
+  const row=add(root,'div',['#'+p.id,shop(p.shop),p.member_id,mall(p.mall),p.login,p.pc,p.profile].join(' · '),'row');
+  openLink(row,p);
+  btn(row,'연결 해제',()=>confirm('진행 중인 건이 없으면 연결을 해제합니다.')&&refresh('disable',{id:p.id}),true);
+ }
+ add(root,'h2','진행 중 · '+data.jobs.length+'건');
+ for(const j of data.jobs){
+  const row=add(root,'div',[j.order_no,shop(j.shop),mall(j.mall),j.member_id,'#'+j.profile_id,j.state==='VERIFY'?'결제 결과 확인 필요':'상품 확인 중'].join(' · '),'row');
+  if(j.state==='VERIFY')btn(row,'기결제 확인 기록',()=>{
+   if(prompt('공급처에서 이미 결제한 내역을 대조한 경우에만 글로마트 주문번호를 입력하세요.')!==j.order_no)return;
+   const vendor=prompt('공급처 주문번호'),cost=Number(prompt('실제 결제액(원)')),reason=prompt('대조 근거를 적어 주세요. 개인정보는 제외하세요.');
+   if(reason&&vendor&&cost&&confirm(vendor+' · '+cost+'원 발주 완료를 기록할까요?'))refresh('reconcile',{job:j.id,profile:j.profile_id,order:j.order_no,confirmed:true,vendor,cost,reason});
+  });
+  btn(row,'미발주 확인 후 해제',()=>{
+   if(prompt('담당자의 작업 중단과 공급처 미주문을 모두 확인한 경우에만 글로마트 주문번호를 입력하세요.')!==j.order_no)return;
+   const reason=prompt('미발주 확인 근거를 적어 주세요. 개인정보는 제외하세요.');
+   if(reason)refresh('release',{id:j.id,order:j.order_no,noPurchase:true,reason});
+  },true);
+ }
+}
+function form(root,fields,label,submit){
+ const f=add(root,'form','');
+ for(const [name,text] of Object.entries(fields)){
+  const i=add(add(f,'label',text),'input','');i.name=name;i.required=true;i.autocomplete='off';
+ }
+ add(f,'button',label);
+ f.onsubmit=e=>{e.preventDefault();submit(Object.fromEntries(new FormData(f)));};
+ return f;
+}
+function render({shop:code,profile:p,queue,job:j,delivery,items}){
+ const root=add($('work'),'section','');
+ add(root,'h2',shop(code));
+ if(!p){
+  add(root,'p','공급처 ID마다 Chrome 프로필을 따로 열고 해당 사이트에 직접 로그인하세요. PC와 프로필 이름은 관리용으로 입력합니다. 쿠키를 지우거나 PC를 교체하면 본사에서 연결 해제 후 다시 등록하세요.');
+  const f=form(root,{pc:'PC 식별명',profile:'Chrome 프로필명',login:'공급처 로그인 ID'},'현재 프로필 연결',data=>{
+   if(confirm(mall(data.mall)+'에서 '+data.login+' 계정으로 로그인한 현재 프로필을 연결할까요?'))refresh('bind',{...data,confirmed:true});
+  });
+  const select=document.createElement('select');select.name='mall';select.setAttribute('aria-label','공급처');f.prepend(select);
+  for(const k of ['CPKR','ALKR'])add(select,'option',mall(k)).value=k;
+  return;
+ }
+ add(root,'p',[p.pc,p.profile,mall(p.mall),p.login].join(' · '));
+ const link=add(root,'a',mall(p.mall)+' 새 탭에서 열기');
+ link.href=p.mall==='CPKR'?'https://www.coupang.com/':'https://www.aliexpress.com/';link.target='_blank';link.rel='noopener noreferrer';
+ if(!j){
+  if(p.mall==='CPKR'&&code==='AG000001'){
+   if(new URL(location.href).searchParams.get('demo')==='1'){
+    add(root,'h3','입력 시험 · 결제 금지');
+    add(root,'p','실제 발주를 맡지 않습니다. 도우미에서 시험 상품을 열어 가상 수령 정보로 확인하세요. 주소를 저장하지 마세요.');
+    add(root,'a','시험 종료').href='/dispatch/?profile='+p.id;
+    return;
+   }
+   add(root,'a','쿠팡 입력 시험').href='/dispatch/?profile='+p.id+'&demo=1';
+  }
+  add(root,'h3',queue.length?'발주 대기 · 최대 100건':'지금 발주할 주문이 없습니다.');
+  for(const w of queue){
+   const row=add(root,'div',w.order_no+' · '+w.received_item_count+'개 품목 · '+new Date(w.requested_at).toLocaleString('ko-KR'),'row');
+   btn(row,'담당하기',()=>{
+    const login=prompt('공급처에 현재 로그인된 ID를 입력하세요. 비밀번호는 입력하지 마세요.');
+    if(login)refresh('claim',{work:w.work_id,profile:p.id,login});
+   });
+  }
+  return;
+ }
+ add(root,'h3',j.order_no+' · '+(j.state==='VERIFY'?'결제 결과 확인 필요':'상품 확인 중'));
+ if(!delivery){add(root,'p','주문 상태 변경으로 처리가 중지됐습니다. 추가 결제 없이 본사에 문의하세요.');return;}
+ for(const i of items)add(root,'div',[i.product_name,i.option_name,i.option_value,i.quantity+'개','참고 판매가 '+Number(i.mall_sale_price).toLocaleString('ko-KR')+'원',i.pi_ii_vi,i.source_uid].filter(Boolean).join(' · '),'row');
+ add(root,'p',Object.values(delivery).filter(Boolean).join(' '));
+ const args={profile:p.id,job:j.id,confirmed:true};
+ if(j.state==='CHECKING'){
+  add(root,'small','Chrome의 Glomart 발주 도우미에서 상품을 선택하고, 주문서의 새 배송지 화면에서 도우미를 다시 여세요.');
+  add(root,'p','공급처 계정과 상품, 옵션, 수량, 배송지, 가격을 확인하세요. 아직 결제하지 마세요.');
+  btn(root,'결제 직전 주문 상태 재확인',()=>confirm('공급처 정보와 주문이 일치합니까? 결제는 공급처에서 직접 진행합니다.')&&refresh('verify',args));
+ }else{
+  add(root,'p','먼저 공급처 주문 내역을 확인하세요. 이미 결제했거나 결과가 불분명하면 다시 결제하지 마세요. 주문 전체를 한 번에 결제한 뒤 실제 결과를 기록하세요.');
+  form(root,{vendor:'공급처 주문번호',cost:'실제 결제액(원)'},'발주 완료 기록',data=>{
+   if(confirm(data.vendor+' · '+data.cost+'원 결제를 확인했습니까?'))refresh('done',{...args,vendor:data.vendor,cost:Number(data.cost)});
+  });
+ }
+}
+$('login').onsubmit=e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.target));e.target.reset();refresh('login',b);};
+$('approval').onsubmit=e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.target));if(confirm(b.member+' / '+b.shop+' / '+b.kind+' 권한을 승인할까요?'))refresh('grant',{...b,enabled:true});};
+$('refresh').onclick=()=>refresh();
+window.addEventListener('pagehide',reset);
+window.addEventListener('pageshow',()=>refresh());

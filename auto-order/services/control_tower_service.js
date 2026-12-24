@@ -252,6 +252,8 @@ async function ingestOrder(pool, orderNo, meta){
 
   try{
     await client.query('BEGIN');
+    // Serialize sync against manual claims and freeze the item list after handoff.
+    await client.query('SELECT order_no FROM gm_order WHERE order_no=$1 FOR UPDATE',[orderNo]);
 
     const targetMalls = [...groups.keys()];
     const stale = await client.query(`
@@ -281,6 +283,7 @@ async function ingestOrder(pool, orderNo, meta){
       const previousWork = await existingWork(client,aoNo);
       const protectedWork = previousWork && !['WAIT_PAYMENT','READY','PENDING'].includes(upper(previousWork.work_status));
 
+      if(protectedWork) continue;
       const productTotal = items.reduce((sum,row)=>sum+itemPrice(row),0);
       const taxTotals = groupTaxTotals(items);
       const itemDelivery = items.reduce((sum,row)=>sum + num(row.delivery_fee || row.total_delivery_fee),0);

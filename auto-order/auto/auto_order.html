@@ -125,7 +125,7 @@
         </select>
         <button id="searchBtn" type="button">조회</button>
         <button id="syncBtn" type="button">주문 동기화</button>
-        <button id="assignBtn" class="primary" type="button">실행기 배정</button>
+        <button id="assignBtn" class="primary" type="button">샵 수동 발주</button>
       </div>
 
       <div id="summary" class="tower-summary">조회 중...</div>
@@ -264,7 +264,7 @@
             ['WAIT_PAYMENT','PAYMENT_WAITING'].includes(String(x.work_status||'').toUpperCase())
               ? '<button class="pay-confirm-btn" data-order-no="'+esc(x.order_no)+'" type="button">결제확인</button>'
               : (String(x.work_status||'').toUpperCase()==='FAILED'
-                  ? '<button class="retry-btn" data-work-id="'+esc(x.work_id)+'" type="button">재실행</button>'
+                  ? '<span>본사 확인 필요</span>'
                   : '-')
           )+'</td>'+
         '</tr>';
@@ -431,35 +431,6 @@
   }
 
 
-  async function assignReady(){
-    $('assignBtn').disabled=true;
-    $('assignBtn').textContent='배정 중';
-    try{
-      var r=await fetch('/api/auto-order/control-tower/assign-ready',{
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({limit:300})
-      });
-      var j=await r.json();
-      if(!r.ok||!j.ok)throw new Error(j.detail||j.error||('HTTP '+r.status));
-      var d=j.data||{};
-      if(Number(d.no_account||0)>0){
-        alert(
-          '배정 완료 '+Number(d.assigned||0)+'건\\n'+
-          '계정 미등록/비활성 '+Number(d.no_account||0)+'건\\n\\n'+
-          '미배정 건은 gm_auto_order_account 등록 후 다시 배정하면 됩니다.'
-        );
-      }
-      await load();
-    }catch(e){
-      alert('실행기 배정 실패: '+(e&&e.message||e));
-    }finally{
-      $('assignBtn').disabled=false;
-      $('assignBtn').textContent='실행기 배정';
-    }
-  }
-
-
   async function confirmPayment(orderNo,btn){
     if(!orderNo)return;
     if(!window.confirm(orderNo+' 주문을 결제완료로 처리할까요?'))return;
@@ -488,34 +459,17 @@
     }
   }
 
-  async function retryFailed(workId,btn){
-    if(!workId)return;
-    if(!window.confirm('실패 작업 #'+workId+'을 장바구니 확인부터 다시 실행할까요?'))return;
-    if(btn){btn.disabled=true;btn.textContent='복구중';}
-    try{
-      var r=await fetch('/api/auto-order/control-tower/work/'+encodeURIComponent(workId)+'/retry',{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({admin_id:'MANUAL'})
-      });
-      var j=await r.json();
-      if(!r.ok||!j.ok)throw new Error(j.detail||j.error||('HTTP '+r.status));
-      await load();
-    }catch(e){alert('재실행 복구 실패: '+(e&&e.message||e));}
-    finally{if(btn){btn.disabled=false;btn.textContent='재실행';}}
-  }
-
   $('rows').addEventListener('click',function(e){
     var detail=e.target.closest('.order-detail-btn');
     if(detail){toggleDetail(detail);return;}
     var pay=e.target.closest('.pay-confirm-btn');
     if(pay){confirmPayment(pay.getAttribute('data-order-no'),pay);return;}
-    var retry=e.target.closest('.retry-btn');
-    if(retry){retryFailed(retry.getAttribute('data-work-id'),retry);}
   });
 
   $('refreshBtn').addEventListener('click',load);
   $('searchBtn').addEventListener('click',load);
   $('syncBtn').addEventListener('click',sync);
-  $('assignBtn').addEventListener('click',assignReady);
+  $('assignBtn').addEventListener('click',()=>window.open('/dispatch/','_blank','noopener'));
   $('q').addEventListener('keydown',function(e){if(e.key==='Enter')load();});
   load();
 })();

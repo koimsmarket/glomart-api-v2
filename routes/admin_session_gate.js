@@ -52,4 +52,4 @@ async function middleware(req,res,next){const p=canonicalPath(req);
  if(!['GET','HEAD','OPTIONS'].includes(req.method)&&!sameOrigin(req))return res.status(403).json({ok:false,error:'ORIGIN_REJECTED'});
  log('ACCESS',req);return next();
 }
-module.exports={middleware};
+module.exports={middleware,valid,sameOrigin};

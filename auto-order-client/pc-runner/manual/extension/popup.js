@@ -1,0 +1,77 @@
+'use strict';
+const base='https://port-0-glomart-api-v2-mordwrnh222b6c36.sel3.cloudtype.app';
+const statusLine=document.querySelector('#status'),actions=document.querySelector('#actions');
+function requireOk(ok,msg){if(!ok)throw Error(msg);}
+async function current(){
+ const pages=await chrome.tabs.query({url:base+'/dispatch/*'});
+ requireOk(pages.length===1,'이 프로필에 발주 화면을 하나만 열고 작업을 맡아 주세요.');
+ const [{result}]=await chrome.scripting.executeScript({target:{tabId:pages[0].id},func:async expected=>{
+  if(location.origin!==expected||location.pathname!=='/dispatch/')return null;
+  const r=await fetch('/api/dispatch/view',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',cache:'no-store',redirect:'error'});
+  if(!r.ok)return null;
+  const data=await r.json();
+  const requested=new URL(location.href).searchParams.get('profile');
+  if(requested && requested!==String(data.profile?.id))return null;
+  if(new URL(location.href).searchParams.get('demo')==='1'){
+   if(data.job||data.shop!=='AG000001'||data.profile?.mall!=='CPKR'||!requested)return null;
+   return {profile:data.profile,shop:data.shop,job:{id:'demo',order_no:'시험용 · 저장 및 결제 금지',state:'CHECKING'},
+    items:[{pi_ii_vi:'6842189519_42802322_91591585794',product_name:'쿠팡 상품 시험',quantity:1}],
+    delivery:{receiver_name:'발주테스트',phone:'01000000000',receiver_zipcode:'04524',receiver_address1:'서울특별시 중구 세종대로 110',receiver_address2:'입력시험 저장금지'}};
+  }
+  return data;
+ },args:[base]});
+ requireOk(result?.job?.state==='CHECKING'&&result.delivery&&result.items?.length,'담당 작업과 권한, 취소 상태를 확인하세요. 결제 확인 단계에서는 실행할 수 없습니다.');
+ return result;
+}
+function button(text,fn){
+ const b=document.createElement('button');b.textContent=text;actions.append(b);
+ b.onclick=async()=>{
+  for(const el of actions.querySelectorAll('button'))el.disabled=true;
+  statusLine.textContent='진행 중입니다. 이 창을 열어 두세요.';
+  try{await fn();}catch(e){statusLine.textContent=e.message;}
+  finally{for(const el of actions.querySelectorAll('button'))el.disabled=false;}
+ };
+}
+async function run(tabId,spec){
+ const [out]=await chrome.scripting.executeScript({target:{tabId},func:prepare,args:[spec]});
+ requireOk(out?.result?.ok,out?.result?.message||'화면을 확인하세요.');
+ statusLine.textContent=out.result.message;
+}
+async function init(){
+ const data=await current(),{profile:p,job:j}=data;
+ const key='work-'+p.id+'-'+j.id;
+ const fresh=async()=>{
+  const now=await current();
+  requireOk(now.job.id===j.id && now.profile.id===p.id && JSON.stringify(now.items)===JSON.stringify(data.items),'작업이 변경됐습니다. 다시 여세요.');
+  return now;
+ };
+ document.querySelector('#info').textContent=[data.shop,p.pc,p.profile,p.login,j.order_no].join(' · ');
+ statusLine.textContent='공급처 계정이 일치할 때만 진행하세요.';
+ for(const [idx,item] of data.items.entries()){
+  button([idx+1,item.product_name,item.option_value,item.quantity+'개'].filter(Boolean).join(' · '),async()=>{
+   await fresh();
+   const spec=productSpec(p.mall,item);
+   const tab=await chrome.tabs.create({url:spec.url,active:false});
+   for(let i=0;i<75;i++){
+    await new Promise(resolve=>setTimeout(resolve,200));
+    const state=await chrome.tabs.get(tab.id);
+    if(state.status==='complete'&&state.url?.startsWith('https://'))break;
+   }
+   await fresh();
+   await run(tab.id,spec);
+   const done=(await chrome.storage.session.get(key))[key]||{};
+   done[idx]=true;
+   await chrome.storage.session.set({[key]:done});
+   await chrome.tabs.update(tab.id,{active:true});
+  });
+ }
+ button('현재 주문서의 새 배송지 입력',async()=>{
+  const done=(await chrome.storage.session.get(key))[key]||{};
+  requireOk(data.items.every((_,i)=>done[i]),'먼저 모든 상품을 준비해 주세요.');
+  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+  requireOk(tab && confirm(j.id==='demo'?'가상 수령 정보로 시험합니다. 새 배송지 화면이며 저장이나 결제를 하지 않음을 확인하세요.':'공급처 로그인 ID와 전체 상품·옵션·수량 및 배송 대상 주문을 직접 대조했습니까? 현재 새 배송지 양식에 수령 정보를 입력합니다.'),'입력을 중지했습니다.');
+  const now=await fresh();
+  await run(tab.id,{mall:p.mall,delivery:now.delivery});
+ });
+}
+init().catch(e=>statusLine.textContent=e.message);

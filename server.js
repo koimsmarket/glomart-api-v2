@@ -79,9 +79,12 @@ app.use(require('./routes/detail_collector_access'));
 // GM_ADMIN_SESSION_GATE_V001: authenticate BEFORE exposing static Builder files or API routes.
 app.use(require('./routes/admin_session_gate').middleware);
 app.get('/api/gm/models/hplt-v004/:pair/:file', require('./routes/model_download'));
+app.use(['/dispatch','/public/dispatch'],(req,res,next)=>{res.set({'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'; script-src 'self'; object-src 'none'; base-uri 'none'"});next();});
+app.use('/api/dispatch',require('./auto-order/routes/manual_dispatch'));
+app.use(['/auto-order','/api/auto-order','/api/gm/auto-order'],require('./auto-order/routes/dispatch_guard'));
 app.use(express.static('public'));
 app.use('/public', express.static(path.join(__dirname, 'public')));
-// GM_AUTO_ORDER_LINK_V001: serve existing auto-order dashboard assets without altering auth or API logic.
+// Protected dashboard assets. Manual dispatch has a separate login and profile.
 app.use('/auto-order', express.static(path.join(__dirname, 'auto-order'), { index: 'index.html' }));
 
 /* GM_HEALTH_V004_DB_RUNTIME
@@ -305,6 +308,20 @@ function makePool(){
 }
 
 const pool = makePool();
+// Only bootstrap 164 on first deployment. Respect revocations and archived installations.
+(async()=>{
+ const db=await pool.connect();
+ try{
+  const check=await db.query("SELECT to_regclass('gm_dispatch_grant') AS existing,to_regnamespace('gm_dispatch_164_archive') AS archived");
+  if(!check.rows[0].existing&&!check.rows[0].archived){
+   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/164_manual_dispatch.sql'),'utf8'));
+  }
+  await db.query('SELECT 1 FROM gm_dispatch_profile,gm_dispatch_job,gm_dispatch_log,gm_order_shop_attribution,gm_shop_seller_terms LIMIT 0');
+  console.log('[dispatch] 164 ready');
+ }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}
+ finally{db.release();}
+})().catch(e=>console.error('[dispatch] schema check failed',e.code));
+
 pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/159_shop_keyword.sql'),'utf8'))
  .catch(()=>console.error('[shop] keyword table initialization failed'));
 // Log pressure and PostgreSQL backend IDs only. No SQL, parameters or credentials.
@@ -1629,7 +1646,7 @@ try {
 app.use(require('./auto-order/routes/auto_order_dashboard'));
 app.use(require('./auto-order/routes/auto_order_orders'));
 app.use(require('./auto-order/routes/auto_order_account'));
-app.use(require('./auto-order/routes/auto_order_client_runtime'));
+// Unauthenticated legacy runner stays offline during manual dispatch.
 
 // GM_ORDER_MAP_ROUTE_V004: restore existing Kakao/Google map config and coord-to-address API.
 app.use(require('./routes/address_map'));
