@@ -212,6 +212,16 @@
   <h2>설정</h2>
   <div class="small"><b>Builder V086</b> · 상품 키워드 한국어 정제 · FD/HS 6단계 전환 지원</div>
   <div class="card" style="margin:14px 0 0 0;padding:16px">
+    <h3 style="margin-top:0">웹 Android 앱 다운로드</h3>
+    <div class="small">모바일 웹 다운로드 메뉴와 샵 공유 링크에 적용됩니다. 설치된 앱의 업데이트 설정은 유지됩니다.</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px">
+      <label>다운로드 방식 <select id="gmWebMode" disabled><option value="apk">APK 직접 다운로드 · 1.1.4 (6)</option><option value="play">Google Play</option><option value="off">숨김</option></select></label>
+      <label><input id="gmWebPromo" type="checkbox" disabled> 샵 링크 설치 안내창</label>
+      <button type="button" id="gmWebSave" class="green" disabled onclick="saveWebAndroid()">저장</button>
+      <span id="gmWebStatus" role="status" class="small"></span>
+    </div>
+  </div>
+  <div class="card" style="margin-top:14px;padding:16px">
     <h3 style="margin-top:0">번역 배지 표시</h3>
     <div class="small">Glomart/Guppy 공통 GATE 배지의 표시 여부만 변경합니다. 번역 결과와 저장된 출처 정보는 그대로 유지됩니다.</div>
     <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -526,7 +536,7 @@
 <script src="/builder/GM_BUILDER_RUN.js?v=4"></script>
 <script src="/builder/GM_MONTHLY_POLICY.js?v=1"></script>
 <script src="/builder/GM_COMMISSION_DRAFT.js?v=4"></script>
-<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=COMMISSION_3"></script>
+<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=WEB_APK_6"></script>
 <script src="/builder/GM_OPTION_DICTIONARY.js?v=157.2"></script>
 <script src="/builder/GM_BUILDER_DEVICE_LANG.js?v=gm_builder_v065"></script>
 <script src="/builder/GM_BUILDER_ASSET_PACK.js?v=gm_category_pc_v003"></script>

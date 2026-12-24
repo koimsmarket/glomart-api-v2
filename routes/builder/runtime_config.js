@@ -83,6 +83,7 @@ async function ensureSpecialCategoryDefaults(db){
     ['special_category_apply_ym',SPECIAL_DEFAULT_APPLY_YM,'STRING','SPECIAL','AUTO','SPECIAL 카테고리 대상 기준 연월(UTC, YYYY-MM)'],
     ['special_category_order',JSON.stringify(SPECIAL_DEFAULT_ORDER),'JSON','SPECIAL','AUTO','SPECIAL 대분류 처리 번호순'],
     ['gplayer_features','{"recording":false,"translation":true,"editing":true,"playback":true}','JSON','SYSTEM','FIXED','구피 영상 기능'],
+    ['web_android_download','apk','STRING','SYSTEM','FIXED','웹 앱 다운로드 방식'],
     ['translation_badge_show','true','BOOLEAN','SYSTEM','FIXED','번역 배지 표시 여부 (Glomart/Guppy 공통)'],
     ['external_search_interval_hours','24','NUMBER','SEARCH','AUTO','동일 정규화 검색어 외부검색 재실행 간격(시간, CPKR/ALKR 공통)'],
     ['product_queue_concurrency_min','2','NUMBER','SEARCH','AUTO','상품 업서트 큐 최소 동시 처리수'],
@@ -122,6 +123,16 @@ router.get('/api/gm/gplayer/features',async(req,res)=>{
     if(!result.rows.length)return fail(res,503,'features unavailable');
     res.json(JSON.parse(result.rows[0].config_value));
   }catch(_){return fail(res,503,'features unavailable');}
+});
+const webModes=new Set(['apk','play','apk_quiet','play_quiet','off']);
+router.get('/api/gm/web-android-download',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  try{
+    const {rows}=await dbFrom(req).query("SELECT config_value,enabled FROM gm_runtime_config WHERE config_key='web_android_download'");
+    const value=rows.length?(rows[0].enabled?rows[0].config_value:'off'):'apk';
+    const mode=webModes.has(value)?value:'off';
+    res.json({mode:mode.split('_')[0],promo:mode==='apk'||mode==='play'});
+  }catch(_){res.status(503).json({mode:'off',promo:false});}
 });
 router.get('/api/gm/config',async(req,res)=>{
   const db=dbFrom(req);
@@ -234,6 +245,8 @@ router.post('/api/gm/builder/config',async(req,res)=>{
        !['recording','translation','editing','playback'].every(k=>typeof flags[k]==='boolean'))
       return fail(res,400,'invalid G-PLAYER features');
   }
+  if(key==='web_android_download' && (!enabled || type!=='STRING' || mode!=='FIXED' || !webModes.has(value)))
+    return fail(res,400,'invalid Android download mode');
   if(key==='translation_badge_show'){
     if(type!=='BOOLEAN'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||! /^(true|false)$/.test(value))return fail(res,400,'translation_badge_show requires true/false, BOOLEAN, SYSTEM, FIXED, enabled');
   }

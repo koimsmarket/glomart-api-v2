@@ -20,7 +20,7 @@ function protectedOperation(req) {
   if (/^\/api\/gm\/builder\/config\/smartfit-translation\/pc-(next|save)$/.test(path)) return true;
   if (['/api/gm/builder/config/product-translation-fill/start','/api/gm/builder/config/product-translation-fill/stop','/api/gm/builder/config/product-translation-fill/pc-next','/api/gm/builder/config/product-translation-fill/pc-save'].includes(path)) return true;
   // Match Express case and trailing slash handling for protected settings.
-  if (/^\/api\/gm\/builder\/config\/?$/i.test(path) && ['gplayer_features','translation_badge_show','translation_engine_policy','product_translation_fill'].includes(String(req.body&&req.body.config_key||'').trim())) return true;
+  if (/^\/api\/gm\/builder\/config\/?$/i.test(path) && ['gplayer_features','web_android_download','translation_badge_show','translation_engine_policy','product_translation_fill'].includes(String(req.body&&req.body.config_key||'').trim())) return true;
   if (path === '/api/gm/background/image-vector/mode' || path === '/api/gm/background/image-vector/pending/import') return true;
   if (path === '/api/gm/builder/safe-update' || path === '/api/gm/builder/price-audit/repair' || path === '/api/gm/builder/price-audit/job/start' || path === '/api/gm/builder/price-audit/job/stop') return true;
   if (path === '/api/gm/builder/detail-content/start' || path === '/api/gm/builder/detail-content/stop') return true;

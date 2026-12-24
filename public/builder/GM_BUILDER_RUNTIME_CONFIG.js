@@ -42,11 +42,36 @@ async function saveGplayerFeatures(){
   }catch(e){status.textContent='저장 실패 · '+e.message;}
   finally{delete panel.dataset.busy;panel.disabled=false;}
 }
+function webControls(){
+  return ['gmWebMode','gmWebPromo','gmWebSave','gmWebStatus'].map(id=>document.getElementById(id));
+}
+window.saveWebAndroid=async function(){
+  const [mode,promo,save,status]=webControls();
+  const value=mode.value+(mode.value!=='off'&&!promo.checked?'_quiet':'');
+  const password=await window.GMBuilderAskAdminPassword();if(!password)return;
+  mode.disabled=promo.disabled=save.disabled=true;
+  try{
+    const body={config_key:'web_android_download',config_value:value,value_type:'STRING',category:'SYSTEM',mode:'FIXED',enabled:true,description:'웹 앱 다운로드 방식'};
+    const r=await fetch(API+'/api/gm/builder/config',{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify(body)});
+    const j=await r.json();if(!r.ok||!j.ok)throw Error(j.error||r.status);
+    status.textContent='저장 완료 · 다음 웹 접속부터 적용';
+  }catch(e){status.textContent='저장 실패 · '+e.message;}
+  finally{mode.disabled=save.disabled=false;promo.disabled=mode.value==='off';}
+};
 async function loadRuntimeConfig(){
   const tb=document.getElementById('runtimeConfigRows');if(!tb)return;
   try{
     const r=await fetch(`${API}/api/gm/builder/config?t=${Date.now()}`,{cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||`HTTP ${r.status}`);
     const items=j.items||[];paintRuntimeSummary(items);paintGplayerFeatures(items);paintTranslationEnginePolicy(items,tb);
+    const [mode,promo,save]=webControls();
+    if(mode&&promo&&save){
+      const setting=items.find(x=>x.config_key==='web_android_download');
+      const value=setting?(setting.enabled?setting.config_value:'off'):'apk';
+      mode.value=value.split('_')[0];promo.checked=['apk','play'].includes(value);
+      mode.disabled=save.disabled=false;
+      mode.onchange=()=>{promo.disabled=mode.value==='off';if(promo.disabled)promo.checked=false;};
+      mode.onchange();
+    }
     const badge=items.find(x=>x.config_key==='translation_badge_show');
     const badgeSelect=document.getElementById('gmTranslationBadgeShow'),badgeSave=document.getElementById('gmTranslationBadgeSave');
     if(badgeSelect){badgeSelect.value=badge&&String(badge.config_value)==='false'?'false':'true';badgeSelect.disabled=false;}
@@ -55,7 +80,7 @@ async function loadRuntimeConfig(){
     const rewardInput=document.getElementById('gmGpayRewardPercent');if(rewardInput)rewardInput.value=reward?String(reward.config_value):'1.00';
     document.querySelectorAll('[data-gpay-reward-pct]').forEach(el=>el.textContent=reward?String(reward.config_value):'1.00');
     window.paintCommissionDraft?.(items);window.paintMonthlyPolicy?.(items);
-    tb.innerHTML=items.filter(x=>!['shop_monthly_policy','shop_commission_draft','gplayer_features','translation_engine_policy','product_translation_fill'].includes(x.config_key)).map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
+    tb.innerHTML=items.filter(x=>!['web_android_download','shop_monthly_policy','shop_commission_draft','gplayer_features','translation_engine_policy','product_translation_fill'].includes(x.config_key)).map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
   }catch(e){tb.innerHTML=`<tr><td colspan="8">설정 조회 실패: ${cfgEsc(e&&e.message||e)}</td></tr>`;}
 }
 const productFillLangNames={
