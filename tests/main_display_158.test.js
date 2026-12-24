@@ -30,7 +30,7 @@ test('search attribution and publication',async()=>{
  CREATE TABLE gm_product_option(mall_code text,product_id text,pi_ii_vi text);
  CREATE TABLE gm_product(product_uid text,mall_code text,product_id text,item_id text,vendor_item_id text,pi_ii_vi text,product_name text,normal_price int,soldout_yn text,sale_status text,thumb_origin_url text,delivery_type text,last_seen_at timestamp);
  INSERT INTO gm_product SELECT 'p'||i,'CPKR',(10000+i)::text,'20000','30000',(10000+i)||'_20000_30000','상품',1000,'N','active','https://example.com/a','ROCKET',now() FROM generate_series(1,5)i;
- ALTER TABLE gm_product ADD created_at timestamp DEFAULT now(), ADD detail_view_count int DEFAULT 0, ADD search_count int DEFAULT 0, ADD order_count int DEFAULT 0, ADD cart_count int DEFAULT 0, ADD unit_price_value numeric, ADD unit_base_unit text, ADD unit_base_qty numeric;
+ ALTER TABLE gm_product ADD product_url text, ADD created_at timestamp DEFAULT now(), ADD detail_view_count int DEFAULT 0, ADD search_count int DEFAULT 0, ADD order_count int DEFAULT 0, ADD cart_count int DEFAULT 0, ADD unit_price_value numeric, ADD unit_base_unit text, ADD unit_base_qty numeric;
  CREATE TABLE gm_product_translation(mall_code text,product_id text,ko text,en text,vi text,source_lang text,translation_status text,translation_source jsonb,tr text);
  INSERT INTO gm_product_translation SELECT 'CPKR',product_id,'상품','item','SP'||product_id,'ko','T','{}','ürün' FROM gm_product;`);
  const input={rid:'abc',lang:'vi',key:'10001_20000_30000'};
@@ -69,7 +69,11 @@ test('search attribution and publication',async()=>{
  assert.equal((await admin(db,{...browse,offset:50})).length,0);
  assert.equal(await admin(db,{...browse,category:'%'}),null);
  assert.equal(await admin(db,{...browse,offset:-1}),null);
+ const original='https://www.coupang.com/vp/products/10001?itemId=20000&vendorItemId=30000&q=a%20b&rank=7';
+ await db.query('UPDATE gm_product SET product_url=$1',[original]);
  const auto=await main.listing(db,input);
+ assert.equal(auto.recommended[0].product_url,original);
+ assert.ok([...auto.recommended,...auto.new].filter(x=>x.product_id!=='10001').every(x=>!x.product_url));
  assert.equal(auto.recommended[0].product_id,'10001');
  assert.equal(new Set([...auto.recommended,...auto.new].map(x=>x.product_id)).size,5);
  assert.ok(auto.new.length);
@@ -137,4 +141,25 @@ test('search attribution and publication',async()=>{
  for(const lang of Object.keys(markets))assert.ok(main.context({lang})&&new Set(markets[lang]).size>=10);
  const row=(name,qty,unit,value)=>({product_uid:name,product_name:name,words:keys(name),unit_base_qty:qty,unit_base_unit:unit,unit_price_value:value});
  assert.deepEqual(rank([row('사과 A',1,'kg',3000),row('사과 B',100,'g',400),row('사과 C',1,'l',10),row('사과가 쿵',1,'kg',1)],['사과'],main.comparableUnit),['사과 A','사과 B']);
+});
+
+test('search-shaped fallback belongs only to the active item and is never a stored search',()=>{
+ const {fallbackSearchUrl,rankDetailUrl}=require('../services/GM_SEARCH_RANKER');
+ const pid='10001',opt={productId:pid,itemId:'20000',vendorItemId:'30000'};
+ const url=fallbackSearchUrl(pid,opt,'미니 약과, 1kg');
+ const u=new URL(url),p=u.searchParams;
+ assert.equal(u.pathname,'/vp/products/10001');
+ assert.equal(p.get('itemId'),opt.itemId);
+ assert.equal(p.get('vendorItemId'),opt.vendorItemId);
+ assert.equal(p.get('q'),'미니 약과');
+ assert.match(p.get('searchId'),/^[a-f0-9]{16}$/);
+ assert.equal(p.get('sourceType'),'search');
+ assert.deepEqual([...p.keys()],['itemId','vendorItemId','q','searchId','sourceType','rank','itemsCount','searchRank']);
+ assert.equal(p.get('itemsCount'),'60');
+ assert.equal(p.get('rank'),p.get('searchRank'));
+ assert.match(p.get('rank'),/^(?:[1-9]|[1-5][0-9]|60)$/);
+ assert.equal(rankDetailUrl({mall:'CPKR',pid,selectedOption:opt,productUrl:url}).rank,'CANONICAL');
+ assert.equal(fallbackSearchUrl(pid,{...opt,disabled:true},'약과'),'');
+ assert.equal(fallbackSearchUrl('90000',opt,'약과'),'');
+ assert.equal(fallbackSearchUrl(pid,null,'약과'),'');
 });

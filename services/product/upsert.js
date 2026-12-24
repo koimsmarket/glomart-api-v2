@@ -1,5 +1,6 @@
 'use strict';
 const landing=require('./landing');
+const {isGeneratedSearch}=require('../GM_SEARCH_RANKER');
 // GM_PRODUCT_SPLIT_V003_UPSERT
 const {classifyProduct}=require('../glomart_code');
 const {recalcProductUnitByUid}=require('../unit_price');
@@ -70,7 +71,8 @@ async function upsertProduct(pool, raw, parent={}){
     return { ok:false, skipped:true, reason:'required field missing: ' + missing.join(','), missing, uid:id.uid||'', pi_ii_vi:id.pi||'', mall_code:id.mallCode||'', product_id:id.productId||'', source_url:pickProductUrl(p), title_sample:cleanText(p.title||p.name||p.productName||p.product_name).slice(0,120) };
   }
 
-  const productUrl = id.mallCode==='CPKR' ? landing.observed(p,id) : '';
+  const observedUrl = id.mallCode==='CPKR' ? landing.observed(p,id) : '';
+  const productUrl = observedUrl && !isGeneratedSearch(new URL(observedUrl)) ? observedUrl : '';
   const thumbUrl = pickThumbUrl(p);
   const sourceMall = sourceMallFrom(p, p.source_uid || p.sourceUid, productUrl, id.mallCode);
   const sourceMallStored = cleanText(sourceMall).toUpperCase() === cleanText(id.mallCode).toUpperCase() ? '' : sourceMall;
@@ -434,7 +436,7 @@ async function upsertProduct(pool, raw, parent={}){
           const parsed = new URL(rawHref);
           const found = parsed.pathname.match(/^\/v[pm]\/products\/(\d+)\/?$/i);
           // V013: the same PID alone is insufficient; require the actually collected option.
-          if(parsed.protocol==='https:' && /^(?:www\.)?coupang\.com$/i.test(parsed.hostname)
+          if(!isGeneratedSearch(parsed) && parsed.protocol==='https:' && /^(?:www\.)?coupang\.com$/i.test(parsed.hostname)
              && found && found[1]===id.productId
              && parsed.searchParams.get('itemId')===id.itemId
              && parsed.searchParams.get('vendorItemId')===id.vendorItemId) observedDetailUrl=rawHref;

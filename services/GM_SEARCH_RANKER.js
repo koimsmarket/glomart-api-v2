@@ -84,14 +84,33 @@ async function recordShown(pool, searchKeyword, productUids) {
 // Change DETAIL_URL_PRIORITY only after sufficient real URL hit/success telemetry.
 const DETAIL_URL_PRIORITY=Object.freeze(['PRODUCT','OPTION','DETAIL','CANONICAL']);
 const DETAIL_URL_POLICY='STORED_SEARCH_FIRST_V038';
+// Reserved hex namespace for locally generated search IDs. No extra query fields.
+function isGeneratedSearch(u){
+  return u.searchParams.has('gm_main')||/^676d7236[0-9a-f]{8}$/.test(u.searchParams.get('searchId')||'');
+}
 function exactDetailUrl(raw,pid,iid,vid){
   if(typeof raw!=='string'||!raw||!pid||!iid||!vid)return '';
   try{
     const u=new URL(raw),m=u.pathname.match(/^\/v[pm]\/products\/(\d{5,})\/?$/i);
     if(u.protocol!=='https:'||!/(^|\.)coupang\.com$/i.test(u.hostname)||!m||m[1]!==pid)return '';
-    if(u.searchParams.get('itemId')!==iid||u.searchParams.get('vendorItemId')!==vid)return '';
+    if(isGeneratedSearch(u)||u.searchParams.get('itemId')!==iid||u.searchParams.get('vendorItemId')!==vid)return '';
     return raw; // Return the original bytes; never rebuild a stored URL.
   }catch(_){return '';}
+}
+// Only for a server-selected option without a stored search URL.
+// This context is never a recorded search or a ranking signal.
+function fallbackSearchUrl(pid,opt,title){
+  const iid=String(opt?.itemId||opt?.item_id||''),vid=String(opt?.vendorItemId||opt?.vendor_item_id||'');
+  if(!opt||opt.disabled||String(opt.productId||opt.product_id)!==String(pid)||
+     ![pid,iid,vid].every(id=>/^\d{5,20}$/.test(id)))return '';
+  const q=String(title||'').split(',')[0].trim().slice(0,120);
+  if(!q)return '';
+  const crypto=require('node:crypto');
+  const searchId='676d7236'+crypto.randomBytes(4).toString('hex');
+  const rank=crypto.randomInt(1,61);
+  return 'https://www.coupang.com/vp/products/'+pid+'?'+new URLSearchParams({
+    itemId:iid,vendorItemId:vid,q,searchId,sourceType:'search',rank,itemsCount:60,searchRank:rank
+  }).toString().replace(/\+/g,'%20');
 }
 function rankDetailUrl(args){
   args=args||{};
@@ -120,4 +139,4 @@ function rankDetailUrl(args){
 // Ranking input only. Does not affect actual reviews, sales or template scores.
 function shopBonus(){return Math.LN2;}
 module.exports={shopBonus,VERSION,rankResults,relevance,tokens,keywordRotationQuery,recordShown,
-  DETAIL_URL_PRIORITY,DETAIL_URL_POLICY,rankDetailUrl};
+  DETAIL_URL_PRIORITY,DETAIL_URL_POLICY,rankDetailUrl,fallbackSearchUrl,isGeneratedSearch};

@@ -1,4 +1,5 @@
 'use strict';
+const {rankDetailUrl}=require('./GM_SEARCH_RANKER');
 const flags = Object.fromEntries('koKR enUS zhCN viVN jaJP twTW thTH uzUZ neNP kmKH idID tlPH mnMN myMM kkKZ siLK ruRU bnBD urPK loLA hiIN trTR faIR esES frFR'.split(' ').map(x=>[x.slice(0,2),x.slice(2)]));
 function context(input){
  const raw=String(input.lang||'').toLowerCase();
@@ -64,7 +65,7 @@ async function listing(db,input){
  const choices=await candidates.choices(db,ctx,comparableUnit);
  const ids=[...new Set(choices.map(x=>x.product_uid))];
  const products=(await db.query(`
- SELECT p.product_uid,p.product_id,p.item_id,p.vendor_item_id,
+ SELECT p.product_uid,p.product_id,p.item_id,p.vendor_item_id,p.product_url,
  p.thumb_origin_url AS image,p.normal_price AS price,p.last_seen_at,p.delivery_type,
  p.unit_price_value,p.unit_base_unit,p.unit_base_qty,p.product_name,t.translations
  FROM gm_product p
@@ -124,7 +125,9 @@ async function listing(db,input){
  }
  function append(r,title,titles){
   const {product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type}=r;
-  out[r.section].push({product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type,title,titles,pinned:r.specificity>=0,unit:comparableUnit(r)});
+  const ranked=rankDetailUrl({mall:'CPKR',pid:product_id,selectedOption:r,productUrl:r.product_url});
+  const product_url=ranked.rank==='PRODUCT'?ranked.url:'';
+  out[r.section].push({product_url,product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type,title,titles,pinned:r.specificity>=0,unit:comparableUnit(r)});
  }
  for(let i=0;i<limit;i++){
   for(const section of ['recommended','new']){

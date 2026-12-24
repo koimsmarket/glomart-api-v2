@@ -218,6 +218,9 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
       {url:sel?(sel.product_url||exactCoupangSourceUrl(p.product_url,p.product_id,sel.itemId,sel.vendorItemId)):'',rank:'LEGACY_ALKR',policy:'UNCHANGED'};
     // A synthesized URL is the final fallback in the existing Runtime; do not
     // preempt a valid incoming source URL when no stored URL exists.
+    const needsSearchUrl=mall==='CPKR' && sel && storedSaleStatus==='active' &&
+      !storedSoldout && !/[?&]rank=\d+(?:&|$)/.test(rankedUrl.url);
+    const fallbackUrl=needsSearchUrl?searchRanker.fallbackSearchUrl(pid,sel,p.product_name||p.mall_product_name):'';
     const selectedUrl=rankedUrl.rank==='CANONICAL'?'':rankedUrl.url;
     // All Runtime entry fields reflect the Ranker decision, not competing policies.
     // The originally collected detail URL is exposed separately for diagnostics.
@@ -247,7 +250,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
       pi_ii_vi:sel?sel.pi_ii_vi:(p.pi_ii_vi||requestKey),
       product_url:selectedUrl, productUrl:selectedUrl,
       detail_page_url:selectedUrl, detailPageUrl:selectedUrl,
-      source_detail_page_url:validatedDetailUrl,
+      source_detail_page_url:validatedDetailUrl, search_fallback_url:fallbackUrl,
       url_rank:rankedUrl.rank==='CANONICAL'?'NONE':rankedUrl.rank, url_rank_policy:rankedUrl.policy,
       title:p.product_name||p.mall_product_name||'', productName:p.product_name||p.mall_product_name||'', mallProductName:p.mall_product_name||'',
       price:sale, priceText:sale, normal_price:sale,
