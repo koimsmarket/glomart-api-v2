@@ -5,8 +5,7 @@
  */
 'use strict';
 
-const refundBank=require('./GM_ORDER_REFUND_BANK');
-const refundDeposit=require('./GM_ORDER_REFUND_DEPOSIT');
+const cancelRefund=require('./cancel_refund');
 const orderMessageEvent=require('./order_message_event_service');
 const cancelShipping=require('./GM_ORDER_CANCEL_SHIPPING');
 
@@ -252,6 +251,11 @@ async function detail(pool, options){
     [orderNo,memberId]
   )).rows[0];
   out.deposit_used_amount=Math.max(0,int(depositUse&&depositUse.used,0));
+  out.refund_breakdown=(await pool.query('SELECT origin,method,cash,points,deposit,state FROM gm_cancel_refund WHERE order_no=out.deposit_used_amount=Math.max(0,int(depositUse&&depositUse.used,0)); AND member_id=$2',[orderNo,memberId])).rows[0]||null;
+  if(!out.refund_breakdown&&(out.actions.direct_cancel||out.actions.cancel_request)){
+    try{out.refund_split=await cancelRefund.split(pool,orderRows[0]);}
+    catch(e){out.refund_split_error=true;console.error('[refund] split unavailable',e.code||e.message);}
+  }
   return out;
 }
 
@@ -395,37 +399,9 @@ async function action(pool, options){
     }
 
     let refundResult=null;
-    let refundAmount=0;
-    let paidForRefund=false;
-    if(actionName === 'direct_cancel'){
-      const payStatus=upper(rows[0].payment_status);
-      const completedPayment=['PAID','OVERPAID','PAYMENT_COMPLETE','PAYMENT_COMPLETED','COMPLETED','COMPLETE','DONE','SUCCESS','SETTLED'].includes(payStatus);
-      const actualPaid=Math.max(0,int(rows[0].actual_payment_amount,0));
-
-      // 예치금 사용액도 실제 결제된 금액이다.
-      // 취소 시 자동으로 예치금에 복원하지 않고, 현금 입금액과 합산하여
-      // 사용자가 선택한 기존 환불방법(BANK / DEPOSIT)으로 처리한다.
-      const useRow=(await client.query(
-        `SELECT COALESCE(withdraw_amount,0)::bigint AS used
-           FROM gm_deposit_transaction
-          WHERE order_no=$1 AND member_id=$2 AND transaction_type='ORDER_USE'
-          ORDER BY transaction_id ASC LIMIT 1`,
-        [orderNo,memberId]
-      )).rows[0];
-      const depositUsed=Math.max(0,int(useRow&&useRow.used,0));
-
-      refundAmount=actualPaid+depositUsed;
-      // 과거 결제완료 데이터에 actual_payment_amount가 없고 예치금 사용도 없는 경우만 기존 fallback 유지.
-      if(refundAmount<=0 && completedPayment){
-        refundAmount=Math.max(
-          int(rows[0].expected_payment_amount,0),
-          int(rows[0].total_payment_price,0)
-        );
-      }
-      paidForRefund=refundAmount>0;
-      if(paidForRefund && !['BANK','DEPOSIT'].includes(refundMethod)) throw new Error('refund_method_required');
-    }
-
+    const plan=['direct_cancel','cancel_request'].includes(actionName)?await cancelRefund.split(client,rows[0]):null;
+    const paidForRefund=!!(plan&&(plan.cash||plan.deposit||plan.points));
+    const method=plan?cancelRefund.destination(plan,refundMethod):null;
     let sql = '';
     let params = [memberId, orderNo];
     if(actionName === 'direct_cancel'){
@@ -526,21 +502,8 @@ async function action(pool, options){
       console.warn('[GM_PRE_DISPATCH_CANCEL_HOLD_V002]',JSON.stringify({order_no:orderNo,reason:preDispatchDecision}));
     }
 
-    /*
-     * [CANCEL REFUND ROUTING]
-     * BANK: validate gm_member.refund_* and leave refund_status=PENDING.
-     *       No fake gm_bank_transaction OUT row is created.
-     * DEPOSIT: update gm_deposit_balance + gm_deposit_transaction in this
-     *          same DB transaction and mark refund completed.
-     */
-    if(actionName === 'direct_cancel' && refundAmount>0){
-      if(refundMethod === 'BANK'){
-        refundResult=await refundBank.prepare(client,{member_id:memberId,order_no:orderNo,amount:refundAmount});
-      }else if(refundMethod === 'DEPOSIT'){
-        refundResult=await refundDeposit.apply(client,{member_id:memberId,order_no:orderNo,amount:refundAmount});
-      }
-    }
-
+    if(paidForRefund)refundResult=await cancelRefund.apply(client,rows[0],plan,method,actionName!=='direct_cancel');
+    if(actionName==='cancel_withdraw')await client.query("DELETE FROM gm_cancel_refund WHERE order_no=$1 AND member_id=$2 AND state='REVIEW'",[orderNo,memberId]);
     // Preserve every application round (including zero-photo applications) in one existing order row.
     let csPhotoRound=null;
     if(actionName==='return_request'||actionName==='exchange_request'){

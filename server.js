@@ -1687,6 +1687,7 @@ console.log('[GM_SMARTFIT_ROUTE_V001] routes/smartfit registered');
 console.log('[GM_MESSAGE_ROUTE_V002] routes/message registered');
 
 app.listen(PORT, ()=>{
+  require('./services/cancel_refund').start(pool).catch(e=>console.error('[refund] migration error',e.code));
   require('./auto-order/services/control_tower_service').ensureDispatchUrl(pool)
     .then(()=>console.log('[dispatch] product_url ready'))
     .catch(e=>console.error('[dispatch] product_url migration pending',e.code));

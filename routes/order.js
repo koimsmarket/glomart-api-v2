@@ -1371,7 +1371,7 @@ router.post('/api/gm/order/deposit-payment/apply', async (req,res)=>{
   const pool=req.app.locals.db||req.app.locals.pool;
   if(!pool)return res.status(500).json({ok:false,error:'DB pool is not attached'});
   try{
-    const data=await paymentConfirm.applyOrderDepositPayment(pool,req.body||{});
+    const data=await paymentConfirm.applyOrderDepositPayment(pool,{...req.body,confirmed_cash_amount:undefined});
     return res.json(data);
   }catch(e){
     const msg=String(e&&e.message||e);

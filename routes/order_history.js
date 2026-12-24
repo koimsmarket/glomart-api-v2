@@ -69,7 +69,11 @@ router.get('/api/gm/order-cs/shipping-quote', async(req,res)=>{
     if(['exchange_request','return_request'].includes(csAction)){
       quote.confirmation_fingerprint=cancelShipping.quoteFingerprint(no,csAction,req.query.reason_code,JSON.parse(clean(req.query.selected_items)||'[]'),quote);
     }
-    quote.refund_preview=cancelShipping.refundPreview(oq.rows[0],quote.customer_shipping_fee,deposit.rows[0]&&deposit.rows[0].used);
+    if(['direct_cancel','cancel_request'].includes(csAction)){
+      const p=await require('../services/cancel_refund').split(pool,oq.rows[0]);
+      const paid=p.cash+p.points+p.deposit,fee=Number(quote.customer_shipping_fee||0);
+      quote.refund_preview={available:paid>0,paid_amount:paid,estimated_refund_amount:Math.max(0,paid-fee),remaining_shipping_fee:Math.max(0,fee-paid)};
+    }else quote.refund_preview=cancelShipping.refundPreview(oq.rows[0],quote.customer_shipping_fee,deposit.rows[0]&&deposit.rows[0].used);
     console.log('[GM_CANCEL_SHIPPING_QUOTE]',JSON.stringify({order_no:no,reason_code:quote.reason_code,shipping_fee:quote.customer_shipping_fee,group_count:quote.groups.length}));
     return res.json({ok:true,order_no:no,quote});
   }catch(e){console.error('[GM_CANCEL_SHIPPING_QUOTE_ERROR]',String(e&&e.message||e));return res.status(statusFor(e)).json({ok:false,error:String(e&&e.message||e)});}
@@ -78,6 +82,10 @@ router.get('/api/gm/order-cs/shipping-quote', async(req,res)=>{
 router.post('/api/gm/order-cs/action', async (req, res) => {
   const body = req.body || {};
   try{
+    if(['direct_cancel','cancel_request','cancel_withdraw'].includes(clean(body.action))){
+      const mid=require('./gm_member_access_guard').validate(req);
+      if(!mid||mid!==clean(body.member_id||body.memberId))return res.status(401).json({ok:false,error:'MEMBER_LOGIN_REQUIRED'});
+    }
     const result = await service.action(db(req), {
       member_id:body.member_id || body.memberId,
       order_no:body.order_no || body.orderNo,

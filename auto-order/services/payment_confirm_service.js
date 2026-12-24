@@ -34,6 +34,7 @@ async function applyOrderDepositPayment(pool,input){
     const oq=await client.query(`SELECT * FROM gm_order WHERE order_no=$1 FOR UPDATE`,[orderNo]);
     if(!oq.rows.length)throw new Error('order_not_found');
     const order=oq.rows[0];
+    if(['REQUESTED','COMPLETED','CANCELLED'].includes(clean(order.cancel_status).toUpperCase())||['CANCEL_REQUESTED','CANCEL_COMPLETED'].includes(clean(order.customer_status).toUpperCase()))throw Error('order_cancelled');
     const memberId=clean(order.member_id);
     if(!memberId)throw new Error('member_order_required');
     if(memberId!==requestedMember)throw new Error('member_mismatch');
