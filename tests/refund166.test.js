@@ -13,6 +13,9 @@ test('refund routes, split balances, review, proof and retry',async t=>{
  "CREATE TABLE gm_order(order_no text,member_id text default 'u',refund_status text,refund_amount bigint,refund_method text,refund_completed_at timestamp,updated_at timestamp,point_reward_pending_amount bigint,point_reward_status text,customer_status text default 'CANCEL_COMPLETED');CREATE TABLE gm_purchase_saga(order_no text,member_id text,gpay_amount bigint,point_used_krw bigint,status text,gpay_payment_ref text);"+
  "CREATE TABLE gm_bank_transaction(bank_transaction_id bigint,matched_order_no text,matched_amount bigint,process_status text,source_type text,deposit_amount bigint,withdraw_amount bigint);INSERT INTO gm_order(order_no) VALUES('A'),('B'),('C'),('D');INSERT INTO gm_purchase_saga VALUES('A','u',800,200,'ORDER_PAID','ref');INSERT INTO gm_point_transaction(member_id,order_no,transaction_type,use_amount,balance_after) VALUES('u','A','ORDER_USE',200,0);INSERT INTO gm_deposit_transaction(member_id,order_no,transaction_type,withdraw_amount) VALUES('u','B','ORDER_USE',300)");
  const o={order_no:'A',member_id:'u',actual_payment_amount:800,total_payment_price:1000};
+ await db.exec("CREATE TABLE gm_order_item(order_no text,created_at timestamp,pi_ii_vi text);");
+ const detail=await require('../services/order_history_service').detail(c,o);
+ assert.equal(detail.refund_breakdown,null);
  const p=await f.split(c,o);
  assert.deepEqual(p,{cash:800,points:200,deposit:0,origin:'GPAY'});
  assert.throws(()=>f.destination(p,'BANK'));

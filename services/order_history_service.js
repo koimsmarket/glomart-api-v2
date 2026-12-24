@@ -251,7 +251,7 @@ async function detail(pool, options){
     [orderNo,memberId]
   )).rows[0];
   out.deposit_used_amount=Math.max(0,int(depositUse&&depositUse.used,0));
-  out.refund_breakdown=(await pool.query('SELECT origin,method,cash,points,deposit,state FROM gm_cancel_refund WHERE order_no=out.deposit_used_amount=Math.max(0,int(depositUse&&depositUse.used,0)); AND member_id=$2',[orderNo,memberId])).rows[0]||null;
+  out.refund_breakdown=(await pool.query('SELECT origin,method,cash,points,deposit,state FROM gm_cancel_refund WHERE order_no=$1 AND member_id=$2',[orderNo,memberId])).rows[0]||null;
   if(!out.refund_breakdown&&(out.actions.direct_cancel||out.actions.cancel_request)){
     try{out.refund_split=await cancelRefund.split(pool,orderRows[0]);}
     catch(e){out.refund_split_error=true;console.error('[refund] split unavailable',e.code||e.message);}
