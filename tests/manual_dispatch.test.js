@@ -30,7 +30,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  INSERT INTO gm_auto_order_work(auto_order_no,work_type,work_status) SELECT order_no,'ORDER','READY' FROM gm_order ORDER BY order_no;
  INSERT INTO gm_auto_order_item(auto_order_no,order_no,mall_code) SELECT order_no,order_no,'CPKR' FROM gm_order;`);
  const view=()=>call(h,'view');
- assert.deepEqual((await call(h,'profiles')).profiles.map(p=>p.profile),['cp']);
+ assert.deepEqual((await call(h,'profiles')).profiles.map(p=>[p.profile,p.login]),[['cp','owner']]);
  assert.deepEqual((await call(b,'profiles')).profiles.map(p=>p.profile),['other']);
  assert.deepEqual((await view()).queue.map(x=>x.order_no),['a','e']);
  assert.deepEqual((await call(b,'view')).queue.map(x=>x.order_no),['b']);

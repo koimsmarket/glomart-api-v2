@@ -33,15 +33,48 @@ async function refresh(action,body){
   const view=await api('view');
   const {profiles}=await api('profiles');
   const launcher=add($('work'),'section','');
-  add(launcher,'h2','내 PC 발주 프로필');
-  add(launcher,'small','PC 실행기에 연결한 번호를 선택하세요. 다른 PC에 등록한 프로필은 해당 PC에서 여세요.');
-  for(const p of profiles)openLink(add(launcher,'div','','row'),p);
   const expected=new URL(location.href).searchParams.get('profile');
+  profilePicker(launcher,profiles,view.profile);
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
-  render(view);
+  render(view,profiles.length);
   $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다.':'';
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
  finally{busy=false;}
+}
+function profilePicker(root,profiles,current){
+ add(root,'h2','등록된 발주 계정');
+ const row=add(root,'div','','row');
+ const select=add(row,'select','');
+ select.id='dispatchProfile';
+ select.setAttribute('aria-label','공급처 계정과 Chrome 프로필 선택');
+ select.style.flex='1 1 300px';
+ const prompt=add(select,'option',profiles.length?'발주 계정을 선택하세요':'등록된 계정이 없습니다');
+ prompt.value='';
+ select.disabled=!profiles.length;
+ for(const p of profiles){
+  const active=String(p.id)===String(current?.id);
+  const option=add(select,'option',(active?'[현재] ':'')+[mall(p.mall),p.login,p.pc,p.profile,'#'+p.id].join(' · '));
+  option.value=String(p.id);
+  option.selected=active;
+ }
+ const launch=add(row,'button','프로필 열기');
+ launch.type='button';
+ const note=add(root,'small','');
+ note.setAttribute('aria-live','polite');
+ const update=()=>{
+  const selected=profiles.find(x=>String(x.id)===select.value);
+  const here=!!selected && String(current?.id)===select.value;
+  launch.disabled=!selected||here;
+  launch.textContent=here?'현재 사용 중':'프로필 열기';
+  note.textContent=here?'아래에서 바로 발주할 수 있습니다.':selected?'선택한 계정의 PC에서 열어 주세요. 현재 창의 발주 계정은 변경되지 않습니다.':profiles.length?'등록된 계정을 선택하거나 새 프로필을 연결하세요.':'아래에서 현재 Chrome 프로필을 처음 한 번만 연결하세요.';
+  const panel=$('dispatchPanel');
+  if(panel)panel.hidden=!!selected&&!here;
+ };
+ select.onchange=update;
+ launch.onclick=()=>{
+  if(!launch.disabled && /^[1-9][0-9]*$/.test(select.value))location.href='glomart-dispatch://open/'+select.value;
+ };
+ update();
 }
 function openLink(root,p){
  const link=add(root,'a','#'+p.id+' · '+p.pc+' · '+p.profile+' · '+mall(p.mall)+' 열기');
@@ -85,9 +118,11 @@ function form(root,fields,label,submit){
  f.onsubmit=e=>{e.preventDefault();submit(Object.fromEntries(new FormData(f)));};
  return f;
 }
-function render({shop:code,profile:p,queue,job:j,delivery,items}){
- const root=add($('work'),'section','');
- add(root,'h2',shop(code));
+function render({shop:code,profile:p,queue,job:j,delivery,items},count){
+ const root=add($('work'),p?'section':'details','');
+ root.id='dispatchPanel';
+ if(!p)root.open=!count;
+ add(root,p?'h2':'summary',shop(code)+(p?'':' · 새 프로필 등록'));
  if(!p){
   add(root,'p','공급처 ID마다 Chrome 프로필을 따로 열고 해당 사이트에 직접 로그인하세요. PC와 프로필 이름은 관리용으로 입력합니다. 쿠키를 지우거나 PC를 교체하면 본사에서 연결 해제 후 다시 등록하세요.');
   const f=form(root,{pc:'PC 식별명',profile:'Chrome 프로필명',login:'공급처 로그인 ID'},'현재 프로필 연결',data=>{
