@@ -1444,7 +1444,7 @@ router.get('/api/auto-order/operations/claims', async (req,res)=>{
             AND upper(ww.work_type)=split_part(upper(o.customer_status),'_',1)
           ORDER BY ww.created_at DESC,ww.work_id DESC LIMIT 1
         ) w ON TRUE
-        WHERE upper(COALESCE(o.customer_status,'')) ~ '^(CANCEL|EXCHANGE|RETURN)_(REQUESTED|PROCESSING|COMPLETED|REJECTED|WITHDRAWN)$'
+        WHERE upper(COALESCE(o.customer_status,'')) ~ '^(CANCEL_PARTIAL|CANCEL|EXCHANGE|RETURN)_(REQUESTED|PROCESSING|COMPLETED|REJECTED|WITHDRAWN)$'
           AND NOT EXISTS (
             SELECT 1 FROM claims_source c2
             WHERE c2.order_no=o.order_no

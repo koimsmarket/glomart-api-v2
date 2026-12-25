@@ -32,6 +32,7 @@ function emptyDraft(o,items){
    upper(o.payment_method)==='PENDING'&&upper(o.payment_status)==='PENDING'&&
    [o.total_payment_price,o.expected_payment_amount,o.actual_payment_amount,o.total_product_price].every(x=>Number(x??0)===0);
 }
+const cancellationPolicy=require('./cancellation_policy');
 function actionsFor(order, normalizedItems){
   const source = orderSource(normalizedItems);
   const seller = upper(order.seller_status) || 'READY_TO_ORDER';
@@ -44,6 +45,10 @@ function actionsFor(order, normalizedItems){
     return_request:false, return_withdraw:false,
     shipping_trace:false, purchase_confirm:false
   };
+  if(source==='MIXED'&&customerIsClear(customer)&&!confirmed&&cancellationPolicy(order,normalizedItems).blocked){
+    actions.cancel_request=true;
+    return actions;
+  }
   // 내부 주문은 Cafe24 DOM bridge가 실제 버튼 가시성을 결정한다.
   if(source==='MIXED'||emptyDraft(order,normalizedItems)){
     if(customerIsClear(customer)&&!confirmed&&!hasTracking&&seller==='READY_TO_ORDER'&&
@@ -71,7 +76,7 @@ function actionsFor(order, normalizedItems){
 function displayStatus(order, items){
   const customer = upper(order.customer_status);
   const customerMap = {
-    PURCHASE_CONFIRMED:'구매확정',
+    CANCEL_PARTIAL_REQUESTED:'부분 취소 신청 중', PURCHASE_CONFIRMED:'구매확정',
     CANCEL_REQUESTED:'취소신청', CANCEL_PROCESSING:'취소처리중', CANCEL_COMPLETED:'주문취소', CANCEL_REJECTED:'취소거절', CANCEL_WITHDRAWN:'취소철회',
     EXCHANGE_REQUESTED:'교환신청', EXCHANGE_PROCESSING:'교환처리중', EXCHANGE_COMPLETED:'교환완료', EXCHANGE_REJECTED:'교환거절', EXCHANGE_WITHDRAWN:'교환철회',
     RETURN_REQUESTED:'반품신청', RETURN_PROCESSING:'반품처리중', RETURN_COMPLETED:'반품완료', RETURN_REJECTED:'반품거절', RETURN_WITHDRAWN:'반품철회'
@@ -201,9 +206,16 @@ function normalizeOrder(order, items){
     purchase_confirmed_yn: text(order.purchase_confirmed_yn),
     purchase_confirmed_at: order.purchase_confirmed_at || null,
     display_status: displayStatus(order, items),
-    actions: actionsFor(order, normalizedItems),
+    actions: actionsFor(order, items),
+    cancellation: cancellationPolicy(order,items),
     items: normalizedItems
   };
+  if(source!=='CAFE24'&&out.cancellation.blocked){
+    out.actions.direct_cancel=false;
+    out.actions.cancel_request=customerIsClear(order.customer_status)&&!order.purchase_confirmed_at&&upper(order.purchase_confirmed_yn)!=='Y'&&
+      !['CANCELLED','CANCELED','COMPLETED'].includes(upper(order.order_status))&&out.cancellation.eligible.length>0;
+  }
+  if(out.customer_status==='CANCEL_PARTIAL_REQUESTED')out.cs_reason_text=text(out.cs_reason_text).split('[GM_CS_SELECTED_ITEMS_V001]')[0].trim();
   return out;
 }
 
@@ -345,6 +357,7 @@ function assertAllowed(order, actionName){
   if(!Object.prototype.hasOwnProperty.call(allowed, actionName)) throw new Error('unsupported_action');
   if(!allowed[actionName]) throw new Error('action_not_allowed_for_current_status');
 }
+const AUTO_MIXED=Symbol('verified mixed cancellation');
 async function action(pool, options, approval=null){
   if(!pool) throw new Error('DB pool is not attached');
   const memberId = text(options && options.member_id);
@@ -364,13 +377,43 @@ async function action(pool, options, approval=null){
     await client.query('BEGIN');
     const rows = (await client.query(`SELECT * FROM gm_order WHERE member_id=$1 AND order_no=$2 FOR UPDATE`, [memberId, orderNo])).rows;
     if(!rows.length) throw new Error('order_not_found');
-    const itemRows = (await client.query(`SELECT * FROM gm_order_item WHERE order_no=$1 ORDER BY created_at ASC, pi_ii_vi ASC`, [orderNo])).rows;
+    const itemRows = (await client.query(`SELECT * FROM gm_order_item WHERE order_no=$1 ORDER BY created_at ASC, pi_ii_vi ASC FOR UPDATE`, [orderNo])).rows;
     const normalized = normalizeOrder(rows[0], itemRows);
     const draft=emptyDraft(rows[0],itemRows);
     const mixed=normalized.source_type==='MIXED';
     if(normalized.source_type === 'CAFE24'&&!draft) throw new Error('cafe24_action_must_use_cafe24_bridge');
+    const policy=normalized.cancellation;
+    if(requestedAction==='partial_cancel_request'){
+      if(approval||!normalized.actions.cancel_request||!policy.blocked||!policy.eligible.length||
+         !customerIsClear(rows[0].cs_status)||rows[0].refund_completed_at||rows[0].cancel_completed_at)
+        throw Error('action_not_allowed_for_current_status');
+      const picked=selectCsItems(rows[0],itemRows,options.selected_items);
+      if(picked.length>=itemRows.length||picked.some(x=>!policy.eligible.includes(text(x.item.pi_ii_vi))||x.quantity!==Number(x.item.quantity)))throw Error('cs_selection_invalid');
+      // Review only. No whole-order cancellation, payment or runner mutation.
+      const summary=csSelectionSummary(picked,'부분 취소 신청 · '+picked.map(x=>text(x.item.product_name)+' × '+x.quantity).join(', '));
+      await client.query(`UPDATE gm_order SET customer_status='CANCEL_PARTIAL_REQUESTED',
+        cs_status='CANCEL_PARTIAL_REQUESTED',cs_requested_at=NOW(),cs_reason_text=$3,
+        cs_reason_code=$4,cs_processed_at=NULL,cs_completed_at=NULL,updated_at=NOW()
+        WHERE member_id=$1 AND order_no=$2`,[memberId,orderNo,summary,reasonCode]);
+      await client.query('COMMIT');
+      return {action:requestedAction,review:true,selected_count:picked.length};
+    }
+    if(['direct_cancel','cancel_request'].includes(requestedAction)){
+      if(!approval&&!customerIsClear(rows[0].customer_status))throw Error('action_not_allowed_for_current_status');
+      if(policy.blocked)throw Error('whole_cancel_blocked');
+      if(options.selected_items!=null)throw Error('cs_selection_invalid');
+      if(approval&&policy.unknown)throw Error('dispatch_review_required');
+    }
     if(mixed&&!approval&&requestedAction!=='cancel_request')throw Error('mixed_order_requires_review');
-    if(approval){
+    const automatic=approval?.mode===AUTO_MIXED;
+    const tryMixed=mixed&&!approval&&requestedAction==='cancel_request'&&!policy.unknown&&!!process.env.CAFE24_ORDER_ACCESS_TOKEN;
+    if(automatic){
+      const o=rows[0];
+      if(!mixed||upper(o.customer_status)!=='CANCEL_REQUESTED'||upper(o.cs_status)!=='CANCEL_REQUESTED'||
+        upper(o.cancel_status)!=='REQUESTED'||!o.cancel_requested_at||new Date(o.cancel_requested_at).getTime()!==approval.at||
+        upper(o.seller_status)!=='READY_TO_ORDER')throw Error('order_review_required');
+      reasonText=text(o.cs_reason_text);
+    }else if(approval){
       require('./unpaid_review').verify(rows[0],itemRows,normalized,approval);
       reasonText=text(rows[0].cs_reason_text);
     }
@@ -379,7 +422,7 @@ async function action(pool, options, approval=null){
     // Only unclaimed/queued jobs and demonstrably unplaced orders qualify for
     // immediate cancellation. Active, unknown or already placed orders NEVER do.
     let preDispatchDecision='NOT_APPLICABLE';
-    if(requestedAction==='direct_cancel'){
+    if(requestedAction==='direct_cancel'||tryMixed){
       const ao=(await client.query(`SELECT auto_order_no,order_status,process_status,mall_order_no,ordered_item_count
         FROM gm_auto_order WHERE order_no=$1 ORDER BY auto_order_no FOR UPDATE`,[orderNo])).rows;
       const autoNos=ao.map(x=>x.auto_order_no);
@@ -394,7 +437,7 @@ async function action(pool, options, approval=null){
           throw Error('dispatch_review_required');
       }
       const shipping=cancelShipping.quote(rows[0],itemRows,reasonCode);
-      const inTransit=shipping.shipped||shipping.manual_shipping_review||itemRows.some(i=>text(i.tracking_number)||i.shipping_completed_at);
+      const inTransit=(!draft&&policy.unknown)||shipping.shipped||shipping.manual_shipping_review||itemRows.some(i=>text(i.tracking_number)||i.shipping_completed_at);
       if(inTransit&&(approval||draft))throw Error('dispatch_review_required');
       if(outbound||uncertain||unsafeSeller||inTransit){
         actionName='cancel_request';
@@ -405,7 +448,8 @@ async function action(pool, options, approval=null){
       }
       console.log('[GM_PRE_DISPATCH_CANCEL_DECISION_V002]',JSON.stringify({order_no:orderNo,decision:preDispatchDecision,auto_orders:ao.length,works:workRows.length}));
     }
-    if(approval)preDispatchDecision='ADMIN_VERIFIED';
+    if(tryMixed)actionName='cancel_request'; // persist the hold before any remote call
+    if(approval)preDispatchDecision=automatic?'CAFE24_VERIFIED':'ADMIN_VERIFIED';
     else if(requestedAction==='direct_cancel') assertAllowed(normalized,'direct_cancel');
     else assertAllowed(normalized,actionName);
     let selectedItems=null;
@@ -445,7 +489,7 @@ async function action(pool, options, approval=null){
     let refundResult=null;
     const plan=['direct_cancel','cancel_request'].includes(actionName)?await cancelRefund.split(client,rows[0]):null;
     const paidForRefund=!!(plan&&(plan.cash||plan.deposit||plan.points));
-    if(actionName==='direct_cancel'&&!approval&&!mixed&&!draft){
+    if(actionName==='direct_cancel'&&(!approval||automatic)&&!draft){
       const original=rows[0];
       if(upper(original.purchase_confirmed_yn)==='Y'||original.purchase_confirmed_at||
          original.cancel_completed_at||original.refund_completed_at||Number(original.refund_amount)>0||
@@ -455,8 +499,15 @@ async function action(pool, options, approval=null){
         throw Error('bank_reconciliation_required');
     }
     if(draft&&paidForRefund)throw Error('draft_payment_found');
-    if(approval)await require('./unpaid_review').checkLedger(client,rows[0],plan,approval);
     const method=plan?cancelRefund.destination(plan,refundMethod):null;
+    if(automatic){
+      const hold=(await client.query('SELECT * FROM gm_cancel_refund WHERE order_no=$1 AND member_id=$2 FOR UPDATE',[orderNo,memberId])).rows[0];
+      if(!!hold!==paidForRefund||hold&&(hold.state!=='REVIEW'||hold.method!==method||hold.origin!==plan.origin||
+        ['cash','deposit','points'].some(k=>Number(hold[k])!==plan[k])))throw Error('ledger_review_required');
+      if(!await require('./cafe24_cancel').closeUnpaid(rows[0],itemRows.filter(x=>sourceType(x)==='CAFE24')))
+        throw Error('cafe24_review_required');
+      if(hold)await client.query("DELETE FROM gm_cancel_refund WHERE order_no=$1 AND member_id=$2 AND state='REVIEW'",[orderNo,memberId]);
+    }else if(approval)await require('./unpaid_review').checkLedger(client,rows[0],plan,approval);
     let sql = '';
     let params = [memberId, orderNo];
     if(actionName === 'direct_cancel'){
@@ -599,6 +650,12 @@ async function action(pool, options, approval=null){
     }
 
     await client.query('COMMIT');
+    if(tryMixed&&preDispatchDecision==='CONFIRMED_NOT_DISPATCHED'&&updatedRows[0].cancel_requested_at){
+      try{
+        return await action({query:client.query.bind(client)},{...options,action:'direct_cancel'},
+          {mode:AUTO_MIXED,at:new Date(updatedRows[0].cancel_requested_at).getTime()});
+      }catch(_){console.warn('[MIXED_CANCEL_HELD]',orderNo);}
+    }
     return { action:actionName, pre_dispatch_decision:preDispatchDecision, order:updated, refund:refundResult, message_event:messageEvent, message_event_error:messageEventError, photo_round:csPhotoRound };
   }catch(error){
     try{ await client.query('ROLLBACK'); }catch(_){}

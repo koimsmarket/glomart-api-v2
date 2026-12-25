@@ -15,7 +15,7 @@ function statusFor(error){
   const m = clean(error && error.message || error);
   if(['member_id_required','order_no_required','action_required','unsupported_action','refund_method_required','refund_amount_required','shipping_fee_confirmation_required','shipping_quote_changed','cs_selection_required','cs_selection_invalid'].includes(m)) return 400;
   if(m === 'order_not_found') return 404;
-  if(['action_not_allowed_for_current_status','cafe24_action_must_use_cafe24_bridge','mixed_order_requires_item_selection','deposit_refund_already_applied','purchase_already_confirmed','cs_request_deadline_passed','fresh_cs_reason_manual_inquiry_required'].includes(m)) return 409;
+  if(['whole_cancel_blocked','mixed_order_requires_review','dispatch_review_required','action_not_allowed_for_current_status','cafe24_action_must_use_cafe24_bridge','mixed_order_requires_item_selection','deposit_refund_already_applied','purchase_already_confirmed','cs_request_deadline_passed','fresh_cs_reason_manual_inquiry_required'].includes(m)) return 409;
   if(['refund_account_not_registered','member_not_found','deposit_balance_not_found','fresh_cs_deadline_not_available','fresh_cs_deadline_invalid','delivery_time_unverified'].includes(m)) return 422;
   return 500;
 }
@@ -59,6 +59,8 @@ router.get('/api/gm/order-cs/shipping-quote', async(req,res)=>{
     if(!oq.rows.length)return res.status(404).json({ok:false,error:'order_not_found'});
     const iq=await pool.query('SELECT * FROM gm_order_item WHERE order_no=$1 ORDER BY created_at ASC, pi_ii_vi ASC',[no]);
     const csAction=clean(req.query.action);
+    if(['direct_cancel','cancel_request'].includes(csAction)&&require('../services/cancellation_policy')(oq.rows[0],iq.rows).blocked)
+      throw Error('whole_cancel_blocked');
     let quotedItems=iq.rows;
     if(['exchange_request','return_request'].includes(csAction)){
       const raw=JSON.parse(clean(req.query.selected_items)||'[]');
@@ -126,7 +128,7 @@ router.post('/api/gm/order-cs/session',async(req,res)=>{
 router.post('/api/gm/order-cs/action', async (req, res) => {
   const body = req.body || {};
   try{
-    if(['direct_cancel','cancel_request','cancel_withdraw'].includes(clean(body.action))){
+    if(['direct_cancel','cancel_request','partial_cancel_request','cancel_withdraw'].includes(clean(body.action))){
       const mid=access.validateCancel(req,clean(body.order_no||body.orderNo))||
         await sessions.owner(req,()=>db(req))||await orderMember(req,clean(body.member_id||body.memberId));
       if(!mid||mid!==clean(body.member_id||body.memberId))return res.status(401).json({ok:false,error:'MEMBER_LOGIN_REQUIRED'});
