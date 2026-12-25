@@ -82,7 +82,24 @@ function displayStatus(order, items){
   const status = text(order.order_status || (items[0] && items[0].item_order_status));
   return status || '주문완료';
 }
+const historyLabels = {vi:require('./product/history_labels.vi.json')};
+function historyTranslations(item){
+  const out={};
+  for(const [lang,dict] of Object.entries(historyLabels)){
+    const labels={};
+    for(const field of ['product_name','option_name','option_value']){
+      const source=text(item[field]).replace(/\s+/g,' ');
+      if(Object.prototype.hasOwnProperty.call(dict,source))labels[field]=dict[source];
+    }
+    if(Object.keys(labels).length)out[lang]=labels;
+  }
+  return out;
+}
 function normalizeItem(item){
+  // Display only. Never use the current supplier price or include delivery.
+  const qty=int(item.quantity,1),amount=int(item.product_amount,0);
+  const recorded=int(item.customer_order_price,0);
+  const unit=recorded>0?recorded:amount>0&&qty>0?Math.round(amount/qty):0;
   return {
     order_no: text(item.order_no),
     pi_ii_vi: text(item.pi_ii_vi),
@@ -94,7 +111,8 @@ function normalizeItem(item){
     option_name: text(item.option_name),
     option_value: text(item.option_value),
     quantity: int(item.quantity, 1),
-    customer_order_price: int(item.customer_order_price || item.mall_sale_price, 0),
+    customer_order_price: unit,
+    history_translations: historyTranslations(item),
     mall_sale_price: int(item.mall_sale_price, 0),
     product_amount: int(item.product_amount, 0),
     delivery_fee: int(item.delivery_fee, 0),
