@@ -1318,6 +1318,30 @@ router.get('/api/auto-order/operations/delivery', async (req,res)=>{
   }
 });
 
+router.get('/api/auto-order/operations/unpaid-review',async(req,res)=>{
+ try{
+  const pool=poolFrom(req);
+  const rows=(await pool.query(`SELECT o.order_no,o.member_id,o.total_payment_price,o.cancel_requested_at,
+   o.cafe24_order_no,coalesce(r.points,0) points,coalesce(r.deposit,0) deposit,
+   (SELECT string_agg(concat_ws('/',a.order_status,a.process_status,CASE WHEN nullif(a.mall_order_no,'') IS NOT NULL THEN '발주번호 있음' END),', ') FROM gm_auto_order a WHERE a.order_no=o.order_no) AS jobs
+   FROM gm_order o LEFT JOIN gm_cancel_refund r ON r.order_no=o.order_no AND r.member_id=o.member_id
+   WHERE upper(o.customer_status)='CANCEL_REQUESTED' AND lower(o.payment_method)='bank_transfer'
+   AND o.actual_payment_amount=0 AND coalesce(r.cash,0)=0 ORDER BY o.cancel_requested_at LIMIT 100`)).rows;
+  res.json({rows});
+ }catch(e){res.status(500).json({error:'review_failed'});}
+});
+router.post('/api/auto-order/control-tower/unpaid-approval',async(req,res)=>{
+ const b=req.body||{};
+ try{
+  await require('../../services/order_history_service').action(poolFrom(req),{
+    order_no:b.order_no,member_id:b.member_id,action:'direct_cancel'
+  },{version:b.version,reviewed:b.reviewed,cafe:b.cafe,remoteClosed:b.remoteClosed,points:b.points,deposit:b.deposit});
+  res.json({ok:true});
+ }catch(e){
+  console.warn('[UNPAID_REVIEW]',e.code||e.message);
+  res.status(409).json({error:/^[a-z_]+$/.test(e.message)?e.message:'approval_failed'});
+ }
+});
 router.get('/api/auto-order/operations/claims', async (req,res)=>{
   const pool=poolFrom(req);
   if(!pool) return res.status(503).json({ok:false,error:'database pool not ready'});

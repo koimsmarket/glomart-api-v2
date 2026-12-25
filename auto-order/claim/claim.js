@@ -11,6 +11,35 @@ function badge(v){return '<span class="ops-status '+statusClass(v)+'">'+esc(v||'
 function setText(id,v){var e=document.getElementById(id);if(e)e.textContent=String(v==null?'':v);}
 function toggleDetail(btn,html){var tr=btn.closest('tr'),next=tr&&tr.nextElementSibling;if(next&&next.classList.contains('ops-row-detail')){next.remove();return;}var d=document.createElement('tr');d.className='ops-row-detail';d.innerHTML='<td colspan="'+tr.children.length+'"><div class="ops-detail">'+html+'</div></td>';tr.after(d);}
 
+async function unpaid(){
+ const panel=document.createElement('section');
+ document.getElementById('opsRoot').before(panel);
+ panel.innerHTML='<h3>미입금 취소 승인</h3><p>계좌 입금과 외부 발주가 없는 주문만 승인하세요. 사용한 적립금과 예치금은 원래 장부로 복원됩니다.</p>';
+ try{
+  const r=await fetch('/api/auto-order/operations/unpaid-review',{cache:'no-store'});
+  if(!r.ok)throw Error();
+  const {rows}=await r.json();
+  if(!rows.length)panel.append('대기 건 없음');
+  for(const x of rows){
+   const line=document.createElement('p'),btn=document.createElement('button');
+   const msg=[x.order_no,x.member_id,won(x.total_payment_price),'입금 0원','적립금 '+won(x.points),'예치금 '+won(x.deposit),x.cafe24_order_no,x.jobs||'발주 기록 없음'].filter(Boolean).join(' · ');
+   line.append(msg+' ');btn.textContent=x.order_no+' 취소 승인';line.append(btn);panel.append(line);
+   btn.onclick=async()=>{
+    if(x.cafe24_order_no&&!confirm('카페24 '+x.cafe24_order_no+' 취소 완료 및 적립금·예치금 중복 복원이 없음을 확인했습니까?'))return;
+    if(!confirm(msg+'\n미입금과 미발주를 확인하고 현금 환불 없이 취소하시겠습니까?'))return;
+    btn.disabled=true;
+    try{
+     const reply=await fetch('/api/auto-order/control-tower/unpaid-approval',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      order_no:x.order_no,member_id:x.member_id,version:x.cancel_requested_at,points:Number(x.points),deposit:Number(x.deposit),reviewed:true,cafe:x.cafe24_order_no,remoteClosed:!!x.cafe24_order_no
+     })});
+     const data=await reply.json();
+     btn.textContent=data.ok?'취소 완료':'승인 보류 '+data.error;
+    }catch(_){btn.textContent='새로고침 후 상태 확인';}
+   };
+  }
+ }catch(_){panel.append('조회 실패');}
+}
+unpaid();
 var currentType='ALL',root=document.getElementById('opsRoot');
 root.innerHTML=
 '<div class="ops-tabs"><button data-type="ALL" class="active">전체</button><button data-type="CANCEL">취소</button><button data-type="EXCHANGE">교환</button><button data-type="RETURN">반품</button></div>'+

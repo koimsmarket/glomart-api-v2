@@ -27,6 +27,11 @@ function orderSource(items){
 function customerIsClear(customer){
   return ['','NONE','CANCEL_WITHDRAWN','EXCHANGE_WITHDRAWN','RETURN_WITHDRAWN','CANCEL_REJECTED','EXCHANGE_REJECTED','RETURN_REJECTED'].includes(upper(customer));
 }
+function emptyDraft(o,items){
+ return !items.length&&!text(o.cafe24_order_no)&&upper(o.order_status)==='PENDING_DETAIL'&&
+   upper(o.payment_method)==='PENDING'&&upper(o.payment_status)==='PENDING'&&
+   [o.total_payment_price,o.expected_payment_amount,o.actual_payment_amount,o.total_product_price].every(x=>Number(x??0)===0);
+}
 function actionsFor(order, normalizedItems){
   const source = orderSource(normalizedItems);
   const seller = upper(order.seller_status) || 'READY_TO_ORDER';
@@ -40,7 +45,14 @@ function actionsFor(order, normalizedItems){
     shipping_trace:false, purchase_confirm:false
   };
   // 내부 주문은 Cafe24 DOM bridge가 실제 버튼 가시성을 결정한다.
-  // 혼합 주문은 주문 단위 처리를 금지하고 상품별 처리 구조가 준비될 때까지 상세조회만 허용한다.
+  if(source==='MIXED'||emptyDraft(order,normalizedItems)){
+    if(customerIsClear(customer)&&!confirmed&&!hasTracking&&seller==='READY_TO_ORDER'&&
+       !['CANCELLED','CANCELED','COMPLETED'].includes(upper(order.order_status))){
+      if(source==='MIXED')actions.cancel_request=true;
+      else actions.direct_cancel=true;
+    }
+    return actions;
+  }
   if(source !== 'EXTERNAL') return actions;
 
   actions.shipping_trace = hasTracking && ['SHIPPING','DELIVERED'].includes(seller);
@@ -333,7 +345,7 @@ function assertAllowed(order, actionName){
   if(!Object.prototype.hasOwnProperty.call(allowed, actionName)) throw new Error('unsupported_action');
   if(!allowed[actionName]) throw new Error('action_not_allowed_for_current_status');
 }
-async function action(pool, options){
+async function action(pool, options, approval=null){
   if(!pool) throw new Error('DB pool is not attached');
   const memberId = text(options && options.member_id);
   const orderNo = text(options && options.order_no);
@@ -354,15 +366,21 @@ async function action(pool, options){
     if(!rows.length) throw new Error('order_not_found');
     const itemRows = (await client.query(`SELECT * FROM gm_order_item WHERE order_no=$1 ORDER BY created_at ASC, pi_ii_vi ASC`, [orderNo])).rows;
     const normalized = normalizeOrder(rows[0], itemRows);
-    if(normalized.source_type === 'CAFE24') throw new Error('cafe24_action_must_use_cafe24_bridge');
-    if(normalized.source_type === 'MIXED') throw new Error('mixed_order_requires_item_selection');
+    const draft=emptyDraft(rows[0],itemRows);
+    const mixed=normalized.source_type==='MIXED';
+    if(normalized.source_type === 'CAFE24'&&!draft) throw new Error('cafe24_action_must_use_cafe24_bridge');
+    if(mixed&&!approval&&requestedAction!=='cancel_request')throw Error('mixed_order_requires_review');
+    if(approval){
+      require('./unpaid_review').verify(rows[0],itemRows,normalized,approval);
+      reasonText=text(rows[0].cs_reason_text);
+    }
     // GM_AUTO_ORDER_CANCEL_V002: gm_order row is already locked; order-row locking is
     // the serialization point for CS cancellation and final pre-payment validation.
     // Only unclaimed/queued jobs and demonstrably unplaced orders qualify for
     // immediate cancellation. Active, unknown or already placed orders NEVER do.
     let preDispatchDecision='NOT_APPLICABLE';
     if(requestedAction==='direct_cancel'){
-      const ao=(await client.query(`SELECT auto_order_no,order_status,process_status,mall_order_no
+      const ao=(await client.query(`SELECT auto_order_no,order_status,process_status,mall_order_no,ordered_item_count
         FROM gm_auto_order WHERE order_no=$1 ORDER BY auto_order_no FOR UPDATE`,[orderNo])).rows;
       const autoNos=ao.map(x=>x.auto_order_no);
       const workRows=autoNos.length?(await client.query(`SELECT work_id,work_status
@@ -371,6 +389,10 @@ async function action(pool, options){
       // RUNNING and PAYMENT_WAITING may represent a submitted order with delayed reporting.
       const uncertain=ao.some(x=>!['','WAIT_PAYMENT','READY','PENDING','CANCELLED'].includes(upper(x.process_status)) || !['','NOT_ORDERED','CANCELLED'].includes(upper(x.order_status))) || workRows.some(x=>['RUNNING','PAYMENT_WAITING','COMPLETED'].includes(upper(x.work_status)));
       const unsafeSeller=!['READY_TO_ORDER','ORDERED'].includes(upper(rows[0].seller_status||'READY_TO_ORDER')) || (!ao.length && upper(rows[0].seller_status)==='ORDERED');
+      if(approval||draft){
+        if(outbound||uncertain||unsafeSeller||ao.some(x=>Number(x.ordered_item_count)!==0)||draft&&ao.length)
+          throw Error('dispatch_review_required');
+      }
       if(outbound||uncertain||unsafeSeller){
         actionName='cancel_request';
         preDispatchDecision=outbound?'MALL_ORDER_EXISTS':uncertain?'RUNNER_OR_PAYMENT_UNCERTAIN':'SELLER_STATUS_UNCERTAIN';
@@ -380,7 +402,8 @@ async function action(pool, options){
       }
       console.log('[GM_PRE_DISPATCH_CANCEL_DECISION_V002]',JSON.stringify({order_no:orderNo,decision:preDispatchDecision,auto_orders:ao.length,works:workRows.length}));
     }
-    if(requestedAction==='direct_cancel') assertAllowed(normalized,'direct_cancel');
+    if(approval)preDispatchDecision='ADMIN_VERIFIED';
+    else if(requestedAction==='direct_cancel') assertAllowed(normalized,'direct_cancel');
     else assertAllowed(normalized,actionName);
     let selectedItems=null;
     if(['exchange_request','return_request'].includes(actionName)){
@@ -419,6 +442,8 @@ async function action(pool, options){
     let refundResult=null;
     const plan=['direct_cancel','cancel_request'].includes(actionName)?await cancelRefund.split(client,rows[0]):null;
     const paidForRefund=!!(plan&&(plan.cash||plan.deposit||plan.points));
+    if(draft&&paidForRefund)throw Error('draft_payment_found');
+    if(approval)await require('./unpaid_review').checkLedger(client,rows[0],plan,approval);
     const method=plan?cancelRefund.destination(plan,refundMethod):null;
     let sql = '';
     let params = [memberId, orderNo];
