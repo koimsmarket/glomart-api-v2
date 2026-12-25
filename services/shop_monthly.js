@@ -44,16 +44,17 @@ async function closeMonth(pool,recipient,month,review){
   const kind=check.rows[0].seller_kind;
   const rows=(await db.query(`SELECT c.amount,c.kind,c.earned_month=date_trunc('month',o.purchase_confirmed_at)::date AS same_month,o.order_status,o.cs_status,o.shipping_status,o.payment_status,o.cancel_status,
     o.purchase_confirmed_yn,o.customer_status,o.seller_status,i.item_order_status,i.item_shipping_status,
-    a.seller_id FROM gm_shop_commission_line c JOIN gm_order o USING(order_no)
+    f.payer_id,a.seller_id FROM gm_shop_commission_line c JOIN gm_order o USING(order_no)
     JOIN gm_order_item i ON i.order_no=c.order_no AND i.pi_ii_vi=c.line_id
     JOIN gm_order_shop_attribution a ON a.order_no=c.order_no AND a.buyer=o.member_id
+    LEFT JOIN gm_dispatch_fee_line f ON f.order_no=c.order_no AND f.line_id=c.line_id
     WHERE c.recipient=$1 AND c.earned_month=$2 FOR UPDATE OF c,o,i,a`,args)).rows;
   const count=await db.query('SELECT count(*) AS n FROM gm_shop_commission_line WHERE recipient=$1 AND earned_month=$2',args);
   if(!rows.length||rows.length!==Number(count.rows[0].n))throw Error('incomplete commission ledger');
   const {stage}=require('./shop_sales_summary');
   let total=0;
   for(const row of rows){
-   if(!row.same_month||stage(row)!=='confirmed'||row.kind==='margin'&&row.seller_id!==recipient)throw Error('commission review required');
+   if(!row.same_month||stage(row)!=='confirmed'||(row.kind==='margin'&&row.seller_id!==recipient)||(row.kind==='dispatch'&&row.payer_id!==recipient))throw Error('commission review required');
    total+=Number(row.amount);
   }
   if(review?.recipient!==recipient||review?.month!==month||review?.kind!==kind)throw Error('tax review required');

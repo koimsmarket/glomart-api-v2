@@ -13,7 +13,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  CREATE TABLE gm_order_item(order_no text,pi_ii_vi text,mall_code text,product_url text,created_at timestamp);
  CREATE TABLE gm_order(order_no text primary key,member_id text,payment_status text,order_status text,customer_status text,seller_status text,
  receiver_name text,receiver_mobile text,receiver_phone text,receiver_safe_phone text,receiver_zipcode text,receiver_address1 text,receiver_address2 text,delivery_memo text);`);
- for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','164_manual_dispatch','167_dispatch_assignment','167_dispatch_assignment'])
+ for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','164_manual_dispatch','167_dispatch_assignment','167_dispatch_assignment','168_dispatch_auto','168_dispatch_auto'])
   await db.exec(fs.readFileSync('migrations/'+f+'.sql','utf8').replace(/^\uFEFF/,''));
  const grant={member:b.id,shop:'AG000002',kind:'BUSINESS',enabled:true};
  await assert.rejects(call(b,'grant',grant),/권한/);
@@ -112,7 +112,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  p.login='correct';
  change.before=(await view()).profile;
  change.login='updated';
- const finish={...p,job:j.id,vendor:'A-123',cost:2000};
+ const finish={...p,payer:'AG000001',job:j.id,vendor:'A-123',cost:2000};
  await assert.rejects(call(h,'done',finish),/작업/);
  await db.exec("UPDATE gm_order SET customer_status='CANCEL_REQUESTED' WHERE order_no='a'");
  await assert.rejects(call(h,'verify',finish),/작업/);

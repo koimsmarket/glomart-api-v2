@@ -1,0 +1,40 @@
+'use strict';
+// Only known navigation controls. Never save an address, submit a form or press a payment control.
+function checkoutStep(spec,step,login){
+ const u=new URL(location.href),cp=spec.mall==='CPKR';
+ const many=selector=>Array.from(document.querySelectorAll(selector)).filter(e=>e.getClientRects().length&&!e.disabled&&getComputedStyle(e).visibility!=='hidden');
+ const only=selector=>{const list=many(selector);return list.length===1?list[0]:null;};
+ const button=(selector,pattern)=>{
+  const el=only(selector);
+  if(!el||!pattern.test(el.innerText.trim())||el.closest('form')||el.getAttribute('aria-disabled')==='true')return {};
+  if(el.tagName==='A'){
+   const target=new URL(el.href,u);
+   if(target.protocol!=='https:'||target.hostname!==u.hostname||/pay|submit|confirmPurchase/i.test(target.pathname))return {};
+  }else if(el.tagName!=='BUTTON'||el.type!=='button')return {};
+  el.click();return {ok:true};
+ };
+ if(!login||u.protocol!=='https:'||u.port||!(cp?['www.coupang.com','order.coupang.com','mc.coupang.com']:['www.aliexpress.com','ko.aliexpress.com','trade.aliexpress.com']).includes(u.hostname))return {};
+ const user=only('[data-login-id],[data-testid="account-email"],.user-email');
+ if(!user||(user.dataset.loginId||user.innerText).trim().toLowerCase()!==login.toLowerCase())return {};
+ if(step==='open'){
+  if(cp?(u.hostname!=='www.coupang.com'||u.pathname.replace(/\/$/,'')!=='/vp/products/'+spec.product||u.searchParams.getAll('itemId').join(',')!==spec.id||u.searchParams.getAll('vendorItemId').join(',')!==spec.vendor):u.pathname!=='/item/'+spec.product+'.html')return {};
+  if(Number(only('input[name="quantity"],input.prod-quantity__input,input[class*="quantity"],[class*="quantity"] input,[class*="number-picker"] input')?.value)!==spec.quantity)return {};
+  return button(cp?'button.prod-buy-btn,a.prod-buy-btn,[data-button-name="buyNow"]':'button[data-pl="buy-now"],button[class*="buy-now"]',/^(바로\s*구매|Buy now|주문서로 이동)$/i);
+ }
+ if(!/\/(checkout|order|orders|confirmOrder|p\/trade|transaction)([/.]|$)/i.test(u.pathname))return {};
+ const line=only('[data-product-id][data-quantity]');
+ if(!line||line.dataset.productId!==spec.product||Number(line.dataset.quantity)!==spec.quantity)return {};
+ if(cp?(line.dataset.vendorItemId!==spec.vendor||line.dataset.itemId!==spec.id):spec.option&&line.dataset.option!==spec.option)return {};
+ if(step==='quote'){
+  const total=only('[data-testid="total-payment-amount"],#totalPaymentAmount,.total-payment-amount');
+  const value=total?.innerText.trim();
+  if(!/^(?:₩\s*\d[\d,]*|\d[\d,]*\s*원)$/.test(value)||!/^\d+$|^\d{1,3}(,\d{3})+$/.test(value.replace(/[₩원\s]/g,'')))return {};
+  const cost=Number(value.replace(/\D/g,''));
+  return Number.isSafeInteger(cost)&&cost>0?{cost}:{};
+ }
+ const form=only('#addressBookRecipient,#addressbookRecipient,input[name="recipientName"],input[name="contactPerson"],input[name="contactName"],input[name="fullName"]');
+ if(form)return {ok:true};
+ if(step==='address')return button('button[data-testid="add-address"],button.addressbook__button--add,button[data-action="add-address"]',/^(새 배송지 추가|배송지 추가|Add new address)$/i);
+ return {};
+}
+if(typeof module!=='undefined')module.exports=checkoutStep;

@@ -51,6 +51,7 @@ async function refresh(action,body){
    add(panel,'small','배정 후 담당자가 발주센터에 로그인해 시작합니다. 다른 샵을 선택하면 그 담당자에게 발주에 필요한 배송지가 제공됩니다.');
   }
   management(await api('admin'));
+  showPolicy(await api('policy'));
   msg.textContent=action==='assign'?'담당자 배정을 저장했습니다.':action?'변경 사항을 저장했습니다.':'';
  }catch(e){msg.textContent=e.message;}
  finally{busy=false;}
@@ -58,6 +59,17 @@ async function refresh(action,body){
 function management(data){
  $('admin').hidden=false;
  const root=$('management');
+ add(root,'h2','대금 부담 사업자 확인 · '+data.pending.length+'건');
+ for(const r of data.pending){
+  const row=add(root,'div',[r.order_no,r.vendor_no,r.cost+'원','판매 '+(r.sales_shop||'미지정'),'배정 '+r.assigned_shop,'담당 '+r.operator_id,'대금 '+shop(r.payer_shop)].join(' · '),'row');
+  btn(row,'증빙 확인',()=>{
+   const evidence=prompt('실제 대금 부담 사업자가 '+shop(r.payer_shop)+'인지 대조한 근거를 입력하세요. 카드번호 등 개인정보는 제외하세요.');
+   if(evidence&&confirm('대금 부담 사업자를 '+shop(r.payer_shop)+'으로 확정할까요?'))refresh('payerConfirm',{job:r.job_id,order:r.order_no,payer:r.payer_shop,confirmed:true,evidence});
+  });
+ }
+ add(root,'h2','월별 발주 실적 · 최근 100개 집계');
+ add(root,'small','발주 완료 기록일 기준 · 대금 부담 확정 건수 및 공급처 결제액입니다. 취소·환불 차감 전입니다.');
+ for(const r of data.stats)add(root,'div',[r.month,'대금 '+shop(r.payer_shop),'담당 '+r.operator_id,r.n+'건',Number(r.cost).toLocaleString()+'원'].join(' · '),'row');
  add(root,'h2','담당자');
  for(const g of data.grants){
   const row=add(root,'div',[shop(g.shop),g.member_id,g.kind==='HQ'?'본사 지정':'등록사업자',g.enabled?'승인':'중지'].join(' · '),'row');
@@ -72,11 +84,15 @@ function management(data){
  add(root,'h2','진행 중 · '+data.jobs.length+'건');
  for(const j of data.jobs){
   const row=add(root,'div',[j.order_no,shop(j.shop),mall(j.mall),j.member_id,'#'+j.profile_id,j.state==='VERIFY'?'결제 결과 확인 필요':'상품 확인 중'].join(' · '),'row');
-  if(j.state==='VERIFY')btn(row,'기결제 확인 기록',()=>{
+  if(j.state==='VERIFY'){
+   const sel=add(row,'select','');add(sel,'option','실제 대금 부담 사업자 선택').value='';
+   for(const p of data.payers)add(sel,'option',shop(p.shop)).value=p.shop;
+   btn(row,'기결제 확인 기록',()=>{
+   if(!sel.value)return sel.focus();
    if(prompt('공급처에서 이미 결제한 내역을 대조한 경우에만 글로마트 주문번호를 입력하세요.')!==j.order_no)return;
    const vendor=prompt('공급처 주문번호'),cost=Number(prompt('실제 결제액(원)')),reason=prompt('대조 근거를 적어 주세요. 개인정보는 제외하세요.');
-   if(reason&&vendor&&cost&&confirm(vendor+' · '+cost+'원 발주 완료를 기록할까요?'))refresh('reconcile',{job:j.id,profile:j.profile_id,order:j.order_no,confirmed:true,vendor,cost,reason});
-  });
+   if(reason&&vendor&&cost&&confirm(vendor+' · '+cost+'원 발주 완료를 기록할까요?'))refresh('reconcile',{payer:sel.value,job:j.id,profile:j.profile_id,order:j.order_no,confirmed:true,vendor,cost,reason});
+  });}
   btn(row,'미발주 확인 후 해제',()=>{
    if(prompt('담당자의 작업 중단과 공급처 미주문을 모두 확인한 경우에만 글로마트 주문번호를 입력하세요.')!==j.order_no)return;
    const reason=prompt('미발주 확인 근거를 적어 주세요. 개인정보는 제외하세요.');
@@ -88,3 +104,20 @@ $('approval').onsubmit=e=>{e.preventDefault();const b=Object.fromEntries(new For
 $('refresh').onclick=()=>refresh();
 window.addEventListener('pagehide',()=>{$('work').replaceChildren();$('management').replaceChildren();});
 window.addEventListener('pageshow',()=>refresh());
+
+function showPolicy({policy:p,alerts,failed}){
+ const f=$('settings'),e=f.elements,out=$('alerts');
+ e.enabled.checked=p.enabled;e.minutes.value=p.minutes;e.margin.value=(p.margin_bp/100).toFixed(2);
+ e.parents.value=Object.entries(p.parents).map(x=>x.join(' ')).join('\n');
+ f.querySelector('button').disabled=false;
+ f.onsubmit=ev=>{
+  ev.preventDefault();
+  const pairs=e.parents.value.trim().split(/\n/).filter(x=>x.trim()).map(x=>x.trim().split(/\s+/));
+  if(pairs.some(x=>x.length!==2)||new Set(pairs.map(x=>x[0])).size!==pairs.length)return alert('하위 샵별로 상위 등록샵을 한 곳만 입력하세요.');
+  if(confirm(e.enabled.checked?'신규 결제 건과 기존 자동 대기 건을 처리합니다. 결제는 직접 합니다. 설정을 저장할까요?':'자동 준비를 중지하고 설정을 저장할까요?'))
+   refresh('policy',{save:true,enabled:e.enabled.checked,minutes:Number(e.minutes.value),margin_bp:Math.round(Number(e.margin.value)*100),parents:Object.fromEntries(pairs),revision:p.revision});
+ };
+ out.replaceChildren();
+ add(out,'h2','자동 준비 현황 · 동기화 확인 필요 '+failed+'건');
+ for(const a of alerts)add(out,'div',[a.order_no,a.member_id,a.state==='VERIFY'?'결제 결과 확인 필요':a.note,a.quote&&Number(a.quote).toLocaleString()+'원'].filter(Boolean).join(' · '),'row');
+}

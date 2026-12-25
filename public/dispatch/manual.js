@@ -24,6 +24,7 @@ async function refresh(action,body){
  if(busy)return;
  busy=true;$('msg').textContent='확인 중…';reset();
  try{
+  if(action==='logout'||action==='login')armed=null;
   if(action)await api(action,body);
   const me=await api('identity');
   const params=new URL(location.href).searchParams;
@@ -41,7 +42,7 @@ async function refresh(action,body){
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
   render(view,profiles.length,selected?order:null);
   if(!selected)orderList(view.shop);
-  $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다.':'';
+  $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다. 내 배정 주문에서 대금 부담 확정 여부를 확인하세요.':'';
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
  finally{busy=false;}
 }
@@ -156,6 +157,7 @@ function orderList(code){
    for(const o of data.orders){
     const row=add(list,'div','','orderLine');
     add(row,'strong',o.order_no+' · '+labels[o.stage]);
+    add(row,'small','판매 '+(o.sales_shop?shop(o.sales_shop):'미지정')+' · 배정 '+shop(o.assigned_shop)+' · 담당 '+o.operator_id+' · 대금 부담 '+(o.payer_shop?shop(o.payer_shop)+(o.confirmed_at?' (확정)':' (본사 확인 중)'):'미확정'));
     add(row,'small',[new Date(o.ordered_at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),Number(o.total_payment_price).toLocaleString('ko-KR')+'원',o.payment_status,o.order_status].filter(Boolean).join(' · '));
     for(const i of o.products||[])add(row,'div',[['CPKR','ALKR'].includes(i.mall)?mall(i.mall):i.mall,i.name,i.option,'수량 '+i.quantity].filter(Boolean).join(' · '));
    }
@@ -167,7 +169,7 @@ function orderList(code){
  f.onsubmit=e=>{e.preventDefault();load();};filter.onchange=()=>load();
  load();
 }
-function render({shop:code,profile:p,queue,job:j,delivery,items},count,order){
+function render({shopRunner,salesShop,payers,automation,shop:code,profile:p,queue,job:j,delivery,items},count,order){
  const root=add($('work'),p?'section':'details','');
  root.id='dispatchPanel';
  if(!p)root.open=!count;
@@ -181,6 +183,7 @@ function render({shop:code,profile:p,queue,job:j,delivery,items},count,order){
   for(const k of ['CPKR','ALKR'])add(select,'option',mall(k)).value=k;
   return;
  }
+ if(!order&&!new URL(location.href).searchParams.has('demo'))autoControls(root,p,shopRunner);
  add(root,'p',[p.pc,p.profile,mall(p.mall),p.login].join(' · '));
  const link=add(root,'a',mall(p.mall)+' 새 탭에서 열기');
  link.href=p.mall==='CPKR'?'https://www.coupang.com/':'https://www.aliexpress.com/';link.target='_blank';link.rel='noopener noreferrer';
@@ -206,6 +209,7 @@ function render({shop:code,profile:p,queue,job:j,delivery,items},count,order){
   return;
  }
  add(root,'h3',j.order_no+' · '+(j.state==='VERIFY'?'결제 결과 확인 필요':'상품 확인 중'));
+ add(root,'p','판매 샵 '+(salesShop?shop(salesShop):'미지정')+' · 발주 배정 '+shop(j.shop)+' · 담당자 '+j.member_id+' · 대금 부담 사업자 미확정');
  if(!delivery){add(root,'p','주문 상태 변경으로 처리가 중지됐습니다. 추가 결제 없이 본사에 문의하세요.');return;}
  for(const i of items)add(root,'div',[i.product_name,i.option_name,i.option_value,i.quantity+'개','참고 판매가 '+Number(i.mall_sale_price).toLocaleString('ko-KR')+'원',i.pi_ii_vi,i.source_uid].filter(Boolean).join(' · '),'row');
  add(root,'p',Object.values(delivery).filter(Boolean).join(' '));
@@ -213,12 +217,22 @@ function render({shop:code,profile:p,queue,job:j,delivery,items},count,order){
  if(j.state==='CHECKING'){
   add(root,'small','Chrome의 Glomart 발주 도우미에서 상품을 선택하고, 주문서의 새 배송지 화면에서 도우미를 다시 여세요.');
   add(root,'p','공급처 계정과 상품, 옵션, 수량, 배송지, 가격을 확인하세요. 아직 결제하지 마세요.');
-  btn(root,'결제 직전 주문 상태 재확인',()=>confirm('공급처 정보와 주문이 일치합니까? 결제는 공급처에서 직접 진행합니다.')&&refresh('verify',args));
+  if(automation)add(root,'h3',automation.note+(automation.quote?' · '+Number(automation.quote).toLocaleString()+'원':''));
+  btn(root,'결제 직전 주문 상태 재확인',()=>{
+   if(!confirm('공급처 계정, 전체 상품과 배송지가 일치합니까? 결제는 공급처에서 직접 진행합니다.'))return;
+   const cost=automation?Number(prompt('최종 결제 총액을 원 단위로 확인하세요.',automation.quote||'')):undefined;
+   if(!automation||cost>0)refresh('verify',{...args,cost});
+  });
  }else{
   add(root,'p','먼저 공급처 주문 내역을 확인하세요. 이미 결제했거나 결과가 불분명하면 다시 결제하지 마세요. 주문 전체를 한 번에 결제한 뒤 실제 결과를 기록하세요.');
-  form(root,{vendor:'공급처 주문번호',cost:'실제 결제액(원)'},'발주 완료 기록',data=>{
-   if(confirm(data.vendor+' · '+data.cost+'원 결제를 확인했습니까?'))refresh('done',{...args,vendor:data.vendor,cost:Number(data.cost)});
+  const f=form(root,{vendor:'공급처 주문번호',cost:'실제 결제액(원)'},'발주 완료 기록',data=>{
+   if(confirm('대금 부담 '+shop(data.payer)+' · '+data.vendor+' · '+data.cost+'원 결제를 확인했습니까?'))refresh('done',{...args,vendor:data.vendor,cost:Number(data.cost)});
   });
+  const label=add(f,'label','실제 대금 부담 사업자'),select=add(label,'select','');
+  f.prepend(label);select.name='payer';select.required=true;
+  add(select,'option','결제 증빙과 대조 후 선택').value='';
+  for(const x of payers||[])add(select,'option',shop(x.shop)).value=x.shop;
+  add(root,'small','소속과 다른 사업자가 대금을 부담하면 본사 확인 후 실적에 반영됩니다.');
  }
 }
 $('login').onsubmit=e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.target));e.target.reset();refresh('login',b);};
@@ -226,3 +240,57 @@ $('login').onsubmit=e=>{e.preventDefault();const b=Object.fromEntries(new FormDa
 $('refresh').onclick=()=>refresh();
 window.addEventListener('pagehide',reset);
 window.addEventListener('pageshow',()=>refresh());
+
+let armed=null,checking=false,runningJob=null;
+function autoControls(root,p,shopRunner){
+ const key=JSON.stringify([p.id,p.login,p.mall]);
+ if(armed&&armed!==key)armed=null;
+ const controls=add(root,'div','','row'),line=add(controls,'span',shopRunner?'샵 우선 준비':'본사 모니터링 · 인계 대기');
+ const preference='gm_auto168_'+p.id;
+ const supported=()=>document.documentElement.hasAttribute('data-dispatch-168');
+ const start=()=>{
+  if(controls.isConnected&&supported()&&shopRunner&&!armed&&localStorage.getItem(preference)!=='off'){
+   armed=key;draw();poll();
+  }
+ };
+ const toggle=add(controls,'button','');
+ const draw=()=>{toggle.textContent=armed?'자동 준비 중지':'이 계정 자동 준비 시작';};
+ draw();
+ const args={profile:p.id,login:p.login};
+ toggle.onclick=async()=>{
+  if(armed){
+   localStorage.setItem(preference,'off');armed=null;draw();line.textContent='중지됨';
+   try{await api('poll',{...args,stop:true});}catch(e){line.textContent=e.message;}
+   return;
+  }
+  if(!document.documentElement.hasAttribute('data-dispatch-168'))return alert('발주 도우미 1.1.0을 다시 로드하세요.');
+  if(!confirm(mall(p.mall)+'에서 '+p.login+' 계정으로 로그인했습니까? 이 탭을 열어 두면 배정된 상품과 배송지를 준비합니다. 결제는 직접 합니다.'))return;
+  if(window.Notification&&Notification.permission==='default')Notification.requestPermission().catch(()=>{});
+  localStorage.removeItem(preference);armed=key;draw();poll();
+ };
+ const poll=async()=>{
+  if(!controls.isConnected||armed!==key||checking||runningJob)return;
+  checking=true;
+  try{
+   const data=await api('poll',args);
+   if(data.disabled){armed=null;line.textContent='본사 자동발주 중지';draw();return;}
+   if(data.jobId){
+    if(armed!==key){await refresh();return;}
+    runningJob=String(data.jobId);
+    line.textContent='상품 준비 중';
+    window.dispatchEvent(new CustomEvent('gm-prepare',{detail:runningJob}));
+    setTimeout(()=>{if(runningJob===String(data.jobId)){runningJob=null;refresh();}},120000);
+   }else line.textContent=data.busy?'진행 건 완료 후 다음 주문을 준비합니다.':'배정 주문 대기 중';
+  }catch(e){armed=null;draw();line.textContent=e.message;}
+  finally{checking=false;}
+ };
+ const timer=setInterval(()=>{if(!controls.isConnected)clearInterval(timer);else poll();},15000);
+ if(armed)poll();else if(shopRunner){start();setTimeout(start,1500);}
+}
+window.addEventListener('gm-prepared',async e=>{
+ if(!runningJob||e.detail!==runningJob)return;
+ runningJob=null;await refresh();
+ document.title='발주 확인 필요 | Glomart';
+ if(window.Notification&&Notification.permission==='granted')new Notification('글로마트 발주 준비 결과를 확인하세요.',{tag:'gm-dispatch-'+e.detail});
+});
+window.addEventListener('pagehide',()=>{armed=null;});

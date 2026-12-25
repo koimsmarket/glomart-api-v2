@@ -11,6 +11,7 @@
   if(!rates||Object.keys(rates).length!==fields.length)throw Error('수수료 항목을 확인하세요.');
   const values=fields.map(k=>bp(rates[k]));
   const common=values.slice(0,6).reduce((a,b)=>a+b,0);
+  if(values[6]<values[7])throw Error('판매와 발주 합계는 판매 기본 이상이어야 합니다.');
   if(common+Math.max(values[6],values[7])>10000)throw Error('수수료 합계가 100%를 초과합니다.');
   return rates;
  }
@@ -33,7 +34,7 @@
  }
  if(typeof module!=='undefined'&&module.exports){module.exports={defaults,validate,preview,sellerShare};return;}
  const el=id=>document.getElementById(id);
- const labels=['추천 1단계','추천 2단계','추천 3단계','추천 4단계','추천 5단계','스마트핏','사업자 등록','미등록'];
+ const labels=['추천 1단계','추천 2단계','추천 3단계','추천 4단계','추천 5단계','스마트핏','판매+발주 합계','판매 기본'];
  const key='shop_commission_draft';
  function values(){return Object.fromEntries(fields.map(k=>[k,el('rate_'+k).value]));}
  function calculate(){
@@ -43,9 +44,9 @@
    const rows=preview(values(),el('gmGpayRewardPercent').value,Number(el('commissionPaid').value));
    seller.textContent=['business','individual'].map((k,i)=>{
     const share=sellerShare(values(),Number(el('commissionPaid').value),k,true);
-    return (i?'미등록 ':'사업자 등록 ')+share.total.toLocaleString('ko-KR')+'원';
+    return (i?'판매만 ':'판매+발주 ')+share.total.toLocaleString('ko-KR')+'원';
    }).join(' / ');
-   out.textContent=rows.map((r,i)=>(i?'미등록 ':'사업자 등록 ')+r.percent+'% · '+r.amount.toLocaleString('ko-KR')+'원').join(' / ');
+   out.textContent=rows.map((r,i)=>(i?'판매만 ':'판매+발주 ')+r.percent+'% · '+r.amount.toLocaleString('ko-KR')+'원').join(' / ');
   }catch(e){out.textContent=e.message;}
  }
  window.paintCommissionDraft=items=>{

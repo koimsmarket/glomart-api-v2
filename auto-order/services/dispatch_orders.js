@@ -8,6 +8,8 @@ module.exports=async function listOrders(rows,shop,id,b){
  const orders=await rows(`
  WITH scoped AS (
  SELECT g.order_no,g.ordered_at,g.payment_status,a.actual_payment_amount AS total_payment_price,
+ coalesce(j.member_id,d.member_id) operator_id,coalesce(j.shop,d.shop) assigned_shop,
+ r.payer_shop,r.confirmed_at,coalesce(r.sales_shop,t.shop) sales_shop,
  g.order_status,a.mall_code,a.auto_order_no,
  CASE WHEN upper(concat_ws(' ',g.customer_status,g.seller_status,g.order_status,g.payment_status)) ~ 'CANCEL|RETURN|REFUND|EXCHANGE'
    OR a.cancel_status<>'NONE' OR a.return_status<>'NONE' OR a.exchange_status<>'NONE' THEN 'CS'
@@ -20,6 +22,8 @@ module.exports=async function listOrders(rows,shop,id,b){
  JOIN gm_order g ON g.order_no=a.order_no
  LEFT JOIN gm_dispatch_assignment d ON d.work_id=w.work_id
  LEFT JOIN gm_dispatch_job j ON j.work_id=w.work_id AND j.state<>'RELEASED'
+ LEFT JOIN gm_dispatch_result r ON r.job_id=j.id
+ LEFT JOIN gm_order_shop_attribution t ON t.order_no=g.order_no
  WHERE w.work_type='ORDER' AND ((j.member_id=$2 AND j.shop=$1)
  OR (j.id IS NULL AND d.member_id=$2 AND d.shop=$1 AND w.admin_id=$2))
  AND coalesce(g.order_status,'') NOT IN ('DRAFT','PENDING_DETAIL')

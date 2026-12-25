@@ -373,13 +373,13 @@ async function ingestOrder(pool, orderNo, meta){
           const itemTax = splitTaxIncludedAmount(purchaseGross(row), itemTaxType);
           await client.query(`
             INSERT INTO gm_auto_order_item (
-              auto_order_no,order_no,pi_ii_vi,mall_code,source_uid,product_url,
+              auto_order_no,order_no,pi_ii_vi,mall_code,source_uid,product_url,original_line,
               product_name,option_name,option_value,
               quantity,ordered_quantity,mall_sale_price,product_amount,
               tax_type,supply_amount,vat_amount,
               item_order_status,process_status,created_at,updated_at
             ) VALUES (
-              $1,$2,$3,$4,$5,$16,$6,$7,$8,$9,0,$10,$11,$12,$13,$14,
+              $1,$2,$3,$4,$5,$16,$17,$6,$7,$8,$9,0,$10,$11,$12,$13,$14,
               'NOT_ORDERED',$15,now(),now()
             )
           `,[
@@ -398,7 +398,7 @@ async function ingestOrder(pool, orderNo, meta){
             itemTax.supply_amount,
             itemTax.vat_amount,
             workTarget,
-            clean(row.product_url)||null
+            clean(row.product_url)||null,clean(row.pi_ii_vi)||null
           ]);
           itemsWritten += 1;
         }
@@ -583,7 +583,9 @@ async function listControlTower(pool, opts){
       w.work_type,
       w.work_status,
       w.priority,
-      w.admin_id,
+      coalesce(j.member_id,w.admin_id) AS admin_id,j.cost AS supplier_cost,j.state AS dispatch_state,prep.note AS preparation,
+      coalesce(j.shop,d.shop) AS assigned_shop,r.payer_shop,r.confirmed_at AS payer_confirmed_at,
+      coalesce(r.sales_shop,t.shop) AS sales_shop,
       w.mall_account_id,
       w.lock_admin_id,
       w.lock_mall_account_id,
@@ -601,6 +603,11 @@ async function listControlTower(pool, opts){
       ORDER BY x.work_id DESC
       LIMIT 1
     ) w ON TRUE
+    LEFT JOIN gm_dispatch_assignment d ON d.work_id=w.work_id
+    LEFT JOIN gm_dispatch_job j ON j.work_id=w.work_id AND j.state<>'RELEASED'
+    LEFT JOIN gm_dispatch_auto prep ON prep.job_id=j.id
+    LEFT JOIN gm_dispatch_result r ON r.job_id=j.id
+    LEFT JOIN gm_order_shop_attribution t ON t.order_no=a.order_no
     LEFT JOIN LATERAL (
       SELECT string_agg(NULLIF(product_name,''),' / ' ORDER BY auto_order_item_id) AS product_names
       FROM gm_auto_order_item ai

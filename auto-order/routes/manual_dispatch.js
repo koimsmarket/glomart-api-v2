@@ -27,7 +27,7 @@ router.post('/:action',async(req,res)=>{
   }
   let s=sessions.get(key);
   // A valid HQ cookie never substitutes for an operator login.
-  if(['selection','assign','admin','grant','disable','release','reconcile'].includes(action)){
+  if(['payerConfirm','policy','selection','assign','admin','grant','disable','release','reconcile'].includes(action)){
    check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
    db=await pool.connect();
    await db.query('BEGIN');
@@ -66,6 +66,10 @@ router.post('/:action',async(req,res)=>{
   await db.query('BEGIN');
   const data=await run(db,actor,action,b);
   await db.query('COMMIT');
+  if(action==='poll'&&!b.stop&&!data.disabled&&sessions.get(key)===s&&s.exp>Date.now()&&s.exp<Date.now()+1800000){
+   s.exp=Date.now()+3600000;
+   set(res,'session',cookie(req,'session'),3600);
+  }
   return res.json({...data,ok:true});
  }catch(e){
   if(db)await db.query('ROLLBACK').catch(()=>{});

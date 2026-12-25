@@ -59,6 +59,7 @@ test('KST order report, CS isolation and month close once',async()=>{
  update gm_order_shop_attribution set state='assigned',shop='AG000001',seller_id='A',purchase_id='1',captured_at='2024-12-31 15:00Z';
  update gm_order_shop_attribution set shop='AG000002',seller_id='B',purchase_id='2' where order_no='second';
  update gm_order set point_used_amount=1000 where order_no='second';`);
+ for(const prefix of ['101','164','167','168','169','169'])await sql(prefix);
  assert.equal((await contact(db,'customer','first')).seller_id,'A');
  assert.equal((await contact(db,'other','second')).seller_id,'B');
  assert.equal(await contact(db,'A','first'),null);
@@ -107,5 +108,29 @@ test('KST order report, CS isolation and month close once',async()=>{
  assert.equal((await wallet.balance(db,'A')).available,214719);
  await assert.rejects(closeMonth(pool,'A','2099-01'),/month open/);
  await assert.rejects(db.exec("delete from gm_shop_commission_line where recipient='A'"),/closed/);
+ await db.exec(`insert into gm_member(member_id) values('C');
+ insert into gm_shop_seller_terms values ('AG000003','C','business','2024-01-01');
+ insert into gm_order(order_no,member_id,order_status,payment_status,purchase_confirmed_yn,total_product_price,purchase_confirmed_at)
+ values('split','customer','ordered','paid','Y',100000,'2025-03-01'),('same','customer','ordered','paid','Y',100000,'2025-03-01');
+ insert into gm_order_item values ('split','p','ordered','delivered',100000),('same','p','ordered','delivered',100000);
+ update gm_order_shop_attribution set state='assigned',shop='AG000002',seller_id='B',purchase_id='4',captured_at='2025-03-01' where order_no IN ('split','same');
+ insert into gm_auto_order(auto_order_no,order_no,ordered_at,member_id,mall_code) select order_no,order_no,current_date,'customer','CPKR' from gm_order where order_no in ('split','same');
+ insert into gm_auto_order_work(auto_order_no,work_type,work_status) select auto_order_no,'ORDER','COMPLETED' from gm_auto_order;
+ insert into gm_auto_order_item(auto_order_no,order_no,mall_code,original_line,quantity,ordered_quantity,mall_order_no) select auto_order_no,order_no,'CPKR','p',1,1,order_no from gm_auto_order;
+ insert into gm_dispatch_profile(member_id,shop,mall,login,pc,profile,browser_hash) values('derzon','AG000001','CPKR','login','pc','test','h');
+ insert into gm_dispatch_job(work_id,profile_id,order_no,mall,shop,member_id,state,vendor_no,cost) select work_id,1,auto_order_no,'CPKR','AG000001','derzon','DONE',auto_order_no,90000 from gm_auto_order_work;
+ insert into gm_dispatch_result(job_id,sales_shop,assigned_shop,operator_id,operator_kind,payer_shop,recorded_by) select id,'AG000002','AG000001','derzon','HQ',case when order_no='same' then 'AG000002' else 'AG000003' end,'derzon' from gm_dispatch_job;`);
+ assert.equal(await prepareOrder(db,'split',new Map()),1);
+ assert.equal(+((await one("SELECT amount FROM gm_shop_commission_line WHERE order_no='split' AND recipient='B'")).amount),1700);
+ await db.exec("UPDATE gm_dispatch_result SET confirmed_by='HQ',confirmed_at=now()");
+ assert.equal(await prepareOrder(db,'split',new Map()),1);
+ assert.equal(await prepareOrder(db,'split',new Map()),0);
+ assert.equal(await prepareOrder(db,'same',new Map()),2);
+ assert.equal(+(await one("SELECT sum(amount) n FROM gm_shop_commission_line WHERE order_no='same' AND recipient='B'")).n,3300);
+ assert.equal(+(await one("SELECT sum(amount) n FROM gm_shop_commission_line WHERE order_no='split' AND recipient='C'")).n,1600);
+ assert.equal(+(await one("SELECT count(*) n FROM gm_shop_commission_line WHERE recipient='derzon'")).n,0);
+ assert.equal((await report(db,'C','AG000003','2025-03-01')).totals.confirmed.margin,1600);
+ assert.equal((await report(db,'B','AG000002','2025-03-01')).totals.confirmed.margin,5000);
+ assert.equal((await closeMonth(pool,'C','2025-03',{...b,month:'2025-03',recipient:'C',gross:1600})).withdrawable,1600);
  }finally{await db.close();}
 });

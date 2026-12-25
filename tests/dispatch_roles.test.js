@@ -14,5 +14,5 @@ test('HQ session permits management but cannot replace operator session even for
  const host='127.0.0.1:'+server.address().port;
  const post=action=>fetch('http://'+host+'/api/dispatch/'+action,{method:'POST',headers:{origin:'https://'+host,'Content-Type':'application/json'},body:'{}'});
  assert.equal((await post('admin')).status,200);
- for(const key of ['identity','orders','view','claim','bind','verify','done'])assert.equal((await post(key)).status,401);
+ for(const key of ['identity','orders','view','claim','poll','report','bind','verify','done'])assert.equal((await post(key)).status,401);
 });

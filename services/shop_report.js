@@ -4,14 +4,15 @@ const {sellerShare}=require('../public/builder/GM_COMMISSION_DRAFT');
 async function report(db,member,shop,day){
  if(!member||!/^AG\d{6,16}$/.test(shop)||typeof day!=='string'||!/^20\d\d-\d\d-\d\d$/.test(day)
   ||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day)return null;
- const {rows}=await db.query(`SELECT a.order_no,a.rates,o.order_status,o.payment_status,o.shipping_status,o.seller_status,
+ const {rows}=await db.query(`SELECT a.order_no,a.split_dispatch,coalesce(a.seller_id=$1 AND a.shop=$2 AND a.state='assigned',false) AS sold_here,(f.payer_id=$1 AND f.payer_shop=$2) AS funded_here,a.rates,o.order_status,o.payment_status,o.shipping_status,o.seller_status,
  o.customer_status,o.cs_status,o.cancel_status,o.purchase_confirmed_yn,o.total_product_price,o.point_used_amount,
  (SELECT t.seller_kind FROM gm_shop_seller_terms t WHERE t.shop=a.shop AND t.seller_id=a.seller_id
  AND t.effective_at<=a.captured_at ORDER BY effective_at DESC LIMIT 1) seller_kind,
  i.pi_ii_vi,i.product_amount,i.item_order_status,i.item_shipping_status
  FROM gm_order_shop_attribution a JOIN gm_order o ON o.order_no=a.order_no AND o.member_id=a.buyer
  LEFT JOIN gm_order_item i ON i.order_no=o.order_no
- WHERE a.state='assigned' AND a.seller_id=$1 AND a.shop=$2
+ LEFT JOIN gm_dispatch_fee_line f ON f.order_no=i.order_no AND f.line_id=i.pi_ii_vi
+ WHERE ((a.state='assigned' AND a.seller_id=$1 AND a.shop=$2) OR (a.split_dispatch AND EXISTS(SELECT FROM gm_dispatch_fee_line x WHERE x.order_no=a.order_no AND x.payer_id=$1 AND x.payer_shop=$2)))
  AND a.captured_at>=($3::date::timestamp AT TIME ZONE 'Asia/Seoul')
  AND a.captured_at<(($3::date+1)::timestamp AT TIME ZONE 'Asia/Seoul')
  ORDER BY a.order_no,i.pi_ii_vi`,[member,shop,day]);
@@ -35,12 +36,20 @@ async function report(db,member,shop,day){
    sum+=Number(line.product_amount);
    const cumulative=Number(BigInt(sum)*BigInt(gross-used)/BigInt(gross));
    const net=cumulative-allocated;allocated=cumulative;
+   if(!line.sold_here&&!line.funded_here)continue;
    const state=stage(line),bucket=totals[state];bucket.lines++;
    if(state==='excluded')continue;
-   bucket.sales+=net;
+   if(line.sold_here)bucket.sales+=net;
    if(state==='held')continue;
-   if(!line.seller_kind||!line.rates){bucket.unclassified++;continue;}
-   bucket.margin+=sellerShare(JSON.parse(line.rates),net,line.seller_kind,false).margin;
+   if(!line.rates||line.sold_here&&!line.seller_kind){bucket.unclassified++;continue;}
+   const rates=JSON.parse(line.rates);
+   if(line.sold_here)bucket.margin+=sellerShare(rates,net,line.split_dispatch?'individual':line.seller_kind,false).margin;
+   if(line.split_dispatch&&line.funded_here){
+    const fee=Math.floor(net*(Math.round(+rates.business*100)-Math.round(+rates.individual*100))/10000);
+    if(fee<0)throw Error('invalid dispatch rate');
+    bucket.margin+=fee;
+    bucket.dispatch=(bucket.dispatch||0)+fee;
+   }
   }
  }
  return {day,totals};

@@ -318,7 +318,10 @@ const pool = makePool();
   }
   await db.query('SELECT 1 FROM gm_dispatch_profile,gm_dispatch_job,gm_dispatch_log,gm_order_shop_attribution,gm_shop_seller_terms LIMIT 0');
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/167_dispatch_assignment.sql'),'utf8'));
-  console.log('[dispatch] 167 ready');
+  await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/168_dispatch_auto.sql'),'utf8'));
+  await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/169_dispatch_fee.sql'),'utf8'));
+  require('./auto-order/services/dispatch_auto').start(pool);
+  console.log('[dispatch] 168 ready');
  }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}
  finally{db.release();}
 })().catch(e=>console.error('[dispatch] schema check failed',e.code));
