@@ -154,6 +154,7 @@ function rowPayload(b){
     thumb_file_name:s(b.thumb_file_name||b.thumbFileName||b.thumb_url||b.thumbUrl||b.thumb_origin_url||b.thumbOriginUrl)
   };
 }
+const catalog=require('../services/basket_catalog');
 function selectSql(where){
   return `SELECT *, (mall_code || '_' || pi_ii_vi) AS product_uid FROM gm_basket ${where||''}`;
 }
@@ -336,8 +337,9 @@ router.get(['/api/basket','/api/gm/basket/list'], async (req,res)=>{
     // No Google call, no translation source write and no extra client API round trip.
     const basketLang=basketI18n.langOf(req.query&&req.query.gm_lang);
     const basketItems=r.rows.map(row=>Object.assign({},row));
+    if(req.query.catalog==='1')await catalog.quote(pool,basketItems);
     if(basketLang && basketItems.length){
-      const references=r.rows.map(row=>{
+      const references=basketItems.map(row=>{
         const mall=s(row.mall_code,'').toUpperCase();
         const pi=s(row.pi_ii_vi,'');
         // CPKR product identity is PID; OPTION identity is full PID_IID_VID.
@@ -373,6 +375,7 @@ router.get(['/api/basket','/api/gm/basket/list'], async (req,res)=>{
     }
 
     const jsonStarted=process.hrtime.bigint();
+    if(req.query.catalog==='1')res.set('Cache-Control','private, no-store');
     res.json({ok:true,items:basketItems,external_count});
     responseMs=Number(process.hrtime.bigint()-jsonStarted)/1e6;
   }
@@ -420,6 +423,19 @@ router.post('/api/gm/basket/order-pending', async (req,res)=>{
       );
       if(marked.rows.length!==keys.length){
         throw new Error(`pending_mark_mismatch:${marked.rows.length}/${keys.length}`);
+      }
+      if(b.catalog===1){
+        await catalog.quote(client,marked.rows);
+        if(!catalog.matches(marked.rows,b.expected)){
+          await client.query('ROLLBACK');
+          return res.status(409).json({ok:false,error:'BASKET_CATALOG_CHANGED'});
+        }
+        const priced=marked.rows.filter(r=>r.catalog_status==='available');
+        if(priced.length)await client.query(
+          `UPDATE gm_basket b SET amount=q.amount
+             FROM unnest($2::text[],$3::numeric[]) AS q(k,amount)
+            WHERE b.${owner.col}=$1 AND b.cart_item_key=q.k AND b.amount IS DISTINCT FROM q.amount`,
+          [owner.val,priced.map(r=>r.cart_item_key),priced.map(r=>r.amount)]);
       }
     }else if(action!=='clear'){
       throw new Error('unsupported action');
