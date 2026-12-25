@@ -187,6 +187,7 @@ function rowOwner(row){
 let __basketSchemaReady=false;
 async function ensureBasketSchema(pool){
   if(__basketSchemaReady) return;
+  await pool.query('ALTER TABLE gm_basket ADD COLUMN IF NOT EXISTS detail_verified_at TIMESTAMPTZ');
   // 개발 중 기존 gm_basket 테이블이 오래된 구조로 만들어진 경우를 원파일에서 직접 보강한다.
   // thumb_file_name은 파일명이 아니라 thumb_url과 같은 URL 저장 슬롯이다.
   await pool.query(`ALTER TABLE gm_basket ADD COLUMN IF NOT EXISTS mall_code TEXT NOT NULL DEFAULT 'CPKR'`);
@@ -337,7 +338,7 @@ router.get(['/api/basket','/api/gm/basket/list'], async (req,res)=>{
     // No Google call, no translation source write and no extra client API round trip.
     const basketLang=basketI18n.langOf(req.query&&req.query.gm_lang);
     const basketItems=r.rows.map(row=>Object.assign({},row));
-    if(req.query.catalog==='1')await catalog.quote(pool,basketItems);
+    if(req.query.catalog==='1')catalog.stamp(basketItems);
     if(basketLang && basketItems.length){
       const references=basketItems.map(row=>{
         const mall=s(row.mall_code,'').toUpperCase();
@@ -425,17 +426,11 @@ router.post('/api/gm/basket/order-pending', async (req,res)=>{
         throw new Error(`pending_mark_mismatch:${marked.rows.length}/${keys.length}`);
       }
       if(b.catalog===1){
-        await catalog.quote(client,marked.rows);
+        catalog.stamp(marked.rows);
         if(!catalog.matches(marked.rows,b.expected)){
           await client.query('ROLLBACK');
           return res.status(409).json({ok:false,error:'BASKET_CATALOG_CHANGED'});
         }
-        const priced=marked.rows.filter(r=>r.catalog_status==='available');
-        if(priced.length)await client.query(
-          `UPDATE gm_basket b SET amount=q.amount
-             FROM unnest($2::text[],$3::numeric[]) AS q(k,amount)
-            WHERE b.${owner.col}=$1 AND b.cart_item_key=q.k AND b.amount IS DISTINCT FROM q.amount`,
-          [owner.val,priced.map(r=>r.cart_item_key),priced.map(r=>r.amount)]);
       }
     }else if(action!=='clear'){
       throw new Error('unsupported action');
@@ -452,21 +447,34 @@ router.post('/api/gm/basket/order-pending', async (req,res)=>{
 router.post('/api/gm/basket/detail-refresh',async(req,res)=>{
   const b=req.body||{},owner=ownerWhere(b),old=s(b.old_pi,''),observed=s(b.observed_pi,''),start=Date.parse(b.started_at),price=Number(b.observed_price);
   const a=old.split('_'),v=observed.split('_');
+  if(b.mall_code==='ALKR'&&owner&&/^\d+$/.test(old)&&old===observed&&Number.isFinite(start)&&start<=Date.now()&&Date.now()-start<=3600000&&Number.isFinite(price)&&price>0){
+    try{
+    const pool=db(req);
+    await ensureBasketSchema(pool);
+    const r=await pool.query(`UPDATE gm_basket b SET detail_verified_at=NOW(),updated_at=NOW(),amount=$3
+      WHERE b.member_id=$1 AND b.mall_code='ALKR' AND b.pi_ii_vi=$2 AND EXISTS (
+        SELECT 1 FROM gm_product p WHERE p.mall_code='ALKR' AND p.product_id=$2 AND p.updated_at >= $4::timestamptz
+        AND p.normal_price=$3 AND COALESCE(p.soldout_yn,'N')='N' AND lower(p.sale_status)='active')
+      RETURNING b.*,('ALKR_'||b.pi_ii_vi) AS product_uid`,[owner.val,old,price,new Date(start)]);
+    return res.json(r.rows.length?{ok:true,item:r.rows[0]}:{ok:false,pending:true});
+    }catch(_){return res.status(500).json({ok:false,error:'DETAIL_REFRESH_FAILED'});}
+  }
   if(!owner||!/^\d{5,}_\d{5,}_\d{5,}$/.test(old)||!/^\d{5,}_\d{5,}_\d{5,}$/.test(observed)||a[0]!==v[0]||a[2]!==v[2]||!Number.isFinite(start)||start>Date.now()||Date.now()-start>3600000||!Number.isFinite(price)||price<=0)return res.status(400).json({ok:false,error:'INVALID_REFRESH'});
   let c;
   try{
+    await ensureBasketSchema(db(req));
     c=await db(req).connect();await c.query('BEGIN');
     const oldRows=await c.query(`SELECT * FROM gm_basket WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 FOR UPDATE`,[owner.val,old]);
     const existing=oldRows.rows[0];
     if(!existing){await c.query('ROLLBACK');return res.json({ok:false,error:'BASKET_ROW_NOT_FOUND'});}
     // Representative and options have identical identity semantics. Price uses the
     // same mall_sale_price field as the existing basket add bridge.
-    const p=await c.query(`SELECT product_id,item_id,vendor_item_id,pi_ii_vi,product_url,mall_sale_price,delivery_fee,delivery_type,delivery_eta_text,updated_at FROM gm_product WHERE mall_code='CPKR' AND product_id=$1 AND vendor_item_id=$2
-      UNION ALL SELECT product_id,item_id,vendor_item_id,pi_ii_vi,product_url,mall_sale_price,delivery_fee,delivery_type,delivery_eta_text,updated_at FROM gm_product_option WHERE mall_code='CPKR' AND product_id=$1 AND vendor_item_id=$2 AND COALESCE(active_yn,'Y')='Y' ORDER BY updated_at DESC NULLS LAST LIMIT 1`,[a[0],a[2]]);
+    const p=await c.query(`SELECT product_id,item_id,vendor_item_id,pi_ii_vi,product_url,mall_sale_price,normal_price,soldout_yn,sale_status,delivery_fee,delivery_type,delivery_eta_text,updated_at FROM gm_product WHERE mall_code='CPKR' AND product_id=$1 AND vendor_item_id=$2
+      UNION ALL SELECT product_id,item_id,vendor_item_id,pi_ii_vi,product_url,mall_sale_price,normal_price,soldout_yn,sale_status,delivery_fee,delivery_type,delivery_eta_text,updated_at FROM gm_product_option WHERE mall_code='CPKR' AND product_id=$1 AND vendor_item_id=$2 AND COALESCE(active_yn,'Y')='Y' ORDER BY updated_at DESC NULLS LAST LIMIT 1`,[a[0],a[2]]);
     const x=p.rows[0];
     // A final collector event precedes upload ACK. Require a fresh committed
     // exact identity and matching observed price, never copy stale FAST data.
-    if(!x||String(x.pi_ii_vi)!==observed||Date.parse(x.updated_at)<start||!Number.isFinite(Date.parse(x.updated_at))||Number(x.mall_sale_price)!==price){await c.query('ROLLBACK');return res.json({ok:false,pending:true});}
+    if(!x||String(x.pi_ii_vi)!==observed||Date.parse(x.updated_at)<start||!Number.isFinite(Date.parse(x.updated_at))||String(x.soldout_yn).toUpperCase()==='Y'||String(x.sale_status).toLowerCase()!=='active'||Number(x.normal_price)!==price){await c.query('ROLLBACK');return res.json({ok:false,pending:true});}
     // A price refresh must not replace the original search with another customer's link.
     const url=basketEntry(existing.product_url,observed) ||
       gmBasketCpkrHref(x.product_url,observed,0)||gmBasketCpkrHref(existing.product_url,observed,0);
@@ -475,7 +483,7 @@ router.post('/api/gm/basket/detail-refresh',async(req,res)=>{
       const collision=await c.query(`SELECT 1 FROM gm_basket WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 FOR UPDATE`,[owner.val,observed]);
       if(collision.rows.length){await c.query('ROLLBACK');return res.json({ok:false,error:'IID_COLLISION_NO_OVERWRITE'});}
     }
-    const r=await c.query(`UPDATE gm_basket SET pi_ii_vi=$3,amount=$4,product_url=$5,delivery_fee=COALESCE($6,delivery_fee),delivery_type=COALESCE(NULLIF($7,''),delivery_type),delivery_day_max=CASE WHEN $8::text<>'' THEN split_part($8,'|',2)::int WHEN pi_ii_vi=$3 THEN delivery_day_max END,delivery_day_min=CASE WHEN $8::text<>'' THEN split_part($8,'|',1)::int WHEN pi_ii_vi=$3 THEN delivery_day_min END,delivery_eta_text=CASE WHEN $8::text<>'' THEN $8 WHEN pi_ii_vi=$3 AND delivery_eta_text ~ '^[0-9]{1,3}[|][0-9]{1,3}$' THEN delivery_eta_text ELSE '' END,updated_at=NOW() WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 RETURNING *, (mall_code||'_'||pi_ii_vi) AS product_uid`,[owner.val,old,observed,price,url,x.delivery_fee,x.delivery_type,deliveryTerm.stored(x.delivery_eta_text)]);
+    const r=await c.query(`UPDATE gm_basket SET detail_verified_at=NOW(),pi_ii_vi=$3,amount=$4,product_url=$5,delivery_fee=COALESCE($6,delivery_fee),delivery_type=COALESCE(NULLIF($7,''),delivery_type),delivery_day_max=CASE WHEN $8::text<>'' THEN split_part($8,'|',2)::int WHEN pi_ii_vi=$3 THEN delivery_day_max END,delivery_day_min=CASE WHEN $8::text<>'' THEN split_part($8,'|',1)::int WHEN pi_ii_vi=$3 THEN delivery_day_min END,delivery_eta_text=CASE WHEN $8::text<>'' THEN $8 WHEN pi_ii_vi=$3 AND delivery_eta_text ~ '^[0-9]{1,3}[|][0-9]{1,3}$' THEN delivery_eta_text ELSE '' END,updated_at=NOW() WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 RETURNING *, (mall_code||'_'||pi_ii_vi) AS product_uid`,[owner.val,old,observed,price,url,x.delivery_fee,x.delivery_type,deliveryTerm.stored(x.delivery_eta_text)]);
     await c.query('COMMIT');return res.json({ok:true,item:r.rows[0]});
   }catch(e){if(c)try{await c.query('ROLLBACK');}catch(_){}console.error('[GM_BASKET_DETAIL_REFRESH_V038]',String(e&&e.message||e));return res.status(500).json({ok:false,error:'DETAIL_REFRESH_FAILED'});}
   finally{if(c)c.release();}
