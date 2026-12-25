@@ -9,6 +9,10 @@ function serial(fn){
  return task;
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+ if(msg.preflight&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
+  serial(()=>priceOnly(msg.preflight)).then(respond,()=>respond('가격 검사 중지 · 발주센터, 계정 및 주문 상태 확인 필요'));
+  return true;
+ }
  if(msg.preview&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
   serial(async()=>{
    const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true});
@@ -36,6 +40,28 @@ async function inject(tabId,func,...args){
 async function request(action,body){
  const r=await fetch('/api/dispatch/'+action,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',redirect:'error',body:JSON.stringify(body)});
  return r.ok?await r.json():null;
+}
+   async function detailPrice(id,spec){
+    const row=offerRules.parse(await inject(id,readCoupangOffers));
+    if(!row||row.group!==spec.product||row.item!==spec.id||row.vendor!==spec.vendor)throw Error();
+    const cost=row.price*spec.quantity;
+    if(!Number.isSafeInteger(cost)||cost<=0)throw Error();
+    return {cost,detail:{sku:[spec.product,spec.id,spec.vendor].join('_'),quantity:spec.quantity,unitPrice:row.price}};
+   };
+
+async function priceOnly({order,amount,profile:p}){
+ const centers=await chrome.tabs.query({url:site+'/dispatch/*'});
+ if(centers.length!==1||!await remembered(p))throw Error();
+ const call=extra=>inject(centers[0].id,request,'preflight',{order,amount,profile:p.id,login:p.login,confirmed:true,...extra});
+ const {item,revision}=await call({});
+ const spec=productSpec('CPKR',item);
+ const {id}=await chrome.tabs.create({url:spec.url,active:false});
+ await loaded(id);
+ if(!await remembered(p)||await accountState(p,await inject(id,coupangSession,p.login))!=='matched')return '쿠팡 계정 확인 필요 · 발주 중지';
+ const quote=await detailPrice(id,spec);
+ if(!await remembered(p))throw Error();
+ const result=await call({...quote,revision,product_url:item.product_url});
+ return order+' · 발주가 '+quote.cost.toLocaleString('ko-KR')+'원 · '+result.note;
 }
 async function loaded(id){
  await delay(600);
@@ -88,7 +114,7 @@ function displayComparison(order,message){
 async function handle(center,job){
  const api=(action,body={})=>inject(center,request,action,body);
  const first=await api('view'),p=first.profile;
- if(!p||String(first.job?.id)!==job||first.job.state!=='CHECKING'||!first.automation||!first.delivery)return;
+ if(!p||String(first.job?.id)!==job||first.job.state!=='CHECKING'||!first.automation||first.automation.held||!first.delivery)return;
  const report=b=>api('report',{profile:p.id,login:p.login,job,...b});
  const fresh=async()=>{
   const v=await api('view');
@@ -132,10 +158,15 @@ async function handle(center,job){
   if(p.mall==='CPKR'){
    const actual=await accountState(p,await inject(id,coupangSession,p.login));
    if(actual!=='matched'){reason=sessionText[actual];throw Error();}
+   reason='주문 옵션의 상세 가격을 확인할 수 없어 발주 중지';
+   const quote=await detailPrice(id,spec);
+   if((await report(quote)).detailApproved!==true){await mark('hold');return;}
    reason='수량 비교 중 계정 또는 주문 변경 · 확인 필요';
    const comparison=await compareForProfile(id,p,spec,fresh);
    await fresh();
    await inject(center,displayComparison,first.job.order_no,comparison);
+   const latest=await detailPrice(id,spec);
+   if((await report(latest)).detailApproved!==true){await mark('hold');return;}
   }
   reason='계정과 주문서 이동 버튼을 확인하세요.';
   await fresh();
@@ -158,8 +189,15 @@ async function handle(center,job){
   if(!(await checkout('address')).ok)throw Error();
   await delay(800);await fresh();
   if(!(await checkout('form')).ok)throw Error();
+  reason='배송지 입력 전 상품·계정 또는 결제 총액 변경 · 재확인 필요';
+  if((await checkout('quote')).cost!==quote.cost)throw Error();
+  await fresh();
+  reason='새 배송지 입력 결과 확인 필요';
   const done=await inject(id,prepare,{delivery:first.delivery,mall:p.mall});
   if(!done.ok)throw Error();
+  await fresh();
+  reason='배송지 입력 후 상품·계정 또는 결제 총액 변경 · 저장 및 결제 금지';
+  if((await checkout('quote')).cost!==quote.cost)throw Error();
   await fresh();
   await mark('review');
   await report({cost:quote.cost});

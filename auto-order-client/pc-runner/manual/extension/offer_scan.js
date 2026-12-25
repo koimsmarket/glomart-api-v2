@@ -32,22 +32,26 @@ function selectPack(group,item,vendor,units,price){
  return true;
 }
 
-async function scanPacks(tabId,expected,guard){
+async function scanPacks(tabId,expected,guard,adapter){
+ const tabs=adapter?.tabs||chrome.tabs;
+ const rules=adapter?.rules||offerRules;
+ const readOffers=adapter?.read||readCoupangOffers;
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
- const execute=async(id,func,...args)=>{
+ const execute=adapter?.execute|| (async(id,func,...args)=>{
   const [out]=await chrome.scripting.executeScript({target:{tabId:id},func,args});
   return out?.result;
- };
- const original=await chrome.tabs.get(tabId);
- const raw=await execute(tabId,readCoupangOffers);
- const base=offerRules.parse(raw);
+ });
+ const original=await tabs.get(tabId);
+ const raw=await execute(tabId,readOffers);
+ const base=rules.parse(raw);
  if(!base)return '증량 비교 보류 · 낱개 규격 또는 가격 확인 필요';
  if(expected&&(expected.product!==base.group||expected.id!==base.item||expected.vendor!==base.vendor))return '증량 비교 보류 · 원래 옵션 확인 필요';
  if(expected&&expected.quantity!==1)return '증량 비교 보류 · 여러 묶음의 행사 적용 한도 확인 필요';
- const candidates=offerRules.shortlist(raw);
- if(!candidates.length)return offerRules.message(raw,[]);
+ const candidates=rules.shortlist(raw);
+ if(!candidates.length)return rules.message(raw,[]);
  const inspected=[],deadline=Date.now()+35000;
  let skipped=0,stage='';
+ const failures=new Set();
  const sameProduct=t=>{
   if(!t?.url)return false;
   const u=new URL(t.url);
@@ -58,27 +62,28 @@ async function scanPacks(tabId,expected,guard){
   let refreshed=false;
   for(let i=0;i<limit&&Date.now()<deadline;i++){
    await wait(400);
-   const t=await chrome.tabs.get(id);
+   const t=await tabs.get(id);
    if(t.active)return null;
    if(!t.url||t.url==='about:blank')continue;
    if(!sameProduct(t))return null;
    if(t.status!=='complete')continue;
-   const row=await execute(id,readCoupangOffers).catch(()=>null);
-   const parsed=offerRules.parse(row);
+   const row=await execute(id,readOffers).catch(()=>null);
+   const parsed=rules.parse(row);
    if(parsed?.units===units)return row;
-   if(units!==base.units&&!refreshed&&i>=4&&new URL(t.url).searchParams.get('itemId')!==base.item){
+   if(units!==base.units&&!refreshed&&i>=12&&parsed?.units===base.units&&new URL(t.url).searchParams.get('itemId')!==base.item){
     refreshed=true;
-    await chrome.tabs.reload(id);
+    await tabs.reload(id);
    }
   }
   return null;
  }
  for(const candidate of candidates){
-  if(Date.now()>=deadline){skipped++;continue;}
+  if(Date.now()>=deadline){skipped++;failures.add('시간 초과');continue;}
   await guard();
-  let temp;
+  let temp,verified=false;
+  stage='비교 탭 열기';
   try{
-   temp=await chrome.tabs.create({url:original.url,active:false,windowId:original.windowId});
+   temp=await tabs.create({url:original.url,active:false,windowId:original.windowId});
    stage='기준 옵션 로딩';
    const source=await snapshot(temp.id,base.units,18);
    if(!source||source.item!==base.item||source.vendor!==base.vendor){skipped++;continue;}
@@ -87,19 +92,24 @@ async function scanPacks(tabId,expected,guard){
     skipped++;continue;
    }
    stage='상세 검증';
-   const other=await snapshot(temp.id,candidate.units,25);
-   if(other)inspected.push(other);else skipped++;
+   const other=await snapshot(temp.id,candidate.units,36);
+   if(other&&other.item!==base.item&&other.vendor!==base.vendor){
+    inspected.push(other);verified=true;
+   }else skipped++;
   }catch{skipped++;}
   finally{
+   if(!verified)failures.add(candidate.units+'개 '+stage);
    if(temp){
-    const t=await chrome.tabs.get(temp.id).catch(()=>null);
-    if(t&&!t.active&&(sameProduct(t)||t.pendingUrl===original.url))await chrome.tabs.remove(temp.id).catch(()=>{});
+    const t=await tabs.get(temp.id).catch(()=>null);
+    if(t&&!t.active&&(sameProduct(t)||t.pendingUrl===original.url))await tabs.remove(temp.id).catch(()=>{});
    }
   }
  }
  await guard();
- const current=await execute(tabId,readCoupangOffers);
- if(JSON.stringify(offerRules.parse(current))!==JSON.stringify(base))return '원래 상품 또는 가격이 변경되어 비교를 중지했습니다.';
- return offerRules.message(current,inspected)+(skipped?'\n상세 확인 불가 '+skipped+'건 제외 · '+stage:'');
+ const current=await execute(tabId,readOffers);
+ if(JSON.stringify(rules.parse(current))!==JSON.stringify(base))return '원래 상품 또는 가격이 변경되어 비교를 중지했습니다.';
+ const note='상세 확인 불가 '+skipped+'건 · '+[...failures].join(', ');
+ if(skipped&&!inspected.length)return '증량 비교 보류 · '+note+' · 원래 옵션 유지';
+ return rules.message(current,inspected)+(skipped?'\n'+note:'');
 }
 if(typeof module!=='undefined')module.exports={scanPacks};

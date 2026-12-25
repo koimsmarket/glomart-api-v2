@@ -59,6 +59,45 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
  assert.equal((await view(a)).queue.length,1);
  assert.equal((await view(b)).job.id,j.jobId);
  const args={...pb,job:j.jobId,confirmed:true};
+ await db.exec(fs.readFileSync('migrations/39_gm_order_message.sql','utf8'));
+ await assert.rejects(db.transaction(async c=>{
+  const pending=await run(c,h,'selection',{order:'defer',mall:'CPKR'});
+  await run(c,h,'assign',{...pending,member:b.id,shop:'AG000002',confirmed:true});
+  const order=pending.order,sku='7958974_1084656771_72742507245';
+  const product_url='https://www.coupang.com/vp/products/7958974?itemId=1084656771&vendorItemId=72742507245';
+  await c.query('UPDATE gm_auto_order SET actual_payment_amount=8400 WHERE order_no=$1',[order]);
+  await c.query('UPDATE gm_order_item SET product_url=$2 WHERE order_no=$1',[order,product_url]);
+  await c.query('UPDATE gm_dispatch_policy SET enabled=false');
+  const req={...pb,order,amount:8400,confirmed:true};
+  const initial=await run(c,b,'preflight',req);
+  assert.equal(initial.item.product_url,product_url);
+  const quote={...req,product_url,revision:initial.revision,cost:22180,detail:{sku,quantity:1,unitPrice:22180}};
+  await assert.rejects(run(c,a,'preflight',quote));
+  assert.equal((await run(c,b,'preflight',quote)).over,true);
+  await assert.rejects(run(c,b,'preflight',quote));
+  assert.equal((await run(c,b,'view')).job.id,j.jobId);
+  assert.equal((await c.query('SELECT order_no FROM gm_order_message')).rows[0].order_no,order);
+  throw Error('rollback-preflight');
+ }),/rollback-preflight/);
+ await assert.rejects(db.transaction(async c=>{
+  const detail={sku:'7958974_1084656771_72742507245',quantity:1,unitPrice:22180};
+  const checkPrice=cost=>run(c,b,'report',{...args,cost,detail:{...detail,unitPrice:cost}});
+  await c.query('UPDATE gm_auto_order SET actual_payment_amount=8400 WHERE order_no=$1',[(await run(c,b,'view')).job.order_no]);
+  assert.equal((await checkPrice(7560)).detailApproved,true);
+  assert.equal((await checkPrice(8000)).detailApproved,false);
+  assert.equal((await c.query('SELECT * FROM gm_order_message')).rows.length,0);
+  for(let i=0;i<2;i++)assert.equal((await checkPrice(22180)).detailApproved,false);
+  const v=await run(c,b,'view');
+  assert.equal(v.automation.held,true);
+  assert.equal(Number(v.automation.quote),22180);
+  const messages=(await c.query('SELECT * FROM gm_order_message')).rows;
+  assert.equal(messages.length,1);
+  assert.equal(messages[0].order_no,v.job.order_no);
+  assert.match(messages[0].direct_message,/마이쇼핑.*주문 취소/);
+  assert.equal((await run(c,b,'report',{...args,probe:true})).enabled,false);
+  await assert.rejects(run(c,b,'verify',{...args,cost:1}),/마진/);
+  throw Error('rollback-test-price');
+ }),/rollback-test-price/);
  await assert.rejects(call(b,'verify',{...args,cost:9001}),/마진/);
  await call(b,'verify',{...args,cost:9000});
  await assert.rejects(call(b,'done',{...args,vendor:'xyz',cost:9000,payer:'AG000001'}),/사업자/);
@@ -110,7 +149,11 @@ test('PC worker only prepares once and stops before payment, cancellation interr
     if(func.name==='request'){
      assert.ok(['view','report'].includes(args[0]));
      result=args[0]==='view'?data:args[1].probe?{enabled:!(cancel&&steps.includes('quote'))}:{okToVerify:true};
-    }else if(func.name==='readCoupangOffers'){steps.push('compare');result=null;}else if(func.name==='displayComparison'){result=true;}else if(func.name==='coupangSession'){result='matched';}else if(func.name==='checkoutStep'){steps.push(args[1]);result={ok:true,cost:9000};}
+     if(args[1]?.detail)result={detailApproved:true};
+    }else if(func.name==='readCoupangOffers'){
+     steps.push('price');
+     result={group:'100',item:'200',vendor:'300',title:'신라면 120g, 30개',details:['개당 중량: 120g','종류: 봉지','쿠팡상품번호: 100 - 200'],section:'30개\n9,000원'};
+    }else if(func.name==='displayComparison'){result=true;}else if(func.name==='coupangSession'){result='matched';}else if(func.name==='checkoutStep'){steps.push(args[1]);result={ok:true,cost:9000};}
     else{assert.equal(func.name,'prepare');steps.push(args[0].delivery?'delivery':'product');result={ok:true};}
     return [{result}];
    }}};
@@ -118,6 +161,7 @@ test('PC worker only prepares once and stops before payment, cancellation interr
   const restartWorker=()=>{const next=vm.createContext({URL,chrome,setTimeout:fn=>fn()});next.importScripts=(...names)=>names.forEach(n=>vm.runInContext(fs.readFileSync(base+n,'utf8'),next));vm.runInContext(fs.readFileSync(base+'worker.js','utf8'),next);};
   const origin='https://port-0-glomart-api-v2-mordwrnh222b6c36.sel3.cloudtype.app';
   for(let i=0;i<2;i++){restartWorker();await new Promise(resolve=>listener({job:'7'},{tab:{id:1},origin,url:origin+'/dispatch/',frameId:0},resolve));}
-  assert.deepEqual(steps,cancel?['product','compare','open','quote']:['product','compare','open','quote','address','form','delivery']);
+  const before=['product','price','price','price','open','quote'];
+  assert.deepEqual(steps,cancel?before:[...before,'address','form','quote','delivery','quote']);
  }
 });

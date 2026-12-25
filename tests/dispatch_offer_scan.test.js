@@ -7,7 +7,7 @@ function fixture(n,size=120){
   section:'20개\n4,000원\n30개\n22,180원\n40개\n19,520원 쿠폰할인\n40개 사면 13,680원 절약\n50개\n23,000원\n60개\n1,000원 웰컴백 쿠폰'};
 }
 test('automatic scan selects only the larger cheaper option in a private temporary tab, checks details and cleans up',async()=>{
- for(const scenario of ['match','different','cancel','navigation']){
+ for(const scenario of ['match','different','cancel','navigation','incomplete']){
   const actions=[];
   let selected=false;
   const url='https://www.coupang.com/vp/products/7958974?itemId=30&vendorItemId=930';
@@ -21,14 +21,21 @@ test('automatic scan selects only the larger cheaper option in a private tempora
     actions.push('choose40');selected=true;return [{result:true}];
    }
    assert.equal(func.name,'readCoupangOffers');
-   if(target.tabId===2&&selected)return [{result:fixture(40,scenario==='different'?100:120)}];
+   if(target.tabId===2&&selected)return [{result:scenario==='incomplete'?null:fixture(40,scenario==='different'?100:120)}];
    return [{result:fixture(selected&&scenario==='navigation'?50:30)}];
   }}};
   const c=vm.createContext({URL,chrome,setTimeout:fn=>fn()});
   for(const f of ['offer_rules','offer_scan'])vm.runInContext(fs.readFileSync(folder+f+'.js','utf8'),c);
   const run=()=>c.scanPacks(1,{product:'7958974',id:'30',vendor:'930',quantity:1},async()=>{if(selected&&scenario==='cancel')throw Error('cancelled');});
   if(scenario==='cancel')await assert.rejects(run,/cancelled/);
-  else assert.equal((await run()).includes('2,660원'),scenario==='match');
+  else {
+   const result=await run();
+   assert.equal(result.includes('2,660원'),scenario==='match');
+   if(scenario==='incomplete'){
+    assert.match(result,/비교 보류.*40개 상세 검증/);
+    assert.doesNotMatch(result,/후보가 없습니다/);
+   }
+  }
   assert.deepEqual(actions,['create','choose40','remove']);
  }
 });

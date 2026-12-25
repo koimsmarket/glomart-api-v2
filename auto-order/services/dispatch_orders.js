@@ -15,6 +15,7 @@ module.exports=async function listOrders(rows,shop,id,b){
    OR a.cancel_status<>'NONE' OR a.return_status<>'NONE' OR a.exchange_status<>'NONE' THEN 'CS'
  WHEN j.state IN ('CHECKING','VERIFY') THEN 'ACTIVE'
  WHEN j.state='DONE' THEN 'DONE'
+ WHEN EXISTS(SELECT FROM gm_dispatch_auto x WHERE x.work_id=w.work_id AND x.held AND x.job_id IS NULL AND x.quote IS NOT NULL) THEN 'OTHER'
  WHEN upper(trim(coalesce(g.payment_status,''))) NOT IN ('PAID','PAYMENT_COMPLETE','PAYMENT_COMPLETED','COMPLETED','COMPLETE','DONE','SUCCESS','SETTLED') THEN 'WAIT'
  WHEN w.work_status='READY' AND a.process_status='READY' AND a.order_status='NOT_ORDERED' THEN 'PENDING'
  ELSE 'OTHER' END AS stage

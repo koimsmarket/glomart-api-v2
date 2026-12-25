@@ -24,7 +24,7 @@ function checkoutStep(spec,step,login,confirmed=false){
  if(step==='open'){
   if(cp?(u.hostname!=='www.coupang.com'||u.pathname.replace(/\/$/,'')!=='/vp/products/'+spec.product||u.searchParams.getAll('itemId').join(',')!==spec.id||u.searchParams.getAll('vendorItemId').join(',')!==spec.vendor):u.pathname!=='/item/'+spec.product+'.html')return {};
   if(Number(only('input[name="quantity"],input.prod-quantity__input,input[class*="quantity"],[class*="quantity"] input,[class*="number-picker"] input')?.value)!==spec.quantity)return {};
-  return button(cp?'button.prod-buy-btn,a.prod-buy-btn,[data-button-name="buyNow"]':'button[data-pl="buy-now"],button[class*="buy-now"]',/^(바로\s*구매|Buy now|주문서로 이동)$/i);
+  return button(cp?'button.prod-buy-btn,a.prod-buy-btn,[data-button-name="buyNow"]':'button[data-pl="buy-now"],button[class*="buy-now"]',/^(바로\s*구매(?:\s*무료배송)?|Buy now|주문서로 이동)$/i);
  }
  if(!/\/(checkout|order|orders|confirmOrder|p\/trade|transaction)([/.]|$)/i.test(u.pathname))return {};
  const line=only('[data-product-id][data-quantity]');

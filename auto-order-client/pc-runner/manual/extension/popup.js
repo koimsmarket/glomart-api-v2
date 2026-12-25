@@ -68,6 +68,19 @@ async function init(){
   button('현재 쿠팡 탭 로그인 상태 확인',async()=>{await recheck();await checkAccount(p);});
   if(known){
    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+   if(tab?.url?.startsWith(base+'/dispatch/')){
+    const [res]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:async()=>{
+     const r=await fetch('/api/dispatch/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filter:'PENDING'}),cache:'no-store',redirect:'error'});
+     return r.ok?(await r.json()).orders:[];
+    }});
+    for(const o of res.result||[])if(o.mall_code==='CPKR'&&o.products?.length===1){
+     const amount=Number(o.total_payment_price);
+     button(o.order_no+' · '+o.products[0].name+' · '+amount.toLocaleString('ko-KR')+'원 · 가격 검사 (초과 시 취소 안내 발송)',async()=>{
+      await recheck();
+      statusLine.textContent=await chrome.runtime.sendMessage({preflight:{order:o.order_no,amount,profile:p}});
+     });
+    }
+   }
    if(tab?.url?.startsWith('https://www.coupang.com/vp/products/')){
     const notice=document.createElement('p');
     notice.style.whiteSpace='pre-line';
@@ -87,11 +100,13 @@ async function init(){
    await chrome.storage.session.remove(proofKey);statusLine.textContent='확인 해제됨';
   });
  }
+ if(data.automation?.held){statusLine.textContent=data.automation.note;return;}
  if(!j||j.state!=='CHECKING'||!data.delivery||!data.items?.length)return;
  const key='work-v2-'+p.id+'-'+j.id;
  const signature=item=>JSON.stringify([p.login,item.product_url,item.pi_ii_vi,item.source_uid,item.quantity,item.option_name,item.option_value]);
  const fresh=async()=>{
   const now=await current();
+  requireOk(!now.automation?.held,'발주가 보류되었습니다.');
   requireOk(now.job.id===j.id && now.profile.id===p.id && now.profile.login===p.login && JSON.stringify(now.items)===JSON.stringify(data.items),'작업이 변경됐습니다. 다시 여세요.');
   return now;
  };

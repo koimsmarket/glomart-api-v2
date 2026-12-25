@@ -38,6 +38,7 @@ const available=`SELECT w.work_id,a.auto_order_no,a.order_no,a.received_item_cou
  WHERE a.mall_code=$1 AND coalesce(t.state,'unassigned') IN ('assigned','unassigned')
  AND `+eligible+` AND w.work_status='READY' AND a.process_status='READY'
  AND coalesce(w.mall_account_id,w.lock_token,a.mall_account_id,w.lock_admin_id,w.lock_mall_account_id) IS NULL
+ AND NOT EXISTS(SELECT FROM gm_dispatch_auto x WHERE x.work_id=w.work_id AND x.held AND x.job_id IS NULL AND x.quote IS NOT NULL)
  AND (w.admin_id IS NULL OR w.admin_id=d.member_id) AND a.admin_id IS NULL
  AND NOT EXISTS(SELECT FROM gm_dispatch_job j WHERE j.order_no=a.order_no AND j.mall=a.mall_code AND state<>'RELEASED')`;
 const ready=available+' AND d.shop=$2 AND d.member_id=$3 AND w.admin_id=d.member_id';
@@ -176,6 +177,14 @@ async function run(db,actor,action,b={}){
  const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);
  if(j&&!recovery)check(j.member_id===id&&j.shop===shop&&j.mall===p.mall);
  if(action==='poll')return auto.poll(db,actor,p,j,{...b,shop});
+ if(action==='preflight'){
+  check(p&&p.mall==='CPKR'&&p.login===b.login&&String(p.id)===String(b.profile)&&b.confirmed===true,'연결된 쿠팡 계정 확인 필요',409);
+  const w=await one(ready+' AND a.order_no=$4 FOR UPDATE OF g,w,a',[p.mall,shop,id,field(b.order)]);
+  conflict(w);
+  const result=await auto.preflight(db,w,b);
+  if(b.detail)await log({work:w.work_id,profile:p.id,order:w.order_no,cost:b.cost,note:result.note});
+  return result;
+ }
  if(action==='view'){
   const result={id,shop,profile:p,job:j,queue:[],shopRunner:g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')};
   if(j)result.salesShop=(await one("SELECT shop FROM gm_order_shop_attribution WHERE order_no=$1 AND state='assigned'",[j.order_no]))?.shop;
@@ -187,7 +196,7 @@ async function run(db,actor,action,b={}){
   }else if(p&&!j)result.queue=await rows(ready+' ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 100',[p.mall,shop,id]);
   if(j){
    if(j.state==='VERIFY')result.payers=(await payers()).filter(x=>g.kind==='HQ'||x.shop===shop);
-   result.automation=await one('SELECT note,quote FROM gm_dispatch_auto WHERE job_id=$1',[j.id]);
+   result.automation=await one('SELECT note,quote,held FROM gm_dispatch_auto WHERE job_id=$1',[j.id]);
    result.delivery=await one(`SELECT g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
     g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+'WHERE w.work_id=$1 AND w.work_status=\'RUNNING\' AND '+eligible,[j.work_id]);
    result.items=await rows(`SELECT product_name,option_name,option_value,quantity,mall_sale_price,source_uid,pi_ii_vi,

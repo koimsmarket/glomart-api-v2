@@ -89,15 +89,64 @@ async function poll(db,actor,p,j,b){
 
  return {jobId:job.id};
 }
+async function evaluateDetail(db,x,j,b,ok){
+ const {check}=manual();
+ const cost=b.cost;
+
+  check(x.enabled&&j.mall==='CPKR'&&Number.isSafeInteger(cost)&&cost>0&&cost<=999999999999,'상품 가격 확인 필요',409);
+  const items=(await db.query('SELECT pi_ii_vi,quantity FROM gm_auto_order_item WHERE auto_order_no=$1',[x.auto_order_no])).rows;
+  check(items.length===1&&String(items[0].pi_ii_vi).replace(/^CPKR_/,'')===b.detail.sku&&
+   /^\d+_\d+_\d+$/.test(b.detail.sku)&&Number(items[0].quantity)===b.detail.quantity&&
+   Number.isSafeInteger(b.detail.unitPrice)&&b.detail.unitPrice>0&&cost===b.detail.unitPrice*b.detail.quantity,'상품 또는 수량 불일치',409);
+  const amount=Number(x.amount);
+  const over=Number.isSafeInteger(amount)&&amount>0&&cost>amount;
+  const note=over?'발주 중지 · 주문 금액 '+amount.toLocaleString('ko-KR')+'원 초과 · 주문자에게 취소 요청 안내':
+   ok?'상품 가격 확인 · 주문서 총액 확인 필요':'보류 · 마진 또는 주문 금액 확인 필요';
+  if(over){
+   const text='행사 종료 등으로 가격이 변경되어 주문하신 금액으로 상품을 제공하기 어렵습니다. 마이쇼핑에서 주문번호 '+j.order_no+'의 주문 취소를 신청해 주세요. 불편을 드려 죄송합니다.';
+   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[j.order_no]);
+   await db.query(`INSERT INTO gm_order_message(order_no,message_seq,message_type,direct_message,device_lang,received_yn,sent_at)
+    SELECT $1::text,COALESCE(MAX(message_seq),0)+1,'DIRECT',$2::text,'ko-KR','N',CURRENT_TIMESTAMP
+    FROM gm_order_message WHERE order_no=$1
+    HAVING count(*) FILTER(WHERE message_type='DIRECT' AND direct_message=$2)=0`,[j.order_no,text]);
+  }
+ return {over,note};
+}
+// One assigned order, no claim, no checkout and no change to the automatic queue policy.
+async function preflight(db,w,b){
+ const {check}=manual();
+ const x=await get(db,'SELECT actual_payment_amount AS amount,auto_order_no FROM gm_auto_order WHERE auto_order_no=$1',[w.auto_order_no]);
+ const amount=Number(x.amount);
+ check(Number.isSafeInteger(amount)&&amount>0&&amount===b.amount&&w.received_item_count==1,'주문 금액 또는 품목 확인 필요',409);
+ const item=await get(db,`SELECT pi_ii_vi,quantity,COALESCE(NULLIF(to_jsonb(i)->>'product_url',''),
+ (SELECT CASE WHEN count(*)=1 THEN min(o.product_url) END FROM gm_order_item o
+ WHERE o.order_no=i.order_no AND o.pi_ii_vi=i.pi_ii_vi AND o.mall_code=i.mall_code)) AS product_url
+ FROM gm_auto_order_item i WHERE auto_order_no=$1`,[w.auto_order_no]);
+ check(item&&item.product_url,'주문서 원본 주소가 필요합니다.',409);
+ if(!b.detail)return {item,revision:w.revision,amount};
+ check(b.revision===w.revision&&b.product_url===item.product_url,'배정 또는 상품 주소 변경',409);
+ const {over,note}=await evaluateDetail(db,{...x,enabled:true},{mall:'CPKR',order_no:w.order_no},b,false);
+ if(over){
+  await db.query(`INSERT INTO gm_dispatch_auto(work_id,held,quote,note) VALUES($1,true,$2,$3)
+   ON CONFLICT(work_id) DO UPDATE SET held=true,quote=EXCLUDED.quote,note=EXCLUDED.note`,[w.work_id,b.cost,note]);
+ }
+ return {over,note:over?note:'주문 금액 이내 · 가격 검사 종료 · 발주하지 않음'};
+}
 async function report(db,j,b){
  const {check}=manual();
- const x=await get(db,`SELECT a.actual_payment_amount AS amount,c.margin_bp,c.enabled
+ const x=await get(db,`SELECT a.actual_payment_amount AS amount,c.margin_bp,c.enabled,x.held,x.note,a.auto_order_no
  FROM gm_dispatch_auto x JOIN gm_auto_order_work w USING(work_id) JOIN gm_auto_order a USING(auto_order_no)
  CROSS JOIN gm_dispatch_policy c WHERE x.job_id=$1 FOR SHARE OF c`,[j.id]);
  check(x&&j.state==='CHECKING','자동 준비 대상이 아닙니다.',409);
+ if(x.held)return {enabled:false,okToVerify:false,detailApproved:false,note:x.note};
  if(b.probe)return {enabled:x.enabled&&!!await get(db,"SELECT 1 FROM gm_dispatch_presence WHERE profile_id=$1 AND seen>now()-interval '150 seconds'",[j.profile_id])};
  const cost=b.cost;
  const ok=x.enabled&&Number.isSafeInteger(cost)&&cost>0&&cost<=999999999999&&Number.isSafeInteger(Number(x.amount))&&BigInt(cost)*10000n<=BigInt(Number(x.amount))*BigInt(10000-x.margin_bp);
+ if(b.detail){
+  const {over,note}=await evaluateDetail(db,x,j,b,ok);
+  await db.query('UPDATE gm_dispatch_auto SET quote=$2,note=$3,held=$4 WHERE job_id=$1',[j.id,cost,note,over]);
+  return {detailApproved:ok,okToVerify:false,note};
+ }
  const note=ok?(b.estimate?'배송지 준비 중':'결제 대기 · 최종 금액과 배송지를 직접 확인하세요'):cost?'보류 · 마진 또는 금액 확인 필요':'보류 · '+String(b.reason||'공급처 화면 확인 필요').slice(0,130);
  await db.query('UPDATE gm_dispatch_auto SET quote=$2,note=$3 WHERE job_id=$1',[j.id,Number.isSafeInteger(cost)&&cost>0?cost:null,note]);
  return {okToVerify:ok,note};
@@ -128,4 +177,4 @@ function start(pool){
   try{await tick(pool);}catch(e){console.error('[dispatch] scheduling',e.code||'failed');}finally{running=false;}
  },15000).unref();
 }
-module.exports={route,poll,hold,report,policy,start,tick};
+module.exports={preflight,route,poll,hold,report,policy,start,tick};

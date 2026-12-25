@@ -210,6 +210,7 @@ function render({shopRunner,salesShop,payers,automation,shop:code,profile:p,queu
  }
  add(root,'h3',j.order_no+' · '+(j.state==='VERIFY'?'결제 결과 확인 필요':'상품 확인 중'));
  add(root,'p','판매 샵 '+(salesShop?shop(salesShop):'미지정')+' · 발주 배정 '+shop(j.shop)+' · 담당자 '+j.member_id+' · 대금 부담 사업자 미확정');
+ if(automation?.held){add(root,'h3',automation.note+' · 발주가 '+Number(automation.quote).toLocaleString('ko-KR')+'원');return;}
  if(!delivery){add(root,'p','주문 상태 변경으로 처리가 중지됐습니다. 추가 결제 없이 본사에 문의하세요.');return;}
  for(const i of items)add(root,'div',[i.product_name,i.option_name,i.option_value,i.quantity+'개','참고 판매가 '+Number(i.mall_sale_price).toLocaleString('ko-KR')+'원',i.pi_ii_vi,i.source_uid].filter(Boolean).join(' · '),'row');
  add(root,'p',Object.values(delivery).filter(Boolean).join(' '));
