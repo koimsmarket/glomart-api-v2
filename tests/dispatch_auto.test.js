@@ -103,22 +103,21 @@ test('PC worker only prepares once and stops before payment, cancellation interr
  for(const cancel of [false,true]){
   const steps=[],cache={};let listener;
   const data={profile:{id:3,mall:'CPKR',login:'test'},job:{id:7,state:'CHECKING'},automation:{},delivery:{receiver_name:'테스트'},items:[{quantity:1,pi_ii_vi:'100_200_300'}]};
-  const chrome={runtime:{onMessage:{addListener:fn=>listener=fn}},tabs:{create:async()=>({id:2}),get:async()=>({status:'complete',url:'https://www.coupang.com/'})},
-   storage:{session:{get:async()=>cache,set:async v=>Object.assign(cache,v)}},
+  const chrome={runtime:{onMessage:{addListener:fn=>listener=fn}},tabs:{update:async()=>{},create:async()=>({id:2}),get:async()=>({status:'complete',url:'https://www.coupang.com/'})},
+   storage:{session:{set:async v=>Object.assign(cache,v),get:async()=>cache},local:{get:async()=>cache,set:async v=>Object.assign(cache,v)}},
    scripting:{executeScript:async({func,args})=>{
     let result;
     if(func.name==='request'){
      assert.ok(['view','report'].includes(args[0]));
      result=args[0]==='view'?data:args[1].probe?{enabled:!(cancel&&steps.includes('quote'))}:{okToVerify:true};
-    }else if(func.name==='checkoutStep'){steps.push(args[1]);result={ok:true,cost:9000};}
+    }else if(func.name==='readCoupangOffers'){steps.push('compare');result=null;}else if(func.name==='displayComparison'){result=true;}else if(func.name==='coupangSession'){result='matched';}else if(func.name==='checkoutStep'){steps.push(args[1]);result={ok:true,cost:9000};}
     else{assert.equal(func.name,'prepare');steps.push(args[0].delivery?'delivery':'product');result={ok:true};}
     return [{result}];
    }}};
-  const scope=vm.createContext({URL,chrome,setTimeout:fn=>fn()});
-  scope.importScripts=(...names)=>names.forEach(n=>vm.runInContext(fs.readFileSync(base+n,'utf8'),scope));
-  vm.runInContext(fs.readFileSync(base+'worker.js','utf8'),scope);
+
+  const restartWorker=()=>{const next=vm.createContext({URL,chrome,setTimeout:fn=>fn()});next.importScripts=(...names)=>names.forEach(n=>vm.runInContext(fs.readFileSync(base+n,'utf8'),next));vm.runInContext(fs.readFileSync(base+'worker.js','utf8'),next);};
   const origin='https://port-0-glomart-api-v2-mordwrnh222b6c36.sel3.cloudtype.app';
-  for(let i=0;i<2;i++)await new Promise(resolve=>listener({job:'7'},{tab:{id:1},origin,url:origin+'/dispatch/',frameId:0},resolve));
-  assert.deepEqual(steps,cancel?['product','open','quote']:['product','open','quote','address','form','delivery']);
+  for(let i=0;i<2;i++){restartWorker();await new Promise(resolve=>listener({job:'7'},{tab:{id:1},origin,url:origin+'/dispatch/',frameId:0},resolve));}
+  assert.deepEqual(steps,cancel?['product','compare','open','quote']:['product','compare','open','quote','address','form','delivery']);
  }
 });

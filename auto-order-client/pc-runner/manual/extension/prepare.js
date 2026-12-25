@@ -49,7 +49,8 @@ async function prepare(spec){
   for(const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true}));
  }
  try{
-  if(u.protocol!=='https:'||u.port||!(cp?['www.coupang.com','order.coupang.com','mc.coupang.com']:['www.aliexpress.com','ko.aliexpress.com','trade.aliexpress.com']).includes(u.hostname))stop('공급처가 일치하지 않습니다.');
+  const newAddress=cp&&spec.delivery&&u.origin==='https://id.coupang.com'&&u.pathname==='/addressbook/new'&&!u.searchParams.get('addressSnapshotId')&&!u.searchParams.get('addressId');
+  if(!newAddress&&(u.protocol!=='https:'||u.port||!(cp?['www.coupang.com','order.coupang.com','mc.coupang.com']:['www.aliexpress.com','ko.aliexpress.com','trade.aliexpress.com']).includes(u.hostname)))stop('공급처가 일치하지 않습니다.');
   if(!spec.delivery){
    const matches=()=>cp ? location.hostname==='www.coupang.com' && location.pathname.replace(/\/$/,'')==='/vp/products/'+spec.product && new URL(location.href).searchParams.getAll('itemId').join(',')===spec.id && new URL(location.href).searchParams.getAll('vendorItemId').join(',')===spec.vendor :
     location.pathname==='/item/'+spec.product+'.html';
@@ -97,9 +98,10 @@ async function prepare(spec){
   if(!/\/(?:addressbook|address|checkout|order|orders|purchases|confirmOrder|p\/trade|transaction)(?:[/.]|$)/i.test(u.pathname))stop('주문서 또는 새 배송지 화면에서 실행하세요.');
   const d=spec.delivery;
   const name=one(cp?'#addressBookRecipient,#addressbookRecipient,input[name="recipientName"]':'input[name="contactPerson"],input[name="contactName"],input[name="fullName"]');
-  const form=name?.closest('form,[role="dialog"]');
+  const form=name?.closest('form,[role="dialog"]')||(newAddress&&document.body);
+  if(newAddress&&(!name||!document.body.innerText.includes('배송지 추가')||name.value||!location.href.startsWith('https://id.coupang.com/addressbook/new')))stop('비어 있는 배송지 추가 화면을 확인하세요.');
   if(!form||form.querySelector('input[name="addressId"][value]:not([value=""])'))stop('새 배송지 양식만 지원합니다.');
-  const phone=one(cp?'#addressBookCellphone,input[name="recipientCellphone"]':'input[name="mobileNo"],input[name="mobile"],input[name="phone"]',form);
+  const phone=one(cp?'#addressBookCellphone,#addressbookCellphone,input[name="recipientCellphone"]':'input[name="mobileNo"],input[name="mobile"],input[name="phone"]',form);
   const detail=one(cp?'#addressBookAddressDetail,#addressbookAddressDetail,input[name="addressDetail"]':'input[name="address2"],input[name="addressDetail"]',form);
   const road=one('input[name="address1"],input[name="address"],input[name="roadAddress"],#addressBookAddress',form);
   const zip=one('input[name="zip"],input[name="zipCode"],input[name="zipcode"],#addressBookZipcode',form);
@@ -109,6 +111,29 @@ async function prepare(spec){
   if(road&&!road.readOnly&&zip&&!zip.readOnly)pairs.push([road,d.receiver_address1],[zip,d.receiver_zipcode]);
   else{
    const addressText=()=>[form.innerText,road?.value,zip?.value].join(' ');
+   if(newAddress&&!clean(addressText()).includes(clean(d.receiver_address1))){
+    const pickButton=(label,root=document)=>{
+     const buttons=all('button,[role="button"]',root).filter(b=>[b.innerText,b.getAttribute('aria-label'),b.title,b.textContent].some(v=>clean(v)===clean(label))&&(!(b.type==='submit'&&b.form)||(root!==document&&label==='검색'&&root.location.pathname==='/zipcode/roadname')));
+     return buttons.length===1?buttons[0]:null;
+    };
+    const trigger=pickButton('우편번호 찾기');
+    if(!trigger)stop('우편번호 찾기 버튼을 확인하세요.');
+    if([name,phone,detail].some(e=>e?.value))stop('기존 주소를 덮어쓸 수 없습니다.');
+    const zipDoc=()=>all('iframe').map(f=>f.contentDocument).find(doc=>doc?.location.origin===location.origin&&doc.location.pathname==='/zipcode/roadname');
+    if(!zipDoc())trigger.click();
+    const root=await wait(zipDoc).catch(()=>stop('주소 찾기 창 확인 필요'));
+    const query=await wait(()=>one('input[placeholder*="도로명"],input[aria-label*="도로명"],input[title*="도로명"],input[type="search"],input[type="text"],input:not([type])',root)).catch(()=>stop('도로명 입력칸 확인 필요'));
+    fill(query,d.receiver_address1);
+    await delay(300);
+    const search=pickButton('검색',root)||one('input[type="submit"][value="검색"],a[aria-label="검색"]',root);
+    if(!search)stop('주소 검색 버튼을 확인하세요.');
+    search.click();
+    const pick=await wait(()=>pickButton('도로명 '+d.receiver_address1,root)).catch(()=>stop('도로명 선택 확인 필요'));
+    if(!pick.parentElement.innerText.includes('['+d.receiver_zipcode+']'))stop('우편번호 확인 필요');
+    pick.click();
+    await wait(()=>clean(addressText()).includes(clean(d.receiver_address1)));
+    pairs[2][0]=one('#addressbookAddressDetail',form);
+   }
    const trigger=cp&&one('a.addressBookZipcodeTrigger',form);
    if(trigger&&!clean(addressText()).includes(clean(d.receiver_address1))){
     if([name,phone,detail,road,zip].some(e=>e?.value))stop('새 배송지 정보가 비어 있어야 합니다.');

@@ -2,7 +2,7 @@
 const base='https://port-0-glomart-api-v2-mordwrnh222b6c36.sel3.cloudtype.app';
 const statusLine=document.querySelector('#status'),actions=document.querySelector('#actions');
 function requireOk(ok,msg){if(!ok)throw Error(msg);}
-async function current(){
+async function current(profileOnly=false){
  const pages=await chrome.tabs.query({url:base+'/dispatch/*'});
  requireOk(pages.length===1,'이 프로필에 발주 화면을 하나만 열고 작업을 맡아 주세요.');
  const [{result}]=await chrome.scripting.executeScript({target:{tabId:pages[0].id},func:async expected=>{
@@ -24,6 +24,7 @@ async function current(){
   return data;
  },args:[base]});
  requireOk(!result?.expired,'발주 로그인이 만료되었습니다. 글로마트 발주 화면에서 다시 로그인하세요.');
+ if(profileOnly&&result?.profile)return result;
  requireOk(result?.job?.state==='CHECKING'&&result.delivery&&result.items?.length,'담당 작업과 권한, 취소 상태를 확인하세요. 결제 확인 단계에서는 실행할 수 없습니다.');
  return result;
 }
@@ -42,8 +43,51 @@ async function run(tabId,spec,allowOption=false){
  requireOk(out?.result?.ok,out?.result?.message||'화면을 확인하세요.');
  statusLine.textContent=out.result.message;
 }
+async function checkAccount(p,confirm=false){
+ const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+ requireOk(tab?.url?.startsWith('https://www.coupang.com/'),'쿠팡 상품 탭에서 확인하세요.');
+ const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:coupangSession,args:[p.login]});
+ const state=await accountState(p,r?.result||'unknown',confirm);
+ statusLine.textContent=sessionText[state];
+ return state;
+}
 async function init(){
- const data=await current(),{profile:p,job:j}=data;
+ const data=await current(true),{profile:p,job:j}=data;
+ requireOk(p,'전용 Chrome에서 발주센터에 로그인하세요.');
+ if(p.mall==='CPKR'){
+  const recheck=async()=>{
+   const now=await current(true);
+   requireOk(profileKey(now.profile)===profileKey(p)&&data.shop===now.shop,'등록 프로필이 변경되었습니다.');
+  };
+  const known=await remembered(p);
+  document.querySelector('#info').textContent=[data.shop,p.pc,p.profile,p.login].join(' · ');
+  statusLine.textContent=known?'이 프로필의 로그인 확인 유지 중':'쿠팡 로그인 ID가 위 계정과 일치할 때만 확인하세요.';
+  if(!known)button('현재 로그인 ID가 '+p.login+'임을 확인',async()=>{
+   await recheck();await checkAccount(p,true);
+  });
+  button('현재 쿠팡 탭 로그인 상태 확인',async()=>{await recheck();await checkAccount(p);});
+  if(known){
+   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+   if(tab?.url?.startsWith('https://www.coupang.com/vp/products/')){
+    const notice=document.createElement('p');
+    notice.style.whiteSpace='pre-line';
+    document.querySelector('#info').after(notice);
+    notice.textContent='현재 상품 · 수량별 가격 자동 비교 중…';
+    const guard=async()=>{
+     await recheck();
+     requireOk(await remembered(p),'계정 확인 필요');
+     const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:coupangSession,args:[p.login]});
+     requireOk(await accountState(p,r?.result)==='matched','계정 확인 필요');
+    };
+    guard().then(()=>chrome.runtime.sendMessage({preview:tab.id,profile:p})).then(msg=>notice.textContent=msg)
+     .catch(()=>notice.textContent='현재 상품의 규격과 가격을 확인할 수 없습니다.');
+   }
+  }
+  if(known)button('로그인 확인 해제',async()=>{
+   await chrome.storage.session.remove(proofKey);statusLine.textContent='확인 해제됨';
+  });
+ }
+ if(!j||j.state!=='CHECKING'||!data.delivery||!data.items?.length)return;
  const key='work-v2-'+p.id+'-'+j.id;
  const signature=item=>JSON.stringify([p.login,item.product_url,item.pi_ii_vi,item.source_uid,item.quantity,item.option_name,item.option_value]);
  const fresh=async()=>{
@@ -52,10 +96,12 @@ async function init(){
   return now;
  };
  document.querySelector('#info').textContent=[data.shop,p.pc,p.profile,p.login,j.order_no].join(' · ');
- statusLine.textContent='공급처 계정이 일치할 때만 진행하세요.';
+ if(p.mall!=='CPKR')statusLine.textContent='공급처 계정이 일치할 때만 진행하세요.';
+
  for(const [idx,item] of data.items.entries()){
   button([idx+1,item.product_name,item.option_value,item.quantity+'개'].filter(Boolean).join(' · '),async()=>{
    await fresh();
+   if(p.mall==='CPKR')requireOk(await remembered(p),'쿠팡 상품 탭에서 먼저 계정을 확인하세요.');
    const spec=productSpec(p.mall,item);
    const tab=await chrome.tabs.create({url:spec.url,active:false});
    for(let i=0;i<75;i++){
@@ -91,6 +137,7 @@ async function init(){
   const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   requireOk(tab && confirm(j.id==='demo'?'가상 수령 정보로 시험합니다. 새 배송지 화면이며 저장이나 결제를 하지 않음을 확인하세요.':'공급처 로그인 ID와 전체 상품·옵션·수량 및 배송 대상 주문을 직접 대조했습니까? 현재 새 배송지 양식에 수령 정보를 입력합니다.'),'입력을 중지했습니다.');
   const now=await fresh();
+  if(p.mall==='CPKR')requireOk(await remembered(p),'쿠팡 로그인 확인이 필요합니다.');
   await run(tab.id,{mall:p.mall,delivery:now.delivery});
  });
 }

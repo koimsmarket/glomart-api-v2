@@ -1,6 +1,6 @@
 'use strict';
 // Only known navigation controls. Never save an address, submit a form or press a payment control.
-function checkoutStep(spec,step,login){
+function checkoutStep(spec,step,login,confirmed=false){
  const u=new URL(location.href),cp=spec.mall==='CPKR';
  const many=selector=>Array.from(document.querySelectorAll(selector)).filter(e=>e.getClientRects().length&&!e.disabled&&getComputedStyle(e).visibility!=='hidden');
  const only=selector=>{const list=many(selector);return list.length===1?list[0]:null;};
@@ -14,8 +14,13 @@ function checkoutStep(spec,step,login){
   el.click();return {ok:true};
  };
  if(!login||u.protocol!=='https:'||u.port||!(cp?['www.coupang.com','order.coupang.com','mc.coupang.com']:['www.aliexpress.com','ko.aliexpress.com','trade.aliexpress.com']).includes(u.hostname))return {};
- const user=only('[data-login-id],[data-testid="account-email"],.user-email');
- if(!user||(user.dataset.loginId||user.innerText).trim().toLowerCase()!==login.toLowerCase())return {};
+ const users=many('[data-login-id],[data-testid="account-email"],.user-email');
+ if(users.length>1||users.some(user=>(user.dataset.loginId||user.innerText).trim().toLowerCase()!==login.toLowerCase()))return {invalidate:true};
+ if(!users.length){
+  if(!cp||!confirmed)return {};
+  if(many('a[href^="https://login.coupang.com/login/login.pang"]').some(a=>a.innerText.trim()==='로그인'))return {invalidate:true};
+  if(step==='open'&&!many('a[href^="https://login.coupang.com/login/logout.pang"]').some(a=>a.innerText.trim()==='로그아웃'))return {invalidate:true};
+ }
  if(step==='open'){
   if(cp?(u.hostname!=='www.coupang.com'||u.pathname.replace(/\/$/,'')!=='/vp/products/'+spec.product||u.searchParams.getAll('itemId').join(',')!==spec.id||u.searchParams.getAll('vendorItemId').join(',')!==spec.vendor):u.pathname!=='/item/'+spec.product+'.html')return {};
   if(Number(only('input[name="quantity"],input.prod-quantity__input,input[class*="quantity"],[class*="quantity"] input,[class*="number-picker"] input')?.value)!==spec.quantity)return {};
