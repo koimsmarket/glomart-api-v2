@@ -71,13 +71,16 @@ async function planOne(pool,x){
   languages:langs,translation_status:status,reason:status==='U'?'SOURCE_UPDATED_OR_RECHECK':(!row?'UNINITIALIZED_TRANSLATION':'MISSING_OR_REVIEW')}};
 }
 // One read-only round trip for unresolved search identities and the active language.
-router.post('/api/gm/product/i18n/search-lookup',async(req,res)=>{
+router.post('/api/gm/product/i18n/search-lookup',(req,res)=>lookupTranslations(req,res,false));
+router.post('/api/gm/product/i18n/order-lookup',(req,res)=>lookupTranslations(req,res,true));
+async function lookupTranslations(req,res,orderDisplay){
  res.set('Cache-Control','no-store');
  const {items,lang}=req.body||{},pool=db(req);
  if(!pool)return fail(res,503,'DB_UNAVAILABLE');
- if(!LANGS.includes(lang)||lang==='ko'||!Array.isArray(items)||!items.length||
-    items.length>250||items.some(x=>!validItem(x)||typeof x.source_text!=='string'||
-      !norm(x.source_text)||x.source_text.length>4000))return fail(res,400,'INVALID_LOOKUP');
+ if(!LANGS.includes(lang)||(!orderDisplay&&lang==='ko')||!Array.isArray(items)||!items.length||
+    items.length>250||items.some(x=>!validItem(x)||(orderDisplay?
+      !['CPKR','ALKR'].includes(x.mall_code)||!/^\d+(?:_\d+)*$/.test(x.code):
+      typeof x.source_text!=='string'||!norm(x.source_text)||x.source_text.length>4000)))return fail(res,400,'INVALID_LOOKUP');
  try{
   const result=await pool.query(`
    WITH keys AS (
@@ -123,18 +126,19 @@ router.post('/api/gm/product/i18n/search-lookup',async(req,res)=>{
    rows.set(id,rows.has(id)?null:row);
   }
   const results=items.map(x=>{
-   const id=key(x),row=rows.get(id),original=norm(x.source_text),source=sourceLanguage(original);
+   const id=key(x),row=rows.get(id),original=norm(orderDisplay?row?.original:x.source_text),source=sourceLanguage(original);
    if(rows.has(id)&&(!row||!row.translation_code))return {status:'unresolved'};
+   if(orderDisplay&&original&&source===lang)return {status:'found',source_text:original,text:original};
    if(!row||!source||norm(row.original)!==original||norm(row[source])!==original)return {status:'missing'};
    const meta=translationSources(row),translated=norm(row.translated);
    if(!translated||translated===original||
       (String(row.translation_status)==='U'&&norm(meta['__original_'+lang])!==original))return {status:'missing'};
    const engine=row.translation_engines&&row.translation_engines[lang];
-   return {status:'found',text:translated,engine:['G','A','M'].includes(engine)?engine:null};
+   return {status:'found',...(orderDisplay?{source_text:original}:{}),text:translated,engine:['G','A','M'].includes(engine)?engine:null};
   });
   return res.json({ok:true,results});
  }catch(e){console.error('[GM_PRODUCT_I18N_SEARCH_LOOKUP]',e.code||e.message);return fail(res,500,'LOOKUP_FAILED');}
-});
+}
 // GM_SEARCH_V002. Only short explicit product searches can enter the PC queue.
 router.post('/api/gm/product/i18n/keyword-ko',async(req,res)=>{
  res.set('Cache-Control','no-store');
