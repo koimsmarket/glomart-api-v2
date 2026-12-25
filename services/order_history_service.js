@@ -223,7 +223,6 @@ function addFilters(where, values, options){
   const startDate = text(options && options.start_date);
   const endDate = text(options && options.end_date);
   const orderStatus = upper(options && options.order_status);
-  const csOnly = ['1','Y','YES','TRUE','CS'].includes(upper(options && (options.cs_only || options.mode)));
   if(startDate){ values.push(startDate); where.push(`o.ordered_at >= $${values.length}::date`); }
   if(endDate){ values.push(endDate); where.push(`o.ordered_at < ($${values.length}::date + INTERVAL '1 day')`); }
   if(orderStatus){
@@ -231,9 +230,31 @@ function addFilters(where, values, options){
     where.push(`UPPER(COALESCE(o.seller_status,'')) = $${values.length} OR UPPER(COALESCE(o.order_status,'')) = $${values.length} OR UPPER(COALESCE(o.shipping_status,'')) = $${values.length} OR UPPER(COALESCE(o.customer_status,'')) = $${values.length}`);
     where[where.length - 1] = '(' + where[where.length - 1] + ')';
   }
-  if(csOnly){
-    where.push(`(UPPER(COALESCE(o.customer_status,'')) LIKE 'CANCEL_%' OR UPPER(COALESCE(o.customer_status,'')) LIKE 'EXCHANGE_%' OR UPPER(COALESCE(o.customer_status,'')) LIKE 'RETURN_%' OR UPPER(COALESCE(o.cs_status,'')) NOT IN ('','NONE','N','NULL') OR UPPER(COALESCE(o.cancel_status,'')) NOT IN ('','NONE','N','NULL'))`);
-  }
+}
+
+// Preserve the unfiltered API for reconciliation and older integrations.
+const historyClaim=`(UPPER(COALESCE(o.customer_status,'')) ~ '^(CANCEL|RETURN|EXCHANGE)_'
+  OR UPPER(COALESCE(o.cs_status,'')) NOT IN ('','NONE','N','NULL')
+  OR UPPER(COALESCE(o.cancel_status,'')) NOT IN ('','NONE','N','NULL'))`;
+const historyClosed=`(UPPER(COALESCE(o.seller_status,'')) IN ('CANCELLED','CANCELED','RETURNED','EXCHANGED')
+  OR UPPER(COALESCE(o.order_status,'')) IN ('CANCELLED','CANCELED','RETURNED','EXCHANGED'))`;
+const historyActive=`(NOT ${historyClosed} AND (NOT ${historyClaim}
+  OR UPPER(COALESCE(o.customer_status,'')) ~ '^(CANCEL|RETURN|EXCHANGE)_(REJECTED|WITHDRAWN)$'
+  OR UPPER(COALESCE(o.customer_status,'')) LIKE 'CANCEL_PARTIAL_%'))`;
+function historyRow(order,items,mode){
+  const result=normalizeOrder(order,items);
+  if(!mode||!upper(order.customer_status).startsWith('CANCEL_PARTIAL_'))return result;
+  const marker='[GM_CS_SELECTED_ITEMS_V001] ';
+  const raw=text(order.cs_reason_text);
+  if(!raw.includes(marker))return result;
+  let selected;
+  try{selected=JSON.parse(raw.split(marker).pop().split('\n')[0]);}catch{return result;}
+  if(!Array.isArray(selected)||!selected.length)return result;
+  const keys=new Set(selected.map(s=>String(s).slice(0,String(s).lastIndexOf(':'))));
+  if(!items.some(i=>keys.has(text(i.pi_ii_vi))))return result;
+  result.items=result.items.filter(i=>keys.has(text(i.pi_ii_vi))===(mode==='cs'));
+  if(mode==='active')result.display_status=normalizeOrder({...order,customer_status:'NONE'},items).display_status;
+  return result;
 }
 
 async function list(pool, options){
@@ -246,8 +267,14 @@ async function list(pool, options){
   const values = [memberId];
   const where = ['o.member_id = $1'];
   addFilters(where, values, options);
-  const countSql = `SELECT COUNT(*)::int AS total FROM gm_order o WHERE ${where.join(' AND ')}`;
-  const total = (await pool.query(countSql, values)).rows[0].total;
+  const mode=['1','Y','YES','TRUE','CS'].includes(upper(options.cs_only||options.mode))?'cs':upper(options.mode)==='ACTIVE'?'active':'';
+  const claims=`(${historyClaim} OR ${historyClosed})`;
+  const countSql = `SELECT COUNT(*)::int AS total,
+    COUNT(*) FILTER (WHERE ${historyActive})::int AS active,
+    COUNT(*) FILTER (WHERE ${claims})::int AS cs FROM gm_order o WHERE ${where.join(' AND ')}`;
+  const counts = (await pool.query(countSql, values)).rows[0];
+  const total=mode?counts[mode]:counts.total;
+  if(mode)where.push(mode==='cs'?claims:historyActive);
   values.push(limit, offset);
   const orderSql = `
     SELECT o.*
@@ -256,12 +283,12 @@ async function list(pool, options){
      ORDER BY COALESCE(o.ordered_at, o.created_at) DESC, o.order_no DESC
      LIMIT $${values.length - 1} OFFSET $${values.length}`;
   const orderRows = (await pool.query(orderSql, values)).rows;
-  if(!orderRows.length) return { version: VERSION, page, limit, total, total_pages: Math.max(1, Math.ceil(total / limit)), orders: [] };
+  if(!orderRows.length) return { version: VERSION, page, limit, total, counts, total_pages: Math.max(1, Math.ceil(total / limit)), orders: [] };
   const orderNos = orderRows.map((row) => row.order_no);
   const itemRows = (await pool.query(`SELECT * FROM gm_order_item WHERE order_no = ANY($1::text[]) ORDER BY created_at ASC, pi_ii_vi ASC`, [orderNos])).rows;
   const byOrder = new Map();
   itemRows.forEach((item) => { if(!byOrder.has(item.order_no)) byOrder.set(item.order_no, []); byOrder.get(item.order_no).push(item); });
-  return { version: VERSION, page, limit, total, total_pages: Math.max(1, Math.ceil(total / limit)), orders: orderRows.map((order) => normalizeOrder(order, byOrder.get(order.order_no) || [])) };
+  return { version: VERSION, page, limit, total, counts, total_pages: Math.max(1, Math.ceil(total / limit)), orders: orderRows.map((order) => historyRow(order, byOrder.get(order.order_no) || [],mode)) };
 }
 
 async function detail(pool, options){
