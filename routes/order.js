@@ -1179,7 +1179,10 @@ async function gmOrderCreateHandler(req, res) {
          expectedReward!==gmGpayPointV072.rewardForPaidProduct(paidProduct,await require('../services/gpay_reward_policy').getRate(client))){
         throw new Error('GPAY_ORDERFORM_REWARD_MISMATCH');
       }
-      await client.query(`UPDATE gm_order SET point_reward_pending_amount=$2,point_reward_status='PENDING',updated_at=NOW() WHERE order_no=$1`,[orderRow.order_no,expectedReward]);
+      await client.query(`UPDATE gm_order SET point_reward_pending_amount=$2,point_reward_status='PENDING',
+        payment_completed_at=COALESCE(payment_completed_at,(SELECT min(created_at) FROM gm_purchase_saga_event
+          WHERE tx_id=$3 AND event_key='GPAY_PAID' AND step='GPAY_DEBIT' AND result='COMMITTED')),
+        updated_at=NOW() WHERE order_no=$1`,[orderRow.order_no,expectedReward,gpaySagaTxId]);
     }
     // Point debit and order write succeed or roll back together on Glomart DB.
     if(gmGpayVerification.applicable){

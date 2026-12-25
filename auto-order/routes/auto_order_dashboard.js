@@ -163,7 +163,7 @@ async function buildSummary(pool){
 
   const orderedAt = dateExpr('o', oc, ['ordered_at','created_at','order_date','updated_at']);
   const updatedAt = dateExpr('o', oc, ['updated_at','created_at','ordered_at']);
-  const paidAt = dateExpr('o', oc, ['payment_completed_at','payment_confirmed_at','paid_at','updated_at','ordered_at','created_at']);
+  let paidAt = dateExpr('o', oc, ['payment_completed_at','payment_confirmed_at','paid_at','updated_at','ordered_at','created_at']);
   const refundAt = dateExpr('o', oc, ['refund_completed_at','refunded_at','updated_at','created_at','ordered_at']);
 
   const totalAmount = numericExpr('o', oc, [
@@ -181,6 +181,22 @@ async function buildSummary(pool){
     'payment_amount',
     'total_paid_amount'
   ]);
+
+  // Earlier G-PAY orders can have a verified debit but no completion timestamp.
+  // One event per order at most. Never infer payment from the order/update date.
+  let paymentJoin = '';
+  if (['order_no','payment_method','payment_completed_at','actual_payment_amount'].every(c=>oc.includes(c))
+      && await tableExists(pool,'gm_purchase_saga') && await tableExists(pool,'gm_purchase_saga_event')) {
+    paymentJoin = `LEFT JOIN LATERAL (
+      SELECT min(e.created_at) AS debit_at
+      FROM gm_purchase_saga s JOIN gm_purchase_saga_event e ON e.tx_id=s.tx_id
+      WHERE o.payment_completed_at IS NULL AND upper(o.payment_method)='GPAY'
+        AND o.actual_payment_amount>0 AND s.order_no=o.order_no AND s.gpay_amount=o.actual_payment_amount
+        AND s.gpay_payment_ref IS NOT NULL AND e.event_key='GPAY_PAID'
+        AND e.step='GPAY_DEBIT' AND e.result='COMMITTED'
+    ) verified_payment ON true`;
+    paidAt = 'COALESCE(o.payment_completed_at, verified_payment.debit_at::timestamp)';
+  }
 
   const refundAmount = numericExpr('o', oc, [
     'refund_amount',
@@ -301,6 +317,7 @@ async function buildSummary(pool){
         WHERE upper(${csStatus}) NOT IN ('','NONE','DONE','COMPLETED','CLOSED')
       )::int AS pending_cs
     FROM ${qIdent(orderTable)} o
+    ${paymentJoin}
   `);
 
   Object.assign(out, r.rows[0] || {});
