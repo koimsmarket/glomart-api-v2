@@ -43,6 +43,10 @@ function dynamicNonUiReason(input,norm){
   const context=[page,surface,locator,meta].join(' ');
 
   // Never collect the message payload. The overlay title and action buttons are UI.
+  // The speech editor uses buttons for user-authored recognition alternatives.
+  if(/gmstt(?:choice|original)|data-gm-stt-result/.test(locator) ||
+     (/→/.test(raw) && /[·•]\s*confidence\s+[01](?:\.\d+)?\s*$/i.test(raw)))
+    return 'AUTHORED_CONVERSATION';
   if(/gmdirectlong(?:part|content)|gmrt(?:bubble|msg\b|messages?\b)|data-gm-authored-content/.test(locator))
     return 'AUTHORED_CONVERSATION';
   // Concrete instances must not create one dictionary entry per runtime value.

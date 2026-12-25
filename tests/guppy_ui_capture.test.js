@@ -27,6 +27,25 @@ function storage(old='기존 문구'){
  }};
  return db;
 }
+test('speech alternatives never enter pending; old entries are masked and blocked on both approval paths',async()=>{
+ const locator='button.gmSttChoice:134',phrase='시험 → 시범 · 예시 문장 · confidence 0.86';
+ for(const path of [capture,capture.replace('/v2/','/')]){
+  const db=storage(),items=[['예시 문장',locator],[phrase,'button:134'],['원문 예시','div.gmSttOriginal'],['문장 직접 수정','button']].map(([text,locator])=>({text,locator,page:'/guppy/'}));
+  assert.equal((await call(path,db,{items})).data.ok,true);
+  assert.deepEqual(db.pending.map(p=>p.source_text_ko),['문장 직접 수정']);
+ }
+ for(const body of [{pending_ids:[1]},{auto_only:true}]){
+  const db=storage();
+  db.pending.push({pending_id:1,change_type:'NEW',source_type:'RUNTIME',source_file:'RUNTIME:GUPPY',source_locator:locator,source_text_ko:phrase,previous_text_ko:phrase,review_note:phrase});
+  const prefix='/api/gm/builder/ui-dictionary-auto/';
+  const list=(await call(prefix+'pending',db,{})).data;
+  assert.equal(list.items[0].review_hold,'AUTHORED_CONVERSATION');
+  assert.ok(!JSON.stringify(list).includes('예시 문장'));
+  const result=await call(prefix+'approve',db,body);
+  assert.equal(result.data.ok,true);
+  assert.ok(!db.sqls.some(q=>/^(INSERT|UPDATE)/i.test(q.trim())));
+ }
+});
 test('both endpoints require verified derzon before database access',async()=>{
  for(const path of [capture,capture.replace('/v2/','/')]){
  const db=storage();
@@ -75,7 +94,7 @@ test('25 local JSON packs, changed source invalidates prepared draft',async t=>{
  row.kr='포털';const result=await pub.publishPreparedByAdmin(db);
  assert.ok(result.ready);assert.equal(pub.LANGS.length,25);
  for(const lang of pub.LANGS){
- const pack=JSON.parse(fs.readFileSync(require('node:path').join(dir,result.version,lang+'.json'),'utf8'));
+ const pack=require('../services/pack_storage').read(require('node:path').join(dir,result.version,lang+'.json'));
  assert.equal(pack.items[0].value,row[lang]);
  }
 });
