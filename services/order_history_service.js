@@ -385,15 +385,18 @@ async function action(pool, options, approval=null){
       const autoNos=ao.map(x=>x.auto_order_no);
       const workRows=autoNos.length?(await client.query(`SELECT work_id,work_status
         FROM gm_auto_order_work WHERE auto_order_no = ANY($1) ORDER BY work_id FOR UPDATE`,[autoNos])).rows:[];
-      const outbound=ao.some(x=>text(x.mall_order_no)||['ORDERED','COMPLETED'].includes(upper(x.order_status)) || upper(x.process_status)==='COMPLETED');
+      const outbound=ao.some(x=>Number(x.ordered_item_count)>0||text(x.mall_order_no)||['ORDERED','COMPLETED'].includes(upper(x.order_status)) || upper(x.process_status)==='COMPLETED');
       // RUNNING and PAYMENT_WAITING may represent a submitted order with delayed reporting.
-      const uncertain=ao.some(x=>!['','WAIT_PAYMENT','READY','PENDING','CANCELLED'].includes(upper(x.process_status)) || !['','NOT_ORDERED','CANCELLED'].includes(upper(x.order_status))) || workRows.some(x=>['RUNNING','PAYMENT_WAITING','COMPLETED'].includes(upper(x.work_status)));
+      const uncertain=ao.some(x=>!['','WAIT_PAYMENT','READY','PENDING','CANCELLED'].includes(upper(x.process_status)) || !['','NOT_ORDERED','CANCELLED'].includes(upper(x.order_status))) || workRows.some(x=>!['READY','PENDING','WAIT_PAYMENT','CANCELLED'].includes(upper(x.work_status)));
       const unsafeSeller=!['READY_TO_ORDER','ORDERED'].includes(upper(rows[0].seller_status||'READY_TO_ORDER')) || (!ao.length && upper(rows[0].seller_status)==='ORDERED');
       if(approval||draft){
         if(outbound||uncertain||unsafeSeller||ao.some(x=>Number(x.ordered_item_count)!==0)||draft&&ao.length)
           throw Error('dispatch_review_required');
       }
-      if(outbound||uncertain||unsafeSeller){
+      const shipping=cancelShipping.quote(rows[0],itemRows,reasonCode);
+      const inTransit=shipping.shipped||shipping.manual_shipping_review||itemRows.some(i=>text(i.tracking_number)||i.shipping_completed_at);
+      if(inTransit&&(approval||draft))throw Error('dispatch_review_required');
+      if(outbound||uncertain||unsafeSeller||inTransit){
         actionName='cancel_request';
         preDispatchDecision=outbound?'MALL_ORDER_EXISTS':uncertain?'RUNNER_OR_PAYMENT_UNCERTAIN':'SELLER_STATUS_UNCERTAIN';
       }else{
@@ -442,6 +445,15 @@ async function action(pool, options, approval=null){
     let refundResult=null;
     const plan=['direct_cancel','cancel_request'].includes(actionName)?await cancelRefund.split(client,rows[0]):null;
     const paidForRefund=!!(plan&&(plan.cash||plan.deposit||plan.points));
+    if(actionName==='direct_cancel'&&!approval&&!mixed&&!draft){
+      const original=rows[0];
+      if(upper(original.purchase_confirmed_yn)==='Y'||original.purchase_confirmed_at||
+         original.cancel_completed_at||original.refund_completed_at||Number(original.refund_amount)>0||
+         !['','NONE'].includes(upper(original.refund_status)))throw Error('order_review_required');
+      if(plan.bank_unverified&&(Number(original.actual_payment_amount)>0||
+         (await client.query('SELECT 1 FROM gm_bank_transaction WHERE matched_order_no=$1 AND deposit_amount>0 LIMIT 1',[orderNo])).rows.length))
+        throw Error('bank_reconciliation_required');
+    }
     if(draft&&paidForRefund)throw Error('draft_payment_found');
     if(approval)await require('./unpaid_review').checkLedger(client,rows[0],plan,approval);
     const method=plan?cancelRefund.destination(plan,refundMethod):null;
