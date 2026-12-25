@@ -52,7 +52,7 @@ router.post('/:action',async(req,res)=>{
    check(['identity','view','admin','grant','disable','release'].includes(action),'현재 브라우저 등록을 확인하세요.',403);
    browser=secret();set(res,'browser',browser,31536000);
   }
-  const actor={id,version:s?.version,hq:hq&&id==='derzon',browser:hash(browser)};
+  const actor={id,version:s?.version,hq:hq&&!s&&id==='derzon',browser:hash(browser)};
   if(action==='identity')return res.json({ok:true,id,hq:actor.hq,operator:!!s});
   db=await pool.connect();
   await db.query('BEGIN');

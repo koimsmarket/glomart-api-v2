@@ -44,6 +44,20 @@ async function run(db,actor,action,b={}){
  const conflict=(ok)=>check(ok,'작업 상태가 변경되었거나 발주할 수 없습니다. 새로고침 후 확인하세요.',409);
  const recovery=action==='reconcile';
  if(recovery)check(actor.hq && actor.id==='derzon');
+ if(action==='selection'){
+  check(actor.hq && actor.id==='derzon');
+  const order=field(b.order),mall=b.mall;
+  check(['CPKR','ALKR'].includes(mall),'주문처를 확인하세요.',400);
+  const target=await one("SELECT coalesce(CASE WHEN state='assigned' THEN shop END,$2) shop FROM gm_order_shop_attribution WHERE order_no=$1",[order,DEFAULT_SHOP]);
+  const shop=target?.shop||DEFAULT_SHOP;
+  const work=await one(ready+' AND a.order_no=$3',[mall,shop,order]);
+  check(work,'이 주문은 현재 발주할 수 없습니다. 결제, 취소 및 배정 상태를 확인하세요.',409);
+  const profiles=await rows(`SELECT p.id,p.pc,p.profile,p.member_id,j.order_no AS busy_order,j.state
+   FROM gm_dispatch_profile p JOIN gm_dispatch_grant g ON g.member_id=p.member_id AND g.shop=p.shop
+   LEFT JOIN gm_dispatch_job j ON j.profile_id=p.id AND j.state IN ('CHECKING','VERIFY')
+   WHERE p.enabled AND g.enabled AND p.shop=$1 AND p.mall=$2 ORDER BY p.id`,[shop,mall]);
+  return {shop,order,mall,profiles};
+ }
  if(['admin','grant','disable','release'].includes(action)){
   check(actor.hq && actor.id==='derzon');
   if(action==='admin')return {
@@ -116,7 +130,12 @@ async function run(db,actor,action,b={}){
  const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);
  if(action==='view'){
   const result={id,shop,profile:p,job:j,queue:[]};
-  if(p&&!j)result.queue=await rows(ready+' ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 100',[p.mall,shop]);
+  if(b.order){
+   const order=field(b.order);
+   check(p && p.mall===b.mall && String(p.id)===String(b.profile),'지정한 발주 프로필을 확인하세요.',409);
+   if(j)check(j.order_no===order,'이 프로필에 진행 중인 다른 주문이 있습니다. 본사에서 먼저 확인하세요.',409);
+   else result.queue=await rows(ready+' AND a.order_no=$3',[p.mall,shop,order]);
+  }else if(p&&!j)result.queue=await rows(ready+' ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 100',[p.mall,shop]);
   if(j){
    result.delivery=await one(`SELECT g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
     g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+'WHERE w.work_id=$1 AND w.work_status=\'RUNNING\' AND '+eligible,[j.work_id]);
@@ -140,7 +159,7 @@ async function run(db,actor,action,b={}){
  if(action==='claim'){
   conflict(!j && b.login===p.login);
   const w=await one(ready+' AND w.work_id=$3 FOR UPDATE OF g,w,a',[p.mall,shop,b.work]);
-  conflict(w);
+  conflict(w && (!b.order || (w.order_no===b.order && b.mall===p.mall)));
   const job=await one(`INSERT INTO gm_dispatch_job(work_id,profile_id,order_no,mall,shop,member_id,state)
     VALUES($1,$2,$3,$4,$5,$6,'CHECKING') RETURNING id`,[w.work_id,p.id,w.order_no,p.mall,shop,id]);
   await rows("UPDATE gm_auto_order_work SET work_status='RUNNING',admin_id=$2,mall_account_id=$3,started_at=now(),updated_at=now() WHERE work_id=$1",[w.work_id,id,'profile:'+p.id]);

@@ -13,6 +13,8 @@ async function current(){
   const data=await r.json();
   const requested=new URL(location.href).searchParams.get('profile');
   if(requested && requested!==String(data.profile?.id))return null;
+  const params=new URL(location.href).searchParams;
+  if(params.has('order') && (!requested || data.job?.order_no!==params.get('order') || data.profile?.mall!==params.get('mall')))return null;
   if(new URL(location.href).searchParams.get('demo')==='1'){
    if(data.job||data.shop!=='AG000001'||data.profile?.mall!=='CPKR'||!requested)return null;
    return {profile:data.profile,shop:data.shop,job:{id:'demo',order_no:'시험용 · 저장 및 결제 금지',state:'CHECKING'},

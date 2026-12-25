@@ -261,7 +261,9 @@
           '<td class="num"><strong>'+won(x.actual_payment_amount)+'</strong></td>'+
           '<td>'+esc(err||'-')+'</td>'+
           '<td>'+(
-            ['WAIT_PAYMENT','PAYMENT_WAITING'].includes(String(x.work_status||'').toUpperCase())
+            x.work_status==='READY' && x.payment_completed_at && ['CPKR','ALKR'].includes(x.mall_code)
+              ? '<a class="mini-btn" style="white-space:nowrap;color:#075e78;font-weight:bold" target="_blank" rel="noopener" href="/dispatch/?order='+encodeURIComponent(x.order_no)+'&amp;mall='+x.mall_code+'">발주 선택</a>'
+              : ['WAIT_PAYMENT','PAYMENT_WAITING'].includes(String(x.work_status||'').toUpperCase())
               ? '<button class="pay-confirm-btn" data-order-no="'+esc(x.order_no)+'" type="button">결제확인</button>'
               : (String(x.work_status||'').toUpperCase()==='FAILED'
                   ? '<span>본사 확인 필요</span>'

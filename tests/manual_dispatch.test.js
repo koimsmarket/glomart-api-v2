@@ -43,7 +43,17 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  const p={profile:'1',login:'owner',work:'1',confirmed:true};
  await assert.rejects(call({...h,browser:'wrong'},'claim',p),/프로필/);
  await assert.rejects(call(h,'claim',{...p,work:'2'}),/작업/);
+ const sel={order:'e',mall:'CPKR',profile:'1'};
+ assert.deepEqual((await call(h,'selection',sel)).profiles.map(x=>x.member_id),['derzon']);
+ assert.equal((await call(h,'selection',{...sel,order:'b'})).shop,'AG000002');
+ await assert.rejects(call({...h,hq:false},'selection',sel),/권한/);
+ await assert.rejects(call(h,'selection',{...sel,order:'c'}),/발주할 수/);
+ assert.deepEqual((await call(h,'view',sel)).queue.map(x=>x.order_no),['e']);
+ assert.deepEqual((await call(h,'view',{...sel,order:'b'})).queue,[]);
+ await assert.rejects(call(h,'claim',{...p,...sel}),/작업/);
  await call(h,'claim',p);
+ assert.equal((await call(h,'selection',sel)).profiles[0].busy_order,'a');
+ await assert.rejects(call(h,'view',sel),/진행 중/);
  const all=await call(h,'orders',{shop:'AG000002'});
  assert.equal(all.total,3);
  assert.deepEqual(all.orders.map(o=>o.order_no).sort(),['a','c','e']);
