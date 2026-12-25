@@ -1353,7 +1353,15 @@ router.get('/api/auto-order/operations/claims', async (req,res)=>{
     const limit=safeInt(req.query.limit,300,1,500);
 
     const sql=`
-      WITH cs_rows AS (
+      WITH claims_source AS (
+        SELECT v->>'cs_no' cs_no,v->>'order_no' order_no,v->>'pi_ii_vi' pi_ii_vi,
+          coalesce(v->>'request_at',v->>'requested_at',v->>'created_at')::timestamp request_at,
+          v->>'cs_type' cs_type,v->>'cs_status' cs_status,v->>'message_summary' message_summary,
+          v->>'return_carrier' return_carrier,v->>'return_invoice_no' return_invoice_no,
+          (v->>'return_received_at')::timestamp return_received_at,(v->>'reship_at')::timestamp reship_at,
+          v->>'reship_carrier' reship_carrier,v->>'reship_invoice_no' reship_invoice_no
+        FROM (SELECT to_jsonb(src) v FROM gm_cs src) raw
+      ), cs_rows AS (
         SELECT
           c.cs_no,
           c.request_at AS requested_at,
@@ -1364,8 +1372,8 @@ router.get('/api/auto-order/operations/claims', async (req,res)=>{
           c.message_summary AS reason_text,
           COALESCE(oi.product_name,aoi.product_name,'') AS product_name,
           COALESCE(oi.quantity,aoi.quantity,0)::int AS quantity,
-          COALESCE(ao.mall_code,aoi.mall_code,oi.mall_code,'') AS mall_code,
-          COALESCE(aoi.mall_order_no,ao.mall_order_no,'') AS mall_order_no,
+          COALESCE(ao.mall_code,to_jsonb(aoi)->>'mall_code',to_jsonb(oi)->>'mall_code',to_jsonb(oi)->>'source_mall','') AS mall_code,
+          COALESCE(to_jsonb(aoi)->>'mall_order_no',ao.mall_order_no,'') AS mall_order_no,
           c.return_carrier,c.return_invoice_no,c.return_received_at,
           c.reship_at,c.reship_carrier,c.reship_invoice_no,
           CASE
@@ -1379,7 +1387,7 @@ router.get('/api/auto-order/operations/claims', async (req,res)=>{
           COALESCE(w.mall_account_id,ao.mall_account_id,'') AS mall_account_id,
           COALESCE(w.error_code,'') AS error_code,
           COALESCE(w.error_message,'') AS error_message
-        FROM gm_cs c
+        FROM claims_source c
         LEFT JOIN gm_order_item oi ON oi.order_no=c.order_no AND oi.pi_ii_vi=c.pi_ii_vi
         LEFT JOIN LATERAL (
           SELECT x.* FROM gm_auto_order_item x
@@ -1438,7 +1446,7 @@ router.get('/api/auto-order/operations/claims', async (req,res)=>{
         ) w ON TRUE
         WHERE upper(COALESCE(o.customer_status,'')) ~ '^(CANCEL|EXCHANGE|RETURN)_(REQUESTED|PROCESSING|COMPLETED|REJECTED|WITHDRAWN)$'
           AND NOT EXISTS (
-            SELECT 1 FROM gm_cs c2
+            SELECT 1 FROM claims_source c2
             WHERE c2.order_no=o.order_no
               AND upper(c2.cs_type) LIKE split_part(upper(o.customer_status),'_',1)||'%'
           )

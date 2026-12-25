@@ -24,13 +24,22 @@ async function unpaid(){
    const line=document.createElement('p'),btn=document.createElement('button');
    const msg=[x.order_no,x.member_id,won(x.total_payment_price),'입금 0원','적립금 '+won(x.points),'예치금 '+won(x.deposit),x.cafe24_order_no,x.jobs||'발주 기록 없음'].filter(Boolean).join(' · ');
    line.append(msg+' ');btn.textContent=x.order_no+' 취소 승인';line.append(btn);panel.append(line);
+   const remote=document.createElement('input');
+   if(x.cafe24_order_no){
+    remote.type='checkbox';
+    const label=document.createElement('label');
+    label.append(remote,'카페24 취소 완료 및 중복 복원 없음 확인 ');
+    line.insertBefore(label,btn);
+    btn.disabled=true;
+    remote.onchange=()=>{btn.disabled=!remote.checked;};
+   }
    btn.onclick=async()=>{
-    if(x.cafe24_order_no&&!confirm('카페24 '+x.cafe24_order_no+' 취소 완료 및 적립금·예치금 중복 복원이 없음을 확인했습니까?'))return;
-    if(!confirm(msg+'\n미입금과 미발주를 확인하고 현금 환불 없이 취소하시겠습니까?'))return;
+    if(x.cafe24_order_no&&!remote.checked)return;
+    remote.disabled=true;
     btn.disabled=true;
     try{
      const reply=await fetch('/api/auto-order/control-tower/unpaid-approval',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-      order_no:x.order_no,member_id:x.member_id,version:x.cancel_requested_at,points:Number(x.points),deposit:Number(x.deposit),reviewed:true,cafe:x.cafe24_order_no,remoteClosed:!!x.cafe24_order_no
+      order_no:x.order_no,member_id:x.member_id,version:x.cancel_requested_at,points:Number(x.points),deposit:Number(x.deposit),reviewed:true,cafe:x.cafe24_order_no,remoteClosed:remote.checked
      })});
      const data=await reply.json();
      btn.textContent=data.ok?'취소 완료':'승인 보류 '+data.error;
