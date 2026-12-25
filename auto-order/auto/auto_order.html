@@ -76,7 +76,7 @@
       <a href="../">대시보드</a>
       <a href="../order/order.html">주문관리</a>
       <a class="active" href="../auto/auto_order.html">자동주문</a>
-      <a href="../account/account.html">실행계정관리</a>
+      <a href="./dispatch_admin.html">발주 권한 관리</a>
       <a href="../delivery/delivery.html">배송관리</a>
       <a href="../claim/claim.html">취소/교환/반품</a>
       <a href="../cs/cs.html">CS관리</a>
@@ -87,7 +87,7 @@
     <section class="page-head">
       <div>
         <h1>자동주문 컨트롤타워</h1>
-        <p>주문 완료 → 주문처별 작업 생성 → 수동 결제확인 → 실행대기 → 실행기 배정 순서로 관리합니다.</p>
+        <p>본사는 결제 확인 후 담당자를 배정합니다. 담당자는 발주 실행센터에서 주문을 처리합니다.</p>
       </div>
       <button id="refreshBtn" type="button">새로고침</button>
     </section>
@@ -125,7 +125,7 @@
         </select>
         <button id="searchBtn" type="button">조회</button>
         <button id="syncBtn" type="button">주문 동기화</button>
-        <button id="assignBtn" class="primary" type="button">샵 수동 발주</button>
+        <button id="assignBtn" class="primary" type="button">발주 담당자 관리</button>
       </div>
 
       <div id="summary" class="tower-summary">조회 중...</div>
@@ -141,7 +141,7 @@
               <th>수량</th>
               <th>결제</th>
               <th>작업상태</th>
-              <th>담당 관리자</th>
+              <th>발주 담당자</th>
               <th>몰 계정</th>
               <th>외부몰 주문번호</th>
               <th>예상 주문금액</th>
@@ -261,8 +261,8 @@
           '<td class="num"><strong>'+won(x.actual_payment_amount)+'</strong></td>'+
           '<td>'+esc(err||'-')+'</td>'+
           '<td>'+(
-            x.work_status==='READY' && x.payment_completed_at && ['CPKR','ALKR'].includes(x.mall_code)
-              ? '<a class="mini-btn" style="white-space:nowrap;color:#075e78;font-weight:bold" target="_blank" rel="noopener" href="/dispatch/?order='+encodeURIComponent(x.order_no)+'&amp;mall='+x.mall_code+'">발주 선택</a>'
+            x.work_status==='READY' && x.mall_account_id ? '<span>기존 배정 확인</span>' : x.work_status==='READY' && x.payment_completed_at && ['CPKR','ALKR'].includes(x.mall_code)
+              ? '<a class="mini-btn" style="white-space:nowrap;color:#075e78;font-weight:bold" target="_blank" rel="noopener" href="./dispatch_admin.html?order='+encodeURIComponent(x.order_no)+'&amp;mall='+x.mall_code+'">'+(x.admin_id?'배정 변경':'담당자 배정')+'</a>'
               : ['WAIT_PAYMENT','PAYMENT_WAITING'].includes(String(x.work_status||'').toUpperCase())
               ? '<button class="pay-confirm-btn" data-order-no="'+esc(x.order_no)+'" type="button">결제확인</button>'
               : (String(x.work_status||'').toUpperCase()==='FAILED'
@@ -471,7 +471,7 @@
   $('refreshBtn').addEventListener('click',load);
   $('searchBtn').addEventListener('click',load);
   $('syncBtn').addEventListener('click',sync);
-  $('assignBtn').addEventListener('click',()=>window.open('/dispatch/','_blank','noopener'));
+  $('assignBtn').addEventListener('click',()=>window.open('./dispatch_admin.html','_blank','noopener'));
   $('q').addEventListener('keydown',function(e){if(e.key==='Enter')load();});
   load();
 })();
@@ -501,7 +501,7 @@
   function setHead(next){
     if(next==='order'){
       if(title)title.textContent='자동주문 컨트롤타워';
-      if(desc)desc.textContent='주문 완료 → 주문처별 작업 생성 → 수동 결제확인 → 실행대기 → 실행기 배정 순서로 관리합니다.';
+      if(desc)desc.textContent='본사는 결제 확인 후 담당자를 배정합니다. 담당자는 발주 실행센터에서 주문을 처리합니다.';
     }else if(next==='cancel'){
       if(title)title.textContent='결제후 취소 컨트롤타워';
       if(desc)desc.textContent='외부몰 결제 완료 후 취소 요청을 상품/외부주문 단위로 관리합니다.';

@@ -5,7 +5,7 @@ function picker(profiles,current){
  const root={children:[],append(e){this.children.push(e)}};
  const document={createElement:()=>({...root,style:{},replaceChildren(){this.children=[]},children:[],setAttribute(){}}),getElementById:()=>panel};
  const source=fs.readFileSync('public/dispatch/manual.js','utf8');
- vm.runInNewContext(source.slice(0,source.indexOf('function openLink('))+'profilePicker(root,profiles,current)',{document,location,root,profiles,current});
+ vm.runInNewContext(source.slice(0,source.indexOf('function form('))+'profilePicker(root,profiles,current)',{document,location,root,profiles,current});
  const [select,launch,edit,remove]=root.children[1].children;
  return {select,launch,edit,remove,panel,location};
 }

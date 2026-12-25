@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>샵 수동 발주 | Glomart</title>
+<title>발주 실행센터 | Glomart</title>
 <style>
 *{box-sizing:border-box}body{background:#f2f5fa;color:#142941;font:16px/1.6 system-ui;margin:0}main{max-width:1000px;margin:auto;padding:20px}
 header,form,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}
@@ -14,16 +14,11 @@ small{display:block;color:#54657a;margin:8px 0}label{display:grid;font-size:14px
 .orderLine{padding:12px 0;border-top:1px solid #dae3ed;overflow-wrap:anywhere}.orderLine strong{color:#095c74}
 </style>
 <main>
-<header><h1>Glomart · 샵 수동 발주</h1><div id="who"></div><button id="refresh">새로고침</button></header>
+<header><h1>Glomart · 발주 실행센터</h1><div id="who"></div><button id="refresh">새로고침</button></header>
 <div id="msg" role="alert"></div>
 <section id="auth" hidden><h2>발주 담당자 로그인</h2>
 <form id="login"><label>글로마트 ID<input name="member" required autocomplete="username"></label>
 <label>글로마트 비밀번호<input type="password" name="password" autocomplete="current-password" required></label><button>로그인</button></form>
 <small>승인된 회원만 이용할 수 있습니다. 공급처 비밀번호는 입력하지 마세요.</small></section>
 <div id="work"></div>
-<details id="admin" hidden><summary>본사 관리 · 발주 권한과 Chrome 연결</summary>
-<form id="approval"><label>회원 ID<input name="member" required></label><label>발주 샵 코드<input name="shop" required pattern="AG[0-9]{6,16}" placeholder="AG000001"></label>
-<label>권한<select name="kind"><option value="BUSINESS">등록사업자 본인</option><option value="HQ">본사 지정 담당자</option></select></label><button>승인</button></form>
-<small>기본 발주처는 더존샵 AG000001입니다. 본사 지정 담당자는 등록사업자 여부와 관계없이 해당 샵의 발주를 처리할 수 있습니다.</small>
-<div id="management"></div></details>
-</main><script src="/dispatch/manual.js?v=select25"></script></html>
+</main><script src="/dispatch/manual.js?v=operator167"></script></html>

@@ -317,7 +317,8 @@ const pool = makePool();
    await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/164_manual_dispatch.sql'),'utf8'));
   }
   await db.query('SELECT 1 FROM gm_dispatch_profile,gm_dispatch_job,gm_dispatch_log,gm_order_shop_attribution,gm_shop_seller_terms LIMIT 0');
-  console.log('[dispatch] 164 ready');
+  await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/167_dispatch_assignment.sql'),'utf8'));
+  console.log('[dispatch] 167 ready');
  }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}
  finally{db.release();}
 })().catch(e=>console.error('[dispatch] schema check failed',e.code));

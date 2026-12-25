@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>본사 발주 관리 | Glomart</title>
+<style>
+*{box-sizing:border-box}body{background:#f2f5fa;color:#142941;font:16px/1.6 system-ui;margin:0}main{max-width:1000px;margin:auto;padding:20px}
+header,form,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between}
+section,details{background:white;border:1px solid #dae3ed;padding:20px;border-radius:14px;margin:16px 0}
+h1{font-size:24px}h2,summary{font-weight:bold;font-size:18px;margin:0 0 12px}summary{cursor:pointer}
+button,input,select,a{font:inherit;border-radius:8px;padding:9px 12px;max-width:100%}button,a{background:#095c74;color:white;border:0;cursor:pointer;text-decoration:none}
+input,select{border:1px solid #a6b9ca}button:disabled{opacity:.5}.row{padding:12px 0;border-top:1px solid #e2e8ef;overflow-wrap:anywhere}
+.row button{margin-left:auto}.warn{background:#a03220}#msg{position:sticky;top:0;background:#ffefd7;color:#7c301a;padding:10px}#msg:empty{display:none}
+small{display:block;color:#54657a;margin:8px 0}label{display:grid;font-size:14px}p{white-space:pre-wrap;overflow-wrap:anywhere}
+.orderLine{padding:12px 0;border-top:1px solid #dae3ed;overflow-wrap:anywhere}.orderLine strong{color:#095c74}
+</style>
+<main>
+<header><h1>Glomart · 본사 발주 관리</h1><a href="/auto-order/auto/auto_order.html">자동주문 목록</a><button id="refresh">새로고침</button></header>
+<div id="msg" role="alert"></div>
+<div id="work"></div>
+<details id="admin" open><summary>본사 관리 · 발주 권한과 Chrome 연결</summary>
+<form id="approval"><label>회원 ID<input name="member" required></label><label>발주 샵 코드<input name="shop" required pattern="AG[0-9]{6,16}" placeholder="AG000001"></label>
+<label>권한<select name="kind"><option value="BUSINESS">등록사업자 본인</option><option value="HQ">본사 지정 담당자</option></select></label><button>승인</button></form>
+<small>기본 발주처는 더존샵 AG000001입니다. 본사 지정 담당자는 등록사업자 여부와 관계없이 해당 샵의 발주를 처리할 수 있습니다.</small>
+<div id="management"></div></details>
+</main><script src="./dispatch_admin.js?v=167"></script></html>

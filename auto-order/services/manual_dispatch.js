@@ -31,35 +31,58 @@ const eligible=`w.work_type='ORDER' AND a.order_status='NOT_ORDERED' AND a.cance
  AND i.quantity>0 AND i.mall_code=a.mall_code AND i.ordered_quantity=0 AND nullif(i.mall_order_no,'') IS NULL AND i.item_order_status='NOT_ORDERED')`;
 const source=` FROM gm_auto_order_work w JOIN gm_auto_order a USING(auto_order_no)
  JOIN gm_order g ON g.order_no=a.order_no `;
-const ready=`SELECT w.work_id,a.auto_order_no,a.order_no,a.received_item_count,w.requested_at
+const available=`SELECT w.work_id,a.auto_order_no,a.order_no,a.received_item_count,w.requested_at,
+ coalesce(t.shop,'`+DEFAULT_SHOP+`') AS sales_shop, d.member_id AS assignee,d.assigned_at::text AS revision
  `+source+` LEFT JOIN gm_order_shop_attribution t ON t.order_no=g.order_no
+ LEFT JOIN gm_dispatch_assignment d ON d.work_id=w.work_id
  WHERE a.mall_code=$1 AND coalesce(t.state,'unassigned') IN ('assigned','unassigned')
- AND coalesce(CASE WHEN t.state='assigned' THEN t.shop END,'`+DEFAULT_SHOP+`')=$2 AND `+eligible+` AND w.work_status='READY' AND a.process_status='READY'
- AND coalesce(w.admin_id,w.mall_account_id,w.lock_token,a.admin_id,a.mall_account_id) IS NULL
+ AND `+eligible+` AND w.work_status='READY' AND a.process_status='READY'
+ AND coalesce(w.mall_account_id,w.lock_token,a.mall_account_id,w.lock_admin_id,w.lock_mall_account_id) IS NULL
+ AND (w.admin_id IS NULL OR w.admin_id=d.member_id) AND a.admin_id IS NULL
  AND NOT EXISTS(SELECT FROM gm_dispatch_job j WHERE j.order_no=a.order_no AND j.mall=a.mall_code AND state<>'RELEASED')`;
+const ready=available+' AND d.shop=$2 AND d.member_id=$3 AND w.admin_id=d.member_id';
 async function run(db,actor,action,b={}){
  const rows=async(sql,p=[])=>(await db.query(sql,p)).rows;
  const one=async(...args)=>(await rows(...args))[0];
  const log=details=>rows('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,action,JSON.stringify(details)]);
  const conflict=(ok)=>check(ok,'작업 상태가 변경되었거나 발주할 수 없습니다. 새로고침 후 확인하세요.',409);
  const recovery=action==='reconcile';
- if(recovery)check(actor.hq && actor.id==='derzon');
- if(action==='selection'){
-  check(actor.hq && actor.id==='derzon');
+ if(recovery)check(actor.hq);
+ if(action==='selection'||action==='assign'){
+  check(actor.hq);
   const order=field(b.order),mall=b.mall;
   check(['CPKR','ALKR'].includes(mall),'주문처를 확인하세요.',400);
-  const target=await one("SELECT coalesce(CASE WHEN state='assigned' THEN shop END,$2) shop FROM gm_order_shop_attribution WHERE order_no=$1",[order,DEFAULT_SHOP]);
-  const shop=target?.shop||DEFAULT_SHOP;
-  const work=await one(ready+' AND a.order_no=$3',[mall,shop,order]);
-  check(work,'이 주문은 현재 발주할 수 없습니다. 결제, 취소 및 배정 상태를 확인하세요.',409);
-  const profiles=await rows(`SELECT p.id,p.pc,p.profile,p.member_id,j.order_no AS busy_order,j.state
-   FROM gm_dispatch_profile p JOIN gm_dispatch_grant g ON g.member_id=p.member_id AND g.shop=p.shop
-   LEFT JOIN gm_dispatch_job j ON j.profile_id=p.id AND j.state IN ('CHECKING','VERIFY')
-   WHERE p.enabled AND g.enabled AND p.shop=$1 AND p.mall=$2 ORDER BY p.id`,[shop,mall]);
-  return {shop,order,mall,profiles};
+  if(action==='assign'){
+   check(b.confirmed===true && Object.hasOwn(b,'revision'),'배정 내용을 확인하세요.',400);
+   // Lock first, then read the current revision in a fresh statement.
+   conflict(await one("SELECT work_id FROM gm_auto_order_work WHERE work_id=$1 AND work_status='READY' FOR UPDATE",[b.work]));
+  }
+  const candidates=await rows(available+' AND a.order_no=$2'+(action==='assign'?' FOR UPDATE OF g,a':''),[mall,order]);
+  check(candidates.length===1,'현재 배정할 수 없습니다. 결제·취소·기존 배정 상태를 확인하세요.',409);
+  const w=candidates[0];
+  if(action==='selection'){
+   const people=await rows(`SELECT g.member_id,g.shop,g.kind,
+    (SELECT count(*) FROM gm_dispatch_profile p WHERE p.enabled AND p.shop=g.shop AND p.member_id=g.member_id AND p.mall=$1) AS profiles
+    FROM gm_dispatch_grant g WHERE g.enabled ORDER BY (g.shop=$2) DESC,g.member_id`,[mall,w.sales_shop]);
+   return {work:w.work_id,shop:w.sales_shop,order,mall,people,assignee:w.assignee,revision:w.revision};
+  }
+  conflict(String(w.work_id)===String(b.work) && b.revision===w.revision);
+  const member=b.member===null?null:field(b.member,64);
+  if(member){
+   const target=await grant(db,member);
+   conflict(target.shop===b.shop);
+   await rows(`INSERT INTO gm_dispatch_assignment(work_id,member_id,shop,assigned_by)
+     VALUES($1,$2,$3,$4) ON CONFLICT(work_id) DO UPDATE SET member_id=$2,shop=$3,assigned_by=$4,assigned_at=clock_timestamp()`,[w.work_id,member,target.shop,actor.id]);
+  }else{
+   conflict(w.assignee);
+   await rows('DELETE FROM gm_dispatch_assignment WHERE work_id=$1',[w.work_id]);
+  }
+  await rows('UPDATE gm_auto_order_work SET admin_id=$2,updated_at=now() WHERE work_id=$1',[w.work_id,member]);
+  await log({work:w.work_id,order,mall,from:w.assignee,to:member,shop:member?b.shop:null});
+  return {};
  }
  if(['admin','grant','disable','release'].includes(action)){
-  check(actor.hq && actor.id==='derzon');
+  check(actor.hq);
   if(action==='admin')return {
    grants:await rows('SELECT member_id,shop,kind,enabled FROM gm_dispatch_grant ORDER BY shop,member_id'),
    profiles:await rows('SELECT id,shop,member_id,mall,login,pc,profile FROM gm_dispatch_profile WHERE enabled ORDER BY shop,id'),
@@ -93,13 +116,14 @@ async function run(db,actor,action,b={}){
   const w=await one(`UPDATE gm_auto_order_work SET work_status='READY',admin_id=NULL,mall_account_id=NULL,started_at=NULL,updated_at=now()
     WHERE work_id=$1 AND work_status='RUNNING' RETURNING auto_order_no`,[j.work_id]);
   if(w)await rows("UPDATE gm_auto_order SET process_status='READY',admin_id=NULL,mall_account_id=NULL,updated_at=now() WHERE auto_order_no=$1 AND process_status='RUNNING'",[w.auto_order_no]);
+  await rows('DELETE FROM gm_dispatch_assignment WHERE work_id=$1',[j.work_id]);
   await log({job:j.id,reason});
   return {};
  }
  const g=recovery?{}:await grant(db,actor.id);
  if(!recovery && actor.version!==undefined)check(String(g.changed_at)===actor.version,'발주 권한이 변경됐습니다. 다시 로그인하세요.',401);
  const id=g.member_id,shop=g.shop;
- if(action==='orders')return require('./dispatch_orders')(rows,shop,DEFAULT_SHOP,b);
+ if(action==='orders')return require('./dispatch_orders')(rows,shop,id,b);
  if(action==='bind'){
   check(['CPKR','ALKR'].includes(b.mall) && actor.browser && b.confirmed===true,'현재 Chrome 프로필과 쇼핑몰 로그인을 확인하세요.',400);
   const p=await one(`INSERT INTO gm_dispatch_profile(shop,member_id,mall,login,pc,profile,browser_hash)
@@ -128,14 +152,15 @@ async function run(db,actor,action,b={}){
  const p=recovery?await one("SELECT id,mall FROM gm_dispatch_profile WHERE id=$1 FOR UPDATE",[b.profile]):await one(`SELECT id,mall,login,pc,profile FROM gm_dispatch_profile
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
  const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);
+ if(j&&!recovery)check(j.member_id===id&&j.shop===shop&&j.mall===p.mall);
  if(action==='view'){
   const result={id,shop,profile:p,job:j,queue:[]};
   if(b.order){
    const order=field(b.order);
    check(p && p.mall===b.mall && String(p.id)===String(b.profile),'지정한 발주 프로필을 확인하세요.',409);
    if(j)check(j.order_no===order,'이 프로필에 진행 중인 다른 주문이 있습니다. 본사에서 먼저 확인하세요.',409);
-   else result.queue=await rows(ready+' AND a.order_no=$3',[p.mall,shop,order]);
-  }else if(p&&!j)result.queue=await rows(ready+' ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 100',[p.mall,shop]);
+   else result.queue=await rows(ready+' AND a.order_no=$4',[p.mall,shop,id,order]);
+  }else if(p&&!j)result.queue=await rows(ready+' ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 100',[p.mall,shop,id]);
   if(j){
    result.delivery=await one(`SELECT g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
     g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+'WHERE w.work_id=$1 AND w.work_status=\'RUNNING\' AND '+eligible,[j.work_id]);
@@ -158,7 +183,7 @@ async function run(db,actor,action,b={}){
  check(p && String(b.profile)===String(p.id),'현재 연결된 프로필을 확인하세요.');
  if(action==='claim'){
   conflict(!j && b.login===p.login);
-  const w=await one(ready+' AND w.work_id=$3 FOR UPDATE OF g,w,a',[p.mall,shop,b.work]);
+  const w=await one(ready+' AND w.work_id=$4 FOR UPDATE OF g,w,a',[p.mall,shop,id,b.work]);
   conflict(w && (!b.order || (w.order_no===b.order && b.mall===p.mall)));
   const job=await one(`INSERT INTO gm_dispatch_job(work_id,profile_id,order_no,mall,shop,member_id,state)
     VALUES($1,$2,$3,$4,$5,$6,'CHECKING') RETURNING id`,[w.work_id,p.id,w.order_no,p.mall,shop,id]);

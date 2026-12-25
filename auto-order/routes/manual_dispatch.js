@@ -26,7 +26,15 @@ router.post('/:action',async(req,res)=>{
    return res.json({ok:true});
   }
   let s=sessions.get(key);
-  const hq=valid(req);
+  // A valid HQ cookie never substitutes for an operator login.
+  if(['selection','assign','admin','grant','disable','release','reconcile'].includes(action)){
+   check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
+   db=await pool.connect();
+   await db.query('BEGIN');
+   const data=await run(db,{hq:true,id:'HQ'},action,b);
+   await db.query('COMMIT');
+   return res.json({...data,ok:true});
+  }
   if(action==='login'){
    const ip=req.ip,now=Date.now();
    let l=limits.get(ip);
@@ -45,14 +53,14 @@ router.post('/:action',async(req,res)=>{
   }
   if(s?.exp<=Date.now())s=null;
   if(!s && cookie(req,'session')){set(res,'session','',0);check(false,'발주 세션이 만료됐습니다. 다시 로그인하세요.',401);}
-  const id=s?.id||(hq?'derzon':null);
+  const id=s?.id;
   check(id,'로그인이 필요합니다.',401);
   let browser=cookie(req,'browser');
   if(!browser){
-   check(['identity','view','admin','grant','disable','release'].includes(action),'현재 브라우저 등록을 확인하세요.',403);
+   check(['identity','view'].includes(action),'현재 브라우저 등록을 확인하세요.',403);
    browser=secret();set(res,'browser',browser,31536000);
   }
-  const actor={id,version:s?.version,hq:hq&&!s&&id==='derzon',browser:hash(browser)};
+  const actor={id,version:s?.version,hq:false,browser:hash(browser)};
   if(action==='identity')return res.json({ok:true,id,hq:actor.hq,operator:!!s});
   db=await pool.connect();
   await db.query('BEGIN');

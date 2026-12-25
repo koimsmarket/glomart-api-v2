@@ -27,6 +27,7 @@ test('dispatch HTTP session, same origin, legacy protection, revocation and logo
  assert.equal((await send('/auto-order/services/manual_dispatch.js')).status,404);
  assert.equal((await post('view',{admin_id:'derzon'})).status,401);
  assert.equal((await post('login',{},'https://foreign.invalid')).status,403);
+ assert.equal((await post('assign',{order:'a',member:'test'})).status,403);
  const login=await post('login',{member:'test',password:'test-only'});
  assert.equal(login.status,200);
  cookie=login.headers.get('set-cookie').split(';')[0];
