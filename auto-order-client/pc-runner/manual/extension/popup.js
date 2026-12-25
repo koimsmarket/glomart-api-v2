@@ -84,6 +84,13 @@ async function init(){
     }});
     for(const o of res.result||[])if(o.mall_code==='CPKR'&&o.products?.length===1){
      const amount=Number(o.total_payment_price);
+     const line=o.products[0];
+     if(Number(line.quantity)===1&&/^\s*\d+(?:\.\d+)?\s*(?:kg|g)\s*[×xX*]\s*1개\s*$/i.test(line.option)){
+      button(o.order_no+' · '+line.name+' · 선택 '+line.option+' · '+amount.toLocaleString('ko-KR')+'원 한도 · 새 배송지 입력까지만 자동 진행 (저장·결제 안 함)',async()=>{
+       await recheck();
+       statusLine.textContent=await chrome.runtime.sendMessage({addressOnly:{order:o.order_no,amount,profile:p,center:tab.id,line}});
+      });
+     }
      button(o.order_no+' · '+o.products[0].name+' · '+amount.toLocaleString('ko-KR')+'원 · 가격 검사 (초과 시 취소 안내 발송)',async()=>{
       await recheck();
       statusLine.textContent=await chrome.runtime.sendMessage({preflight:{order:o.order_no,amount,profile:p}});

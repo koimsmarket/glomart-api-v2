@@ -1,6 +1,27 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const dir='auto-order-client/pc-runner/manual/extension/';
+test('weight check requires exact live size, sku, quantity and one non-personal price',()=>{
+ const c=vm.createContext({URL,chrome:{runtime:{onMessage:{addListener(){}}}}});
+ const load=f=>vm.runInContext(fs.readFileSync(dir+f,'utf8'),c);
+ c.importScripts=(...files)=>files.forEach(load);load('worker.js');
+ const spec={product:'11',id:'22',vendor:'33',quantity:1};
+ const line={name:'생굴, 1개, 1kg',option:'3kg × 1개'};
+ const el=innerText=>({innerText,getClientRects:()=>[1]});
+ c.getComputedStyle=()=>({visibility:'visible'});
+ function price(size,offer='24,400원',item='22'){
+  const title='생굴, 1개, '+size;
+  c.location={href:'https://www.coupang.com/vp/products/11?itemId='+item+'&vendorItemId=33'};
+  c.document={title,body:{innerText:title+'\n'+offer+'\n총 수량'},querySelectorAll:q=>[el(q==='li'?'쿠팡상품번호: 11 - 22':title)]};
+  return c.weightEvidence(spec,line).cost;
+ }
+ assert.equal(price('3kg'),24400);
+ assert.equal(price('1kg'),undefined);
+ assert.equal(price('3kg','24,400원 웰컴백'),undefined);
+ assert.equal(price('3kg','24,400원 20,000원'),undefined);
+ assert.equal(price('3kg','24,400원','23'),undefined);
+ spec.quantity=2;assert.equal(price('3kg'),undefined);
+});
 test('watch only the assigned order once, skip unrelated and held orders',async()=>{
  const order='20261225-A0000001',profile={id:1,mall:'CPKR',login:'test@example.invalid'};
  for(const stage of ['PENDING','OTHER','ACTIVE']){

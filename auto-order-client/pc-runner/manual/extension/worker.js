@@ -48,6 +48,12 @@ async function watchAssigned({order,profile:p,center}){
  return show(order+' · 배정 대기 만료');
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+ if(msg.addressOnly&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
+  if(watching){respond('다른 작업 진행 중');return false;}
+  watching=true;
+  serial(()=>addressOnly(msg.addressOnly)).catch(()=>{}).finally(()=>{watching=false;});
+  respond('발주센터에서 진행 상황을 확인하세요.');return false;
+ }
  if(msg.watch&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
   if(watching){respond('이미 배정 대기 중입니다.');return false;}
   watching=true;
@@ -129,6 +135,103 @@ async function detailPrice(id,spec,product){
  return {cost,detail:{sku:[spec.product,spec.id,spec.vendor].join('_'),observedSku:[row.group,row.item,row.vendor].join('_'),units:row.units,quantity:spec.quantity,unitPrice:row.price}};
 }
 
+// Single assigned, weight-specific order. No transition to payment, save or submit.
+function weightEvidence(spec,product){
+ const url=new URL(location.href);
+ const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+ const tidy=s=>String(s||'').replace(/\s+/g,'').toLowerCase();
+ const opt=tidy(product.option).match(/^(\d+(?:\.\d+)?(?:kg|g))[×x*]1개$/);
+ const name=tidy(product.name).replace(/,1개,\d+(?:\.\d+)?(?:kg|g)$/,'');
+ if(!opt||!name||spec.quantity!==1||url.origin!=='https://www.coupang.com'||url.pathname!=='/vp/products/'+spec.product||
+    url.searchParams.getAll('itemId').join(',')!==spec.id||url.searchParams.getAll('vendorItemId').join(',')!==spec.vendor)return {};
+ const titles=[...document.querySelectorAll('h1,h2,[role=heading]')].filter(visible).map(e=>tidy(e.innerText));
+ const expected=[name+',1개,'+opt[1],name+','+opt[1]+',1개',name+','+opt[1]+'×1개'];
+ const actual=titles.filter(t=>expected.includes(t));
+ if(actual.length!==1||!tidy(document.title).startsWith(actual[0]))return {reason:'선택 중량과 상세 상품명 불일치'};
+ const ids=[...document.querySelectorAll('li')].filter(visible).map(e=>tidy(e.innerText)).filter(t=>t.startsWith('쿠팡상품번호:'));
+ if(ids.length!==1||ids[0]!=='쿠팡상품번호:'+spec.product+'-'+spec.id)return {reason:'선택 상품번호 확인 필요'};
+ const text=document.body.innerText;
+ const head=[...document.querySelectorAll('h1,h2,[role=heading]')].find(e=>visible(e)&&tidy(e.innerText)===actual[0]);
+ const top=text.split(head.innerText)[1]?.split(/총 수량|개당 중량|배송비 포함|다른 판매자|도착 보장|장바구니 담기/)[0]?.slice(0,420);
+ if(!top||/일시품절|판매중단|웰컴백|첫 구매|1회 적용|회원 전용|원터치/.test(top))return {reason:'가격 또는 판매 조건 확인 필요'};
+ const amounts=[...top.replace(/\([^()]*당[^()]*\)/g,'').matchAll(/(?<![\d,])([\d,]+)원/g)].map(m=>Number(m[1].replaceAll(',','')));
+ if(amounts.length!==1||!Number.isSafeInteger(amounts[0])||amounts[0]<=0)return {reason:'단일 판매가 확인 필요'};
+ return {cost:amounts[0]};
+}
+async function addressOnly({order,amount,profile:p,center,line}){
+ const show=note=>inject(center,displayWatch,order+' · '+note);
+ const api=(action,b={})=>inject(center,request,action,b);
+ let step='배정 상태 확인';
+ try{
+  if(!/^\d{8}-A\d{7}$/.test(order)||!Number.isSafeInteger(amount)||amount<=0||p.mall!=='CPKR'||Number(line.quantity)!==1)throw Error();
+  const ctx={profile:p.id,mall:p.mall,order,login:p.login};
+  const view=async()=>{
+   const pages=await chrome.tabs.query({url:site+'/dispatch/*'});
+   if(pages.length!==1||pages[0].id!==center||!await remembered(p))throw Error();
+   const data=await api('view',ctx);
+   if(profileKey(data.profile)!==profileKey(p))throw Error();
+   return data;
+  };
+  const initial=await view();
+  if(initial.job||initial.queue.length!==1||initial.queue[0].order_no!==order)throw Error();
+  const req={...ctx,amount,confirmed:true};
+  const {item,revision}=await api('preflight',req);
+  const spec=productSpec('CPKR',item);
+  if(spec.quantity!==1||!item.product_url)throw Error();
+  const checkLine=async()=>{
+   const rows=(await api('orders',{query:order,filter:'PENDING'})).orders.filter(o=>o.order_no===order&&o.mall_code===p.mall);
+   if(rows.length!==1||Number(rows[0].total_payment_price)!==amount||rows[0].products.length!==1||JSON.stringify(rows[0].products[0])!==JSON.stringify(line))throw Error();
+  };
+  await checkLine();
+  step='쿠팡 계정 확인';await show(step);
+  const {id}=await chrome.tabs.create({url:spec.url,active:false});
+  await loaded(id);
+  const account=async()=>{if(!await remembered(p)||await accountState(p,await inject(id,coupangSession,p.login))!=='matched')throw Error();};
+  await account();
+  step='상품·수량 확인';await show(step);
+  const selected=await inject(id,prepare,spec);
+  if(!selected.ok)return show('중지 · '+selected.message);
+  step='중량·가격 확인';
+  const evidence=await inject(id,weightEvidence,spec,line);
+  if(!evidence.cost)return show('중지 · '+(evidence.reason||step));
+  await account();await checkLine();
+  const sku=[spec.product,spec.id,spec.vendor].join('_');
+  const verdict=await api('preflight',{...req,revision,product_url:item.product_url,cost:evidence.cost,detail:{sku,quantity:1,unitPrice:evidence.cost}});
+  if(verdict.over||evidence.cost>amount)return show(verdict.note);
+  step='담당 작업 확보';
+  await api('claim',{...ctx,work:initial.queue[0].work_id});
+  const first=await view(),saved=first.items?.[0];
+  if(first.job?.order_no!==order||!first.delivery||first.items?.length!==1||saved.pi_ii_vi!==item.pi_ii_vi||
+   saved.product_name!==line.name||saved.option_value!==line.option||Number(saved.quantity)!==1)throw Error();
+  const fresh=async()=>{
+   const now=await view();
+   if(now.job?.state!=='CHECKING'||now.job.id!==first.job.id||!now.delivery||
+    JSON.stringify([now.items,now.delivery])!==JSON.stringify([first.items,first.delivery]))throw Error();
+  };
+  const key='prepared-'+first.job.id;
+  const checkout=async action=>inject(id,checkoutStep,spec,action,p.login,await remembered(p));
+  await fresh();await account();
+  if((await inject(id,weightEvidence,spec,line)).cost!==evidence.cost||(await chrome.storage.local.get(key))[key])throw Error();
+  step='주문서 이동 전 버튼 검증';await show(step);
+  await chrome.storage.local.set({[key]:'checkout'});
+  if(!(await checkout('open')).ok)throw Error();
+  await loaded(id);await fresh();
+  step='주문서 상품·배송비 포함 총액 확인';
+  const {cost}=await checkout('quote');
+  if(!cost||cost>amount)throw Error();
+  step='새 배송지 양식 확인';
+  if(!(await checkout('address')).ok)throw Error();
+  await delay(1200);await fresh();
+  if(!(await checkout('form')).ok||(await checkout('quote')).cost!==cost)throw Error();
+  step='새 배송지 입력 및 검증';
+  const done=await inject(id,prepare,{delivery:first.delivery,mall:p.mall});
+  if(!done.ok)throw Error();
+  await fresh();
+  if((await checkout('quote')).cost!==cost)throw Error();
+  await chrome.storage.local.set({[key]:'review'});
+  return show(line.option+' · '+cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료 · 저장 및 결제 안 함');
+ }catch{return show('중지 · '+step+' 필요 · 자동 재시도 안 함');}
+}
 async function priceOnly({order,amount,profile:p}){
  const centers=await chrome.tabs.query({url:site+'/dispatch/*'});
  if(centers.length!==1||!await remembered(p))throw Error();
