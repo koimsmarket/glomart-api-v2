@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const {basketEntry}=require('../services/product/landing');
 // GM_BASKET_I18N_V001: reuse the verified search translation lookup for current GM_LANG.
 const basketI18n = require('../services/product/i18n_search_display');
 
@@ -450,7 +451,9 @@ router.post('/api/gm/basket/detail-refresh',async(req,res)=>{
     // A final collector event precedes upload ACK. Require a fresh committed
     // exact identity and matching observed price, never copy stale FAST data.
     if(!x||String(x.pi_ii_vi)!==observed||Date.parse(x.updated_at)<start||!Number.isFinite(Date.parse(x.updated_at))||Number(x.mall_sale_price)!==price){await c.query('ROLLBACK');return res.json({ok:false,pending:true});}
-    const url=gmBasketCpkrHref(x.product_url,observed,0)||gmBasketCpkrHref(existing.product_url,observed,0);
+    // A price refresh must not replace the original search with another customer's link.
+    const url=basketEntry(existing.product_url,observed) ||
+      gmBasketCpkrHref(x.product_url,observed,0)||gmBasketCpkrHref(existing.product_url,observed,0);
     if(!url){await c.query('ROLLBACK');return res.json({ok:false,error:'NO_VALID_STORED_URL'});}
     if(old!==observed){
       const collision=await c.query(`SELECT 1 FROM gm_basket WHERE member_id=$1 AND mall_code='CPKR' AND pi_ii_vi=$2 FOR UPDATE`,[owner.val,observed]);

@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'), assert=require('node:assert/strict');
-const {landing,observed,orderLanding,preferStored}=require('../services/product/landing');
+const {basketEntry,landing,observed,orderLanding,preferStored}=require('../services/product/landing');
 const {normalizeProductPayload}=require('../services/product/shared');
 const id={productId:'7958974',itemId:'29106215288',vendorItemId:'72742507245'};
 const pi=Object.values(id).join('_');
@@ -34,4 +34,15 @@ test('SQL preserves search context but accepts a new IID or a new detailed link'
   assert.equal(await write(id.itemId,href+'1'),href+'1');
   const next=base.replace(id.itemId,'30000000000');
   assert.equal(await write('30000000000',next),next);
+});
+
+test('basket refresh and order preserve the entry URL separately from the selected pack',async()=>{
+  for(const key of [pi,'7958974_93553_3000207618']){
+    const url=basketEntry(wrapper,key);
+    assert.equal(url,href);
+    assert.equal(await orderLanding(null,key,{product_url:url}),href);
+  }
+  assert.equal(basketEntry(href,'9130897403_26866981950_93832670243'),'');
+  assert.equal(basketEntry(href,'7958974_1084656771_72742507245'),'');
+  assert.equal(basketEntry(base,pi),'');
 });

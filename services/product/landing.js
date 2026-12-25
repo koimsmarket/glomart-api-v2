@@ -40,6 +40,11 @@ function preferStored(table){
     table + ".product_url ~* ('[?&]vendorItemId=' || EXCLUDED.vendor_item_id || '([&#]|$)') AND " +
     table + ".product_url ~ '" + pattern + "' AND EXCLUDED.product_url !~ '" + pattern + "')";
 }
+function basketEntry(raw,key){
+  const x=landing(raw);
+  const [pid,iid,vid]=String(key).replace(/^CPKR_/i,'').split('_');
+  return x && x.context && x.pid===pid && (x.vid!==vid || x.iid===iid) ? x.value : '';
+}
 async function orderLanding(client,key,src,previous){
   const pi=String(key).replace(/^CPKR_/i,'');
   if(!/^\d+_\d+_\d+$/.test(pi))return '';
@@ -57,4 +62,4 @@ async function orderLanding(client,key,src,previous){
   const best=stored.find(x=>x.context)||exact[0]||stored[0]||(matches(saved)&&saved);
   return best?best.value:'';
 }
-module.exports={landing,observed,preferStored,orderLanding};
+module.exports={basketEntry,landing,observed,preferStored,orderLanding};
