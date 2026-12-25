@@ -894,8 +894,20 @@ router.post('/api/gm/order/gpay/prepare',async(req,res)=>{
         WHERE tx_id=$1 AND event_key='RECOVERY_SNAPSHOT'`,[txId]);
       const p=old.rows[0]&&old.rows[0].payload;
       if(!p||clean(p.order_no)!==orderNo||clean(p.member_id)!==memberId||
+         !Array.isArray(p.items)||p.items.length!==requested.length||
+         !requested.every((item,i)=>clean(p.items[i]&&p.items[i].mall_code).toUpperCase()===clean(item.mall_code).toUpperCase()&&
+           clean(p.items[i]&&p.items[i].pi_ii_vi)===clean(item.pi_ii_vi)&&
+           Number(p.items[i]&&p.items[i].quantity)===Number(item.quantity))||
          Number(p.total_payment_price)!==Number(amounts.order_amount_krw)){
         await client.query('ROLLBACK');return res.status(409).json({ok:false,code:'GPAY_RECOVERY_SNAPSHOT_CONFLICT'});
+      }
+    }
+    if(existing.rowCount){
+      // Never send an already finalized order back through debit and create.
+      const current=await client.query('SELECT order_status FROM gm_order WHERE order_no=$1 AND member_id=$2',[orderNo,memberId]);
+      if(current.rowCount!==1||clean(current.rows[0].order_status).toUpperCase()!=='PENDING_DETAIL'){
+        await client.query('ROLLBACK');
+        return res.status(409).json({ok:false,code:'GPAY_ORDER_ALREADY_FINALIZED',ready_for_payment:false});
       }
     }
     prepareStage='DB_COMMIT';await client.query('COMMIT');
