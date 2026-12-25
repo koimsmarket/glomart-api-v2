@@ -102,11 +102,33 @@ async function orderMember(req,memberId){
   }
   return verified===memberId?verified:null;
 }
+const access=require('./gm_member_access_guard');
+const sessions=require('../services/order_login_session');
+router.post('/api/gm/order-cs/logout',async(req,res)=>{
+  try{await sessions.revoke(db(req),req);return res.sendStatus(204);}
+  catch(_){return res.sendStatus(503);}
+});
+router.post('/api/gm/order-cs/session',async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  const mid=clean(req.body?.member_id),no=clean(req.body?.order_no);
+  if(req.get('origin')!=='https://port-0-glomart-life-api-mss6kcqn688f1333.sel3.cloudtype.app'||
+     !/^Bearer life_/.test(req.get('authorization')||'')||!/^\d{8}-A\d{7}$/.test(no)||!mid||mid.length>128)
+    return res.status(403).json({ok:false});
+  try{
+    if(await orderMember(req,mid)!==mid)return res.status(401).json({ok:false});
+    const owner=await db(req).query('SELECT 1 FROM gm_order WHERE member_id=$1 AND order_no=$2',[mid,no]);
+    if(owner.rowCount!==1)return res.status(403).json({ok:false});
+    const proof=access.issueSingleCancel(mid,no);
+    if(proof)return res.json({ok:true,proof});
+  }catch(_){}
+  return res.status(503).json({ok:false});
+});
 router.post('/api/gm/order-cs/action', async (req, res) => {
   const body = req.body || {};
   try{
     if(['direct_cancel','cancel_request','cancel_withdraw'].includes(clean(body.action))){
-      const mid=await orderMember(req,clean(body.member_id||body.memberId));
+      const mid=access.validateCancel(req,clean(body.order_no||body.orderNo))||
+        await sessions.owner(req,()=>db(req))||await orderMember(req,clean(body.member_id||body.memberId));
       if(!mid||mid!==clean(body.member_id||body.memberId))return res.status(401).json({ok:false,error:'MEMBER_LOGIN_REQUIRED'});
     }
     const result = await service.action(db(req), {

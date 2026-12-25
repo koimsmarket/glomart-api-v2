@@ -1016,6 +1016,10 @@ router.post('/api/gm/member/auth/verify',async(req,res)=>{
     }
     const memberAccessToken=gmIssueMemberAccess(x.memberId);
     const memberAuthFields=memberAccessToken?{member_access_token:memberAccessToken,member_access_token_expires_in:900,shop_read_token:access.issueShopRead(x.memberId)}:{};
+    if(req.body.order_session===true&&memberAccessToken){
+      try{memberAuthFields.order_cancel_token=await require('../services/order_login_session').issue(pool,x.memberId,q.rows[0].password_hash);}
+      catch(_){console.warn('[ORDER_SESSION] unavailable');}
+    }
     try{
       const assignment=await gmAgentAssignment(x.memberId);
       if(!assignment.assigned)return res.json({ok:true,authenticated:true,agent_assigned:false,...memberAuthFields});

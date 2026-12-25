@@ -7,12 +7,13 @@ const ENFORCE=()=>String(process.env.GM_MEMBER_PROFILE_AUTH_ENFORCE||'0')==='1';
 const TTL=15*60;
 const b64=s=>Buffer.from(s,'utf8').toString('base64url');
 const profile='gm-member-profile',read='gm-shop-read',pay='gm-withdrawal';
-function lifetime(aud){return aud===read?86400:aud===pay?60:TTL;}
+const single='gm-single-cancel';
+function lifetime(aud){return aud===read?86400:aud===pay||aud===single?60:TTL;}
 function binding(x){return JSON.stringify([x.method,x.amount,x.request_id]);}
 function issue(memberId,aud=profile,request){
   if(!enabled())return null;
   const now=Math.floor(Date.now()/1000);
-  const p=b64(JSON.stringify({v:1,sub:String(memberId),aud,bind:aud===pay?binding(request):undefined,iat:now,exp:now+lifetime(aud),jti:crypto.randomBytes(12).toString('hex')}));
+  const p=b64(JSON.stringify({v:1,sub:String(memberId),aud,bind:aud===pay||aud===single?binding(request):undefined,iat:now,exp:now+lifetime(aud),jti:crypto.randomBytes(12).toString('hex')}));
   const sig=crypto.createHmac('sha256',SECRET()).update(p).digest('base64url');
   return p+'.'+sig;
 }
@@ -28,7 +29,7 @@ function validate(req,{aud=profile,request}={}){
   try{
     const d=JSON.parse(Buffer.from(p,'base64url').toString('utf8'));
     const now=Math.floor(Date.now()/1000);
-    if(d.v!==1||d.aud!==aud||(aud===pay&&d.bind!==binding(request))||!Number.isInteger(d.iat)||!Number.isInteger(d.exp)||d.iat>now+30||d.exp<now||d.exp>d.iat+lifetime(aud)||typeof d.sub!=='string'||!d.sub||d.sub.length>128)return null;
+    if(d.v!==1||d.aud!==aud||((aud===pay||aud===single)&&d.bind!==binding(request))||!Number.isInteger(d.iat)||!Number.isInteger(d.exp)||d.iat>now+30||d.exp<=now||d.exp>d.iat+lifetime(aud)||typeof d.sub!=='string'||!d.sub||d.sub.length>128)return null;
     return d.sub;
   }catch(_){return null}
 }
@@ -58,6 +59,8 @@ function middleware(req,res,next){
   return next();
 }
 module.exports={
+ issueSingleCancel:(id,no)=>issue(id,single,{method:'cancel',request_id:no}),
+ validateCancel:(req,no)=>(no&&validate(req,{aud:single,request:{method:'cancel',request_id:no}}))||null,
  issueShopRead:id=>issue(id,read),
  issueWithdrawal:(id,request)=>issue(id,pay,request),
  validateWithdrawal:(req,request)=>validate(req,{aud:pay,request}),
