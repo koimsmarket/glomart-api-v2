@@ -83,6 +83,15 @@ function gmPendingCanonicalText(raw){
   }
   return gmPendingStripEdgeSymbols(text);
 }
+// Only these standalone labels are counters. Never generalize an option name or SKU.
+function gmOptionCounter(text){
+  return text.replace(/^(?:\d+|%d)\s*개\s*(품절|묶음배송)$/u,'%d개 $1');
+}
+function gmRuntimeOption(row){
+  if(!row || row.change_type!=='NEW'||row.source_type!=='RUNTIME'||row.source_file==='CSV_UI_PENDING_IMPORT')return row;
+  const text=gmOptionCounter(cleanUiText(row.source_text_ko));
+  return /^%d개 (품절|묶음배송)$/u.test(text)?{...row,source_text_ko:text}:row;
+}
 function gmPendingV2Input(item){
   const raw=cleanUiText(item.source_text_ko||item.text||item.kr||item.value||'');
   // V2 keeps its own dynamic-data guard. Only unify key normalization.
@@ -310,7 +319,7 @@ router.get('/api/gm/builder/ui-dictionary-auto/pending',async(req,res)=>{
   try{
     const r=await db.query(`SELECT * FROM gm_ui_dictionary_pending WHERE status='PENDING' ORDER BY CASE change_type WHEN 'CHANGED' THEN 1 WHEN 'NEW' THEN 2 ELSE 3 END,last_seen_at DESC LIMIT 1000`);
     const known=new Set((await db.query("SELECT kr FROM gm_ui_dictionary WHERE active_yn='Y'")).rows.map(x=>gmPendingMatchKey(x.kr)));
-    const items=r.rows.map(row=>{
+    const items=r.rows.map(gmRuntimeOption).map(row=>{
       const review_hold=gmReviewHold(row,known);
       if(review_hold==='AUTHORED_CONVERSATION')return {...row,review_hold,source_text_ko:'',previous_text_ko:'',review_note:null};
       return {...row,review_hold};
@@ -400,7 +409,7 @@ async function captureBatch(db,items){
   const seen=new Set();
   // An older PENDING row may still contain symbols that the current canonical
   // text strips. Reuse its comparison key instead of inserting another row.
-  const pendingRows=(await db.query("SELECT gm_code,source_text_ko,change_type FROM gm_ui_dictionary_pending WHERE status='PENDING' AND change_type IN ('NEW','CHANGED')")).rows;
+  const pendingRows=(await db.query("SELECT gm_code,source_text_ko,change_type,source_type,source_file FROM gm_ui_dictionary_pending WHERE status='PENDING' AND change_type IN ('NEW','CHANGED')")).rows.map(gmRuntimeOption);
   const pendingKnown=new Set(pendingRows.map(x=>[x.change_type==='CHANGED'?s(x.gm_code).toUpperCase():'',gmPendingMatchKey(x.source_text_ko)].join('|')));
   const stats={received:items.length,created:0,changed:0,reused:0,skipped:0,ambiguous_number:0,translation_queued:0,skipped_reasons:{}};
   // Aggregate diagnostics only: never write captured text or member identifiers to logs.
@@ -413,7 +422,7 @@ async function captureBatch(db,items){
     if(/(?:^|\/)(?:builder|admin|administer|manage)(?:\/|$)|ui_dictionary_auto|ui_dictionary_admin/i.test(page+' '+surface)){
       skip('FORBIDDEN_ADMIN_PAGE');continue;
     }
-    const raw=cleanUiText(x.source_text_ko||x.text||x.kr||x.value||'');
+    const raw=gmOptionCounter(cleanUiText(x.source_text_ko||x.text||x.kr||x.value||''));
     const requestedCode=s(x.gm_code||x.gmCode).toUpperCase();
     const code=byCode.has(requestedCode)?requestedCode:'';
     const locator=s(x.locator||x.source_locator||'').slice(0,500);
@@ -624,7 +633,7 @@ router.post('/api/gm/builder/ui-dictionary-auto/approve',express.json({limit:'1m
     const known=(await client.query(`SELECT gm_code,kr FROM gm_ui_dictionary WHERE active_yn='Y'`)).rows;
     const knownKeys=new Set(known.map(x=>gmPendingMatchKey(x.kr)).filter(Boolean));
     for(const id of pendingIds){
-      const pr=(await client.query(`SELECT * FROM gm_ui_dictionary_pending WHERE pending_id=$1 AND status='PENDING' FOR UPDATE`,[id])).rows[0];
+      const pr=gmRuntimeOption((await client.query(`SELECT * FROM gm_ui_dictionary_pending WHERE pending_id=$1 AND status='PENDING' FOR UPDATE`,[id])).rows[0]);
       if(!pr)continue;
       const hold=gmReviewHold(pr,knownKeys);
       if(hold){skipped.push({pending_id:id,reason:hold});continue;}

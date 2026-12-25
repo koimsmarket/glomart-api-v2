@@ -46,6 +46,22 @@ test('speech alternatives never enter pending; old entries are masked and blocke
   assert.ok(!db.sqls.some(q=>/^(INSERT|UPDATE)/i.test(q.trim())));
  }
 });
+test('option counters are templates across batches and legacy review',async()=>{
+ for(const path of [capture,capture.replace('/v2/','/')]){
+  const db=storage(),item=text=>({text,locator:'button.gm-white-choice-row.gm-option-disabled:15',page:'/product/gm_detail.html'});
+  for(const n of [15,25,10]){
+   const res=await call(path,db,{source_app:'GLOMART',items:[item(n+'개 품절'),item(n+'개 묶음배송')]});
+   assert.equal(res.data.ok,true);
+  }
+  assert.deepEqual(db.pending.map(p=>p.source_text_ko),['%d개 품절','%d개 묶음배송']);
+  db.pending[0].source_text_ko='15개 품절';
+  const list=await call('/api/gm/builder/ui-dictionary-auto/pending',db,{});
+  assert.equal(list.data.items[0].source_text_ko,'%d개 품절');
+  assert.equal(list.data.items[0].review_hold,'');
+  await call(path,db,{source_app:'GLOMART',items:[item('30개 품절')]});
+  assert.equal(db.pending.length,2);
+ }
+});
 test('both endpoints require verified derzon before database access',async()=>{
  for(const path of [capture,capture.replace('/v2/','/')]){
  const db=storage();
