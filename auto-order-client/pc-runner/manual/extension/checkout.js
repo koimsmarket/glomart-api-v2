@@ -3,14 +3,24 @@
 function checkoutStep(spec,step,login,confirmed=false){
  const u=new URL(location.href),cp=spec.mall==='CPKR';
  const many=selector=>Array.from(document.querySelectorAll(selector)).filter(e=>e.getClientRects().length&&!e.disabled&&getComputedStyle(e).visibility!=='hidden');
+ if(step==='inspect'){
+  const buttons=many('button,a').filter(e=>/^바로\s*구매(?:\s*무료배송)?$/.test(e.innerText.trim()));
+  if(buttons.length!==1)return {note:'바로구매 표시 '+buttons.length+'개'};
+  const b=buttons[0];
+  return {note:['바로구매',b.tagName,b.type||'유형 없음',b.hasAttribute('type')?'명시':'기본',b.form||b.closest('form')?'양식 연결':'양식 없음',
+   b.getAttribute('aria-disabled')==='true'?'비활성':'활성',many('a[href^="https://login.coupang.com/login/logout.pang"]').length?'로그인 표시':'로그인 링크 미확인'].join(' · ')};
+ }
  const only=selector=>{const list=many(selector);return list.length===1?list[0]:null;};
+ const navigationButton=el=>el.tagName==='BUTTON'&&!el.form&&!el.closest('form')&&!el.hasAttribute?.('form')&&
+   (el.type==='button'||(cp&&step==='open'&&el.type==='submit'&&el.hasAttribute?.('type')===false&&
+    /^바로\s*구매$/.test(el.innerText.trim())&&many('button').filter(e=>/^바로\s*구매$/.test(e.innerText.trim())).length===1));
  const button=(selector,pattern)=>{
   const el=only(selector);
   if(!el||!pattern.test(el.innerText.trim())||el.closest('form')||el.getAttribute('aria-disabled')==='true')return {};
   if(el.tagName==='A'){
    const target=new URL(el.href,u);
    if(target.protocol!=='https:'||target.hostname!==u.hostname||/pay|submit|confirmPurchase/i.test(target.pathname))return {};
-  }else if(el.tagName!=='BUTTON'||el.type!=='button')return {};
+  }else if(!navigationButton(el))return {};
   el.click();return {ok:true};
  };
  if(!login||u.protocol!=='https:'||u.port||!(cp?['www.coupang.com','order.coupang.com','mc.coupang.com']:['www.aliexpress.com','ko.aliexpress.com','trade.aliexpress.com']).includes(u.hostname))return {};
@@ -28,7 +38,7 @@ function checkoutStep(spec,step,login,confirmed=false){
   const selector=cp?'button.prod-buy-btn,a.prod-buy-btn,[data-button-name="buyNow"]':'button[data-pl="buy-now"],button[class*="buy-now"]';
   if(cp&&!many(selector).length){
    const targets=many('button').filter(e=>/^바로\s*구매(?:\s*무료배송)?$/.test(e.innerText.trim()));
-   if(targets.length!==1||targets[0].type!=='button'||targets[0].closest('form')||targets[0].getAttribute('aria-disabled')==='true')return {};
+   if(targets.length!==1||!navigationButton(targets[0])||targets[0].closest('form')||targets[0].getAttribute('aria-disabled')==='true')return {};
    targets[0].click();return {ok:true};
   }
   return button(selector,/^(바로\s*구매(?:\s*무료배송)?|Buy now|주문서로 이동)$/i);

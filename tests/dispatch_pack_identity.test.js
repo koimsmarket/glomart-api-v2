@@ -28,6 +28,15 @@ test('weight check requires exact live size, sku, quantity and one non-personal 
  assert.equal(price('3kg','24,400원 웰컴백'),undefined);
  assert.equal(price('3kg','24,400원 20,000원'),undefined);
  assert.equal(price('3kg','24,400원','23'),undefined);
+ const header='생굴, 1개, 3kg';
+ const live=extra=>{
+   price('3kg');c.document.title='생굴, 3kg, 1개 - 굴 | 쿠팡';
+   c.document.body.innerText=header+'\n66%\n20,400원 (100g당 680원) 60,000원 100원 할인 20,500원 배송비 4,000원 중량 × 수량 배송비 포함 1kg × 1개 10,800원 3kg × 1개 '+extra+' 100g당 813원 4kg × 1개 21,100원 첫구매 쿠폰 적용됨';
+   return c.weightEvidence(spec,line).cost;
+ };
+ assert.equal(live('24,400원 할인'),24400);
+ assert.equal(live('20,400원 할인'),undefined);
+ assert.equal(live('24,400원 쿠폰할인'),undefined);
  spec.quantity=2;assert.equal(price('3kg'),undefined);
 });
 test('watch only the assigned order once, skip unrelated and held orders',async()=>{
@@ -81,5 +90,32 @@ test('use ordered pack rather than landing pack, never substitute an unrelated S
    assert.equal(reloaded,1);
    assert.equal(q.detail.observedSku,'7958974_366125737_3000260905');
   }else await assert.rejects(run);
+ }
+});
+
+test('navigation only: implicit button outside a form, no payment, no duplicate or explicit submit',()=>{
+ const c=vm.createContext({URL,location:{href:'https://www.coupang.com/vp/products/11?itemId=22&vendorItemId=33'},getComputedStyle:()=>({visibility:'visible'})});
+ vm.runInContext(fs.readFileSync(dir+'checkout.js','utf8'),c);
+ for(const scenario of ['safe','form','explicit','oneTouch','payment','duplicate']){
+  let hits=0;
+  const el={getClientRects:()=>[1],closest:()=>null,getAttribute:()=>null,hasAttribute:k=>scenario==='explicit'&&k==='type',form:scenario==='form'?{}:null,
+   type:'submit',tagName:'BUTTON',innerText:scenario==='payment'?'결제하기':'바로구매',click:()=>hits++};
+  c.document={body:{innerText:scenario==='oneTouch'?'원터치 결제':''},querySelectorAll:q=>q==='button'?(scenario==='duplicate'?[el,el]:[el]):q.includes('input[name=')?[{...el,value:'1'}]:q.includes('logout.pang')?[{...el,innerText:'로그아웃'}]:[]};
+  c.checkoutStep({mall:'CPKR',product:'11',id:'22',vendor:'33',quantity:1},'open','buyer',true);
+  assert.equal(hits,scenario==='safe'?1:0,scenario);
+ }
+});
+
+test('existing checkout must match exactly one vendor, weight, unit and total',()=>{
+ const ctx=vm.createContext({URL,location:{href:'https://checkout.coupang.com/direct/checkout/123?item%5B%5D=33%3A1'},document:{}});
+ vm.runInContext(fs.readFileSync(dir+'direct.js','utf8'),ctx);
+ const p={vendor:'33',name:'생굴, 1개, 1kg',option:'3kg × 1개',amount:29280};
+ const body='주문/결제\n생굴, 1개, 3kg\n수량 1개 / 배송비 4,000원\n총 결제 금액\n24,400원';
+ ctx.document.body={innerText:body};
+ const check=over=>ctx.directPage({...p,...over},'verify');
+ assert.equal(check().cost,24400);
+ for(const bad of [{vendor:'34'},{option:'4kg × 1개'},{amount:24000},{cost:22000},{amount:NaN}])assert.ok(check(bad).error);
+ for(const text of [body+body,body.replace('수량 1개','수량 2개'),body.replace('생굴','김')]){
+  ctx.document.body.innerText=text;assert.ok(check().error);
  }
 });

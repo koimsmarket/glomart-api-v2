@@ -99,7 +99,7 @@ async function prepare(spec){
   const d=spec.delivery;
   const name=one(cp?'#addressBookRecipient,#addressbookRecipient,input[name="recipientName"]':'input[name="contactPerson"],input[name="contactName"],input[name="fullName"]');
   const form=name?.closest('form,[role="dialog"]')||(newAddress&&document.body);
-  if(newAddress&&(!name||!document.body.innerText.includes('배송지 추가')||name.value||!location.href.startsWith('https://id.coupang.com/addressbook/new')))stop('비어 있는 배송지 추가 화면을 확인하세요.');
+  if(newAddress&&(!name||!(document.body.innerText.includes('배송지 추가')||document.title.trim()==='쿠팡! | 배송지 추가')||name.value||!location.href.startsWith('https://id.coupang.com/addressbook/new')))stop('비어 있는 배송지 추가 화면을 확인하세요.');
   if(!form||form.querySelector('input[name="addressId"][value]:not([value=""])'))stop('새 배송지 양식만 지원합니다.');
   const phone=one(cp?'#addressBookCellphone,#addressbookCellphone,input[name="recipientCellphone"]':'input[name="mobileNo"],input[name="mobile"],input[name="phone"]',form);
   const detail=one(cp?'#addressBookAddressDetail,#addressbookAddressDetail,input[name="addressDetail"]':'input[name="address2"],input[name="addressDetail"]',form);

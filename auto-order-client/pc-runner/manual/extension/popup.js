@@ -60,6 +60,13 @@ async function init(){
    requireOk(profileKey(now.profile)===profileKey(p)&&data.shop===now.shop,'등록 프로필이 변경되었습니다.');
   };
   const known=await remembered(p);
+  const [currentTab]=await chrome.tabs.query({active:true,currentWindow:true});
+  if(currentTab?.url?.startsWith('https://www.coupang.com/vp/products/')&&j?.state==='CHECKING'){
+   const [probe]=await chrome.scripting.executeScript({target:{tabId:currentTab.id},func:checkoutStep,args:[{mall:'CPKR'},'inspect','',false]});
+   const note=document.createElement('p');
+   note.textContent=probe?.result?.note||'주문서 이동 버튼 확인 불가';
+   document.querySelector('#info').after(note);
+  }
   document.querySelector('#info').textContent=[data.shop,p.pc,p.profile,p.login].join(' · ');
   statusLine.textContent=known?'이 프로필의 로그인 확인 유지 중':'쿠팡 로그인 ID가 위 계정과 일치할 때만 확인하세요.';
   if(!known)button('현재 로그인 ID가 '+p.login+'임을 확인',async()=>{
@@ -68,6 +75,22 @@ async function init(){
   button('현재 쿠팡 탭 로그인 상태 확인',async()=>{await recheck();await checkAccount(p);});
   if(known){
    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+   if(tab?.url?.startsWith(base+'/dispatch/')&&j?.state==='CHECKING'&&!data.automation?.held){
+    const existing=await chrome.tabs.query({url:'https://checkout.coupang.com/direct/checkout/*'});
+    const [check]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:async (order,resume)=>{
+     if(!resume)return null;
+     const r=await fetch('/api/dispatch/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filter:'ACTIVE',query:order}),cache:'no-store',redirect:'error'});
+     return r.ok?(await r.json()).orders.find(x=>x.order_no===order&&x.mall_code==='CPKR'):null;
+    },args:[j.order_no,existing.length===1]});
+    const row=check?.result;
+    if(row?.products?.length===1&&Number(row.products[0].quantity)===1){
+     const line=row.products[0],amount=Number(row.total_payment_price);
+     button(j.order_no+' · '+line.option+' · '+amount.toLocaleString('ko-KR')+'원 한도 · '+'열린 주문서 검증 후 배송지 입력'+' (저장·결제 없음)',async()=>{
+      await recheck();
+      statusLine.textContent=await chrome.runtime.sendMessage({addressOnly:{order:j.order_no,amount,profile:p,center:tab.id,line}});
+     });
+    }
+   }
    if(tab?.url?.startsWith(base+'/dispatch/')){
     const field=document.createElement('input');
     field.placeholder='자동 대기할 주문번호';field.style.width='95%';
