@@ -17,4 +17,9 @@ function matches(rows,expected){
       &&(!r.catalog_status||r.catalog_status==='available');
   });
 }
-module.exports={stamp,matches};
+function liveStart(body,now=Date.now()){
+  if(body.source!=='gm_detail'||typeof body.cart_detail_started!=='string')return null;
+  const t=Date.parse(body.cart_detail_started);
+  return Number.isFinite(t)&&t<=now&&now-t<=3600000?new Date(t):null;
+}
+module.exports={stamp,matches,liveStart};
