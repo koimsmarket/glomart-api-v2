@@ -126,6 +126,13 @@ async function run(db,actor,action,b={}){
       FROM gm_order_item o WHERE o.order_no=i.order_no AND o.pi_ii_vi=i.pi_ii_vi AND o.mall_code=i.mall_code
     )) AS product_url FROM gm_auto_order_item i
     JOIN gm_auto_order_work USING(auto_order_no) WHERE work_id=$1 ORDER BY auto_order_item_id`,[j.work_id]);
+   if(p.mall==='CPKR'){
+    for(const item of result.items){
+     const link=require('../../services/product/landing').landing(item.product_url);
+     const [pid,,vid]=String(item.pi_ii_vi||'').replace(/^CPKR_/,'').split('_');
+     if(link?.context && link.pid===pid && link.vid!==vid)item.entry_only=true;
+    }
+   }
   }
   return result;
  }

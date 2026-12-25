@@ -693,7 +693,7 @@ function orderMessageLangCode(v){
   if(!x) return '';
   if(/^zh-(tw|hk|mo|hant)(-|$)/.test(x)) return 'tw';
   const b=x.split('-')[0];
-  const map={kr:'ko',fil:'tl',ko:'ko',en:'en',zh:'zh',vi:'vi',ja:'ja',th:'th',uz:'uz',ne:'ne',km:'km',id:'id',tl:'tl',mn:'mn',my:'my',kk:'kk',si:'si',ru:'ru',bn:'bn',ur:'ur',lo:'lo',hi:'hi',tr:'tr',fa:'fa',es:'es',fr:'fr'};
+  const map={tw:'tw',kr:'ko',fil:'tl',ko:'ko',en:'en',zh:'zh',vi:'vi',ja:'ja',th:'th',uz:'uz',ne:'ne',km:'km',id:'id',tl:'tl',mn:'mn',my:'my',kk:'kk',si:'si',ru:'ru',bn:'bn',ur:'ur',lo:'lo',hi:'hi',tr:'tr',fa:'fa',es:'es',fr:'fr'};
   return map[b] || 'en';
 }
 const ORDER_RECEIVED_TEXT={
@@ -783,27 +783,7 @@ function orderDateText(v){
     return `${m.year}-${m.month}-${m.day} ${m.hour}:${m.minute}`;
   }catch(e){ return s(v); }
 }
-async function resolveOrderMessageLanguage(pool,order,requested){
-  const reqLang=validOrderDeviceLang(requested);
-  if(reqLang) return {device_lang:reqLang,lang:orderMessageLangCode(reqLang),source:'REQUEST_DEVICE_LANG'};
-  const member=s(order&&order.member_id);
-  if(member){
-    try{
-      const dr=await pool.query(`SELECT device_lang FROM gm_member_device WHERE member_id=$1 AND push_enabled='Y' AND token_status='ACTIVE' AND COALESCE(device_lang,'')<>'' ORDER BY last_seen_at DESC NULLS LAST, updated_at DESC NULLS LAST LIMIT 1`,[member]);
-      const dl=validOrderDeviceLang(dr.rows[0]&&dr.rows[0].device_lang);
-      if(dl) return {device_lang:dl,lang:orderMessageLangCode(dl),source:'MEMBER_DEVICE'};
-    }catch(_e){}
-    try{
-      const mr=await pool.query(`SELECT device_lang,language_code,cs_language FROM gm_member WHERE member_id=$1 LIMIT 1`,[member]);
-      const row=mr.rows[0]||{};
-      const dl=validOrderDeviceLang(row.device_lang);
-      if(dl) return {device_lang:dl,lang:orderMessageLangCode(dl),source:'MEMBER_DEVICE_LANG'};
-      const lc=s(row.language_code||row.cs_language).toLowerCase();
-      if(lc) return {device_lang:lc,lang:orderMessageLangCode(lc),source:'MEMBER_LANGUAGE'};
-    }catch(_e){}
-  }
-  return {device_lang:'en',lang:'en',source:'EN_FALLBACK'};
-}
+const orderNotificationLanguage=Object.freeze({device_lang:'ko-KR',lang:'ko',source:'KOREAN_ORIGINAL'});
 function buildOrderReceivedPayload(order,langInfo){
   const lang=langInfo.lang||'en', t=orderMessageText(lang);
   const orderNo=s(order.order_no);
@@ -844,7 +824,7 @@ router.post('/api/gm/message/order/received', async (req,res)=>{
   try{
     const order=await findOrderForMessage(pool,requestedNo);
     if(!order) return fail(res,404,'order not found',{retryable:true,order_no:requestedNo});
-    const langInfo=await resolveOrderMessageLanguage(pool,order,b.device_lang||b.deviceLang||b.language_code||b.gm_lang);
+    const langInfo=orderNotificationLanguage;
     const payload=buildOrderReceivedPayload(order,langInfo);
     client=await pool.connect();
     await client.query('BEGIN');
@@ -886,13 +866,10 @@ router.post('/api/gm/message/order/ack', async (req,res)=>{
  * unread 기준은 opened_at IS NULL. 상단 알림을 지워도 서버 이력은 남는다.
  * ============================================================================ */
 function orderInboxMember(v){ return s(v).slice(0,100); }
-async function orderInboxRowPayload(pool,row){
-  const order = row || {};
-  const langInfo = {
-    device_lang: validOrderDeviceLang(order.device_lang) || 'en',
-    lang: orderMessageLangCode(order.device_lang || 'en'),
-    source: 'MESSAGE_SAVED_LANG'
-  };
+async function orderInboxRowPayload(pool,row,displayLanguage){
+  const order=row||{};
+  // Only the web inbox explicitly requests localized display. Android translates Korean.
+  const langInfo=displayLanguage?{device_lang:displayLanguage,lang:orderMessageLangCode(displayLanguage),source:'INBOX_DISPLAY'}:orderNotificationLanguage;
   const mt=s(order.message_type).toUpperCase();
   if(mt==='ORDER_RECEIVED') return buildOrderReceivedPayload(order,langInfo);
   if(['CANCEL_REQUESTED','CANCEL_COMPLETED','RETURN_REQUESTED','EXCHANGE_REQUESTED'].includes(mt)) return buildOrderEventPayload(order,langInfo,mt);
@@ -945,10 +922,10 @@ router.get('/api/gm/message/order/list', async (req,res)=>{
       LIMIT $2`,[member,limit]);
     const items=[];
     for(const row of r.rows){
-      const p=await orderInboxRowPayload(pool,row);
+      const p=await orderInboxRowPayload(pool,row,validOrderDeviceLang(req.query.gm_lang));
       items.push({
         order_no:row.order_no,message_seq:Number(row.message_seq||0),message_type:row.message_type,
-        device_lang:row.device_lang,received_yn:row.received_yn,sent_at:row.sent_at,opened_at:row.opened_at,
+        device_lang:p.device_lang,received_yn:row.received_yn,sent_at:row.sent_at,opened_at:row.opened_at,
         opened_yn:row.opened_at?'Y':'N',app_message:p
       });
     }

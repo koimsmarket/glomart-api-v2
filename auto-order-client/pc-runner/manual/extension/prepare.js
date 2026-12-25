@@ -7,7 +7,7 @@ function productSpec(mall,item){
  if(!['CPKR','ALKR'].includes(mall)||candidates.length!==1||!Number.isSafeInteger(quantity)||quantity<1||quantity>9999)
   throw Error('상품 식별값 또는 수량이 불확실합니다. 본사에 확인하세요.');
  const [product,originalId,vendor]=candidates[0].split('_');
- let id=originalId;
+ let id=originalId,entryOnly=false;
  let url=cp?'https://www.coupang.com/vp/products/'+product+'?itemId='+id+'&vendorItemId='+vendor:'https://ko.aliexpress.com/item/'+product+'.html';
  if(cp && String(item.product_url||'').trim()){
   const raw=String(item.product_url).trim();
@@ -16,14 +16,18 @@ function productSpec(mall,item){
   try{u=new URL(raw);}catch{invalid();}
   if(u.origin!=='https://www.coupang.com'||u.username||u.password||u.pathname.replace(/\/$/,'')!=='/vp/products/'+product||/[\x00-\x1f\\]/.test(raw))invalid();
   const items=u.searchParams.getAll('itemId'),vendors=u.searchParams.getAll('vendorItemId');
-  if(items.length>1||vendors.length>1||(vendors.length&&vendors[0]!==vendor))invalid();
-  if(items.length){
-   if(!/^\d+$/.test(items[0])||(items[0]!==originalId&&vendors[0]!==vendor))invalid();
-   id=items[0];
+  entryOnly=item.entry_only===true && items.length===1 && vendors.length===1 &&
+    /^\d+$/.test(items[0]) && /^\d+$/.test(vendors[0]) && vendors[0]!==vendor;
+  if(!entryOnly){
+   if(items.length>1||vendors.length>1||(vendors.length&&vendors[0]!==vendor))invalid();
+   if(items.length){
+    if(!/^\d+$/.test(items[0])||(items[0]!==originalId&&vendors[0]!==vendor))invalid();
+    id=items[0];
+   }
   }
   url=raw;
  }
- return {url,product,id,vendor,mall,quantity,option:String(item.option_value||'').trim(),optionName:String(item.option_name||'').trim()};
+ return {url,product,id,vendor,entryOnly,mall,quantity,option:String(item.option_value||'').trim(),optionName:String(item.option_name||'').trim()};
 }
 // Runs in the isolated world of one top-level tab. No form submission or purchasing.
 async function prepare(spec){
@@ -50,6 +54,19 @@ async function prepare(spec){
    const matches=()=>cp ? location.hostname==='www.coupang.com' && location.pathname.replace(/\/$/,'')==='/vp/products/'+spec.product && new URL(location.href).searchParams.getAll('itemId').join(',')===spec.id && new URL(location.href).searchParams.getAll('vendorItemId').join(',')===spec.vendor :
     location.pathname==='/item/'+spec.product+'.html';
    if(cp&&document.body?.innerText?.includes('요청하신 페이지의 사용권한이 없습니다'))stop('쿠팡에서 주문서 링크의 접근을 제한했습니다. 상품을 직접 확인하세요.');
+   if(cp && spec.entryOnly && !matches()){
+    // Only follow a supplier link explicitly identifying the ordered option.
+    if(u.origin!=='https://www.coupang.com'||u.pathname.replace(/\/$/,'')!=='/vp/products/'+spec.product)stop('주문한 상품과 다른 페이지입니다.');
+    const options=all('a[href]').filter(el=>{
+     try{
+      const v=new URL(el.href);
+      return v.origin===u.origin && !v.username && !v.password && v.pathname.replace(/\/$/,'')==='/vp/products/'+spec.product &&
+       v.searchParams.getAll('itemId').join(',')===spec.id && v.searchParams.getAll('vendorItemId').join(',')===spec.vendor;
+     }catch{return false;}
+    });
+    if(options.length===1)return {ok:false,optionUrl:options[0].href};
+    stop('주문 옵션을 확인할 수 없어 중단했습니다. 주문 옵션 '+(spec.option||spec.vendor));
+   }
    if(!matches())stop('원래 상품과 다른 페이지입니다.');
    const selector='input[name="quantity"],input.prod-quantity__input,input[class*="quantity"],[class*="quantity"] input,[class*="number-picker"] input';
    await wait(()=>one(selector));

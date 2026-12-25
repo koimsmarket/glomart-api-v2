@@ -34,8 +34,9 @@ function button(text,fn){
   finally{for(const el of actions.querySelectorAll('button'))el.disabled=false;}
  };
 }
-async function run(tabId,spec){
+async function run(tabId,spec,allowOption=false){
  const [out]=await chrome.scripting.executeScript({target:{tabId},func:prepare,args:[spec]});
+ if(allowOption && spec.entryOnly && out?.result?.optionUrl)return out.result.optionUrl;
  requireOk(out?.result?.ok,out?.result?.message||'화면을 확인하세요.');
  statusLine.textContent=out.result.message;
 }
@@ -61,7 +62,21 @@ async function init(){
     if(state.status==='complete'&&state.url?.startsWith('https://'))break;
    }
    await fresh();
-   await run(tab.id,spec);
+   const next=await run(tab.id,spec,true);
+   if(next){
+    const u=new URL(next);
+    requireOk(u.origin==='https://www.coupang.com'&&!u.username&&!u.password&&u.pathname.replace(/\/$/,'')==='/vp/products/'+spec.product&&
+     u.searchParams.getAll('itemId').join(',')===spec.id&&u.searchParams.getAll('vendorItemId').join(',')===spec.vendor,'주문한 옵션과 링크가 일치하지 않습니다.');
+    await fresh();
+    await chrome.tabs.update(tab.id,{url:next});
+    for(let n=0;n<75;n++){
+     await new Promise(r=>setTimeout(r,200));
+     const state=await chrome.tabs.get(tab.id);
+     if(state.status==='complete' && state.url===next)break;
+    }
+    await fresh();
+    await run(tab.id,spec);
+   }
    const done=(await chrome.storage.session.get(key))[key]||{};
    done[idx]=signature(item);
    await chrome.storage.session.set({[key]:done});

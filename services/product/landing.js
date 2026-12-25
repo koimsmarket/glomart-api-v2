@@ -48,7 +48,9 @@ async function orderLanding(client,key,src,previous){
   const links=[src.product_url,src.source_url,src.sourceUrl,src.url,src.productUrl,src.pageUrl,src.detailHref].map(landing);
   const exact=links.filter(matches);
   const saved=landing(previous);
-  const original=matches(saved)&&saved.context?saved:exact.find(x=>x.context);
+  // A search entry may open another weight of the same product. It is never a SKU.
+  const entry=x=>x && x.pid===pid && x.context && (matches(x)||x.vid!==vid);
+  const original=entry(saved)?saved:links.find(entry);
   if(original)return original.value;
   const result=await client.query("SELECT product_url FROM gm_product_option WHERE mall_code='CPKR' AND product_id=$1 AND item_id=$2 AND vendor_item_id=$3 UNION ALL SELECT product_url FROM gm_product WHERE mall_code='CPKR' AND product_id=$1 AND item_id=$2 AND vendor_item_id=$3",[pid,iid,vid]);
   const stored=result.rows.map(r=>landing(r.product_url)).filter(matches);

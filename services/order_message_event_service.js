@@ -13,28 +13,7 @@ function validDeviceLang(v){
   if(!x || /^(und|unknown|null|undefined|false)$/i.test(x) || x.length>35) return '';
   return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(x) ? x : '';
 }
-async function resolveDeviceLang(db,order,requested){
-  const req=validDeviceLang(requested);
-  if(req) return req;
-  const member=s(order&&order.member_id);
-  if(member){
-    try{
-      const r=await db.query(`SELECT device_lang FROM gm_member_device
-        WHERE member_id=$1 AND push_enabled='Y' AND token_status='ACTIVE'
-          AND COALESCE(device_lang,'')<>''
-        ORDER BY last_seen_at DESC NULLS LAST, updated_at DESC NULLS LAST LIMIT 1`,[member]);
-      const x=validDeviceLang(r.rows[0]&&r.rows[0].device_lang);
-      if(x) return x;
-    }catch(_e){}
-    try{
-      const r=await db.query(`SELECT device_lang,language_code,cs_language FROM gm_member WHERE member_id=$1 LIMIT 1`,[member]);
-      const row=r.rows[0]||{};
-      const x=validDeviceLang(row.device_lang)||validDeviceLang(row.language_code)||validDeviceLang(row.cs_language);
-      if(x) return x;
-    }catch(_e){}
-  }
-  return 'en';
-}
+async function resolveDeviceLang(){ return 'ko-KR'; }
 async function findOrder(db,orderNo){
   const no=s(orderNo);
   if(!no) return null;

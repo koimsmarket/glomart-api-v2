@@ -171,7 +171,77 @@ function firstKeyString(chunk,keys){for(var i=0;i<keys.length;i++){var re=exactS
 function firstPriceInChunk(chunk){var keys=['finalPrice','salePrice','discountPrice','coupangSalePrice','salePriceValue','priceValue','price'];for(var i=0;i<keys.length;i++){var re=new RegExp('(?:"|\\\\")'+keys[i]+'(?:"|\\\\")\\s*:\\s*(?:"|\\\\")?([0-9,]{3,})','i');var m=chunk.match(re);if(m)return formatWon(m[1]);}return '';}
 
 /* 현재 화면에 보이는 실제 판매가 우선: JSON price는 정가일 수 있음. */
-function basePriceText(){var sels=[
+// 쿠폰 적용가와 취소선 금액은 반드시 같은 카드 또는 옵션 안에서 읽는다.
+function gmCouponOriginal(el){
+  var text=T(el);
+  if(!/쿠폰\s*할인|웰컴백\s*쿠폰/.test(text))return null;
+  var amounts=[];
+  QA('del,s,strike,span,strong,em,div,small,b,[class*="price" i]',el).forEach(function(n){
+    var m=T(n).match(/^([\d,]+)\s*원?$/);
+    if(!m||!N(m[1]))return;
+    for(var p=n;p&&p!==el;p=p.parentElement){
+      if(/^(DEL|S|STRIKE)$/i.test(p.tagName)||/line-through|strikeThrough/i.test(p.className||'')||
+        /line-through/.test(getComputedStyle(p).textDecorationLine||'')){
+        var value=N(m[1]);
+        if(amounts.indexOf(value)<0)amounts.push(value);
+        break;
+      }
+    }
+  });
+  if(amounts.length===1)return formatWon(amounts[0]);
+  var pair=text.match(/([\d,]+)\s*원\s*(?:\([^)]*\)\s*)?쿠폰\s*할인\s*([\d,]+)\s*원\s*웰컴백\s*쿠폰/);
+  if(pair)return formatWon(N(pair[1])+N(pair[2]));
+  return '';
+}
+var gmCouponRows='.option-table-list__option,.option-table__popup__option-item,.option-table__popup_option-item';
+function gmMainCouponPrice(){
+  if(!/쿠폰\s*할인|웰컴백\s*쿠폰/.test(document.body&&document.body.textContent||''))return '';
+  var nodes=QA('.prod-price,.prod-sale-price,.sales-price,[class*="price" i],[class*="twc-text-red"],del,s,[class*="line-through"]');
+  for(var i=0;i<Math.min(50,nodes.length);i++){
+    var n=nodes[i];
+    if(n.closest(gmCouponRows+', [class*="option-table"], [class*="recommend" i]')||!visible(n))continue;
+    for(var p=n;p&&p!==document.body;p=p.parentElement){
+      if((p.textContent||'').length>650||p.querySelector(gmCouponRows))break;
+      var price=gmCouponOriginal(p);
+      if(price)return price;
+    }
+  }
+  return '';
+}
+function gmRestoreCouponOptions(rows,main){
+  var lookup=new Map(),counts=new Map();
+  function key(v){return C(v).replace(/\s+/g,'');}
+  QA(gmCouponRows).forEach(function(el){
+    var name=key(T(Q('[class*="option-name"],[class*="option-title"]',el)));
+    var price=gmCouponOriginal(el);
+    if(!name||price===null)return;
+    if(!lookup.has(name))lookup.set(name,new Set());
+    if(price)lookup.get(name).add(price);
+  });
+  function nameOf(r){return key(r.name||r.value||r.optionName);}
+  rows.forEach(function(r){var k=nameOf(r);counts.set(k,(counts.get(k)||0)+1);});
+  var ids=pageIds();
+  rows.forEach(function(r){
+    var k=nameOf(r),prices=lookup.get(k);
+    var selected=ids.vendorItemId&&C(r.vendorItemId)===ids.vendorItemId;
+    var raw=prices&&prices.size===1&&counts.get(k)===1&&Array.from(prices)[0]||selected&&main;
+    if(!raw&&!prices&&!/웰컴백\s*쿠폰/.test(r.rawText||''))return;
+    ['rawOptionPrice','rawCoupangOptionPrice','coupangPrice','salePrice','baseCollectedPrice'].forEach(function(f){r[f]=raw||'';});
+    r.unitPrice=r.unitPriceText=r.unit_price_text=r.optionUnitPrice=r.reactUnitPrice='';
+    if(raw){
+      if(r.optionPopupPrice){
+        r.optionPopupPrice=r.optionPopupDisplayPrice=raw;
+        r.optionPopupRawPrice=r.optionPopupDisplayRawPrice=N(raw);
+      }
+      forceCoupangCollectedPrice(r,raw,'coupon-original');
+      return;
+    }
+    // 쿠폰 금액이 없는 팝업에서는 다른 수량의 가격을 대입하지 않는다.
+    Object.keys(r).forEach(function(f){if(/price/i.test(f))r[f]='';});
+    r.couponUnresolved=true;r.gmOrderable=false;r.isSelectable=false;r.gmPriceMissing=true;
+  });
+}
+function basePriceText(original){if(original===undefined)original=gmMainCouponPrice();if(original)return original;var sels=[
   '[class*="twc-text-red"]','[class*="twc-text-rose"]','.total-price strong','.prod-price .total-price','.prod-sale-price .total-price','.price-amount.sales-price-amount','.sales-price .price-amount','[class*="sale-price"]','[class*="price"]'
 ];for(var i=0;i<sels.length;i++){var nodes=QA(sels[i]);for(var j=0;j<nodes.length;j++){var tx=T(nodes[j]);if(/쿠폰|적립|캐시|배송비|원산지|100g당|10g당|1개당|장바구니|구매/i.test(tx))continue;var p=priceFromText(tx);if(p)return p;}}return priceFromText(T(document.body));}
 function unitPriceText(){
@@ -2697,7 +2767,7 @@ function validateFinalOptionRows(rows,optionPagePrice){
   var total=active.length;
   var priced=active.filter(optionHasPrice).length;
   /* 단일상품 fallback만 현재 옵션가를 사용할 수 있다. 다중옵션에는 현재 옵션가를 복사하지 않는다. */
-  if(total===1 && priced===0 && C(optionPagePrice)){
+  if(total===1 && !active[0].couponUnresolved && priced===0 && C(optionPagePrice)){
     active[0]=setOptionPrice(active[0],optionPagePrice,'currentOptionPagePrice');
     priced=1;
   }
@@ -2951,7 +3021,9 @@ async function collectOptions(){
   }
 
   log('OPTION_DIAG_BEFORE_VALIDATE source='+source+' rows='+rows.length+' sample='+optionDiagSample(rows,5));
-  var validated=validateFinalOptionRows(rows,basePriceText());
+  var original=gmMainCouponPrice();
+  gmRestoreCouponOptions(rows,original);
+  var validated=validateFinalOptionRows(rows,basePriceText(original));
   rows=validated.rows;
   log('OPTION_VALIDATE before='+validated.counts.before+' after='+validated.counts.after+' excluded='+validated.counts.excluded+' priced='+validated.counts.priced+'/'+validated.counts.total);
   log('OPTION_DIAG_EXCLUDED count='+(validated.excluded&&validated.excluded.length||0)+' sample='+optionDiagSample(validated.excluded||[],5));
@@ -2959,7 +3031,7 @@ async function collectOptions(){
   return {rows:rows,excludedRows:validated.excluded,source:source,branch:branch,counts:{scriptRows:scriptRows.length,uidRows:jsonRows.length,popupRows:popupRows.length,cardRows:cardRows.length,fashionRows:'IN_SCRIPT',domValues:0,productJson:jsonRows.length,finalRows:rows.length,excludedRows:validated.excluded.length,pricedRows:validated.counts.priced},idRowCount:jsonRows.length||scriptRows.length};
 }
 
-function basicInfo(){var ids=pageIds(),price=basePriceText(),unit=unitPriceText(),del=deliveryInfo();var calc=marginPrice(price),sale=calc?formatWon(calc):'';var info=Object.assign({source:'connector-detail-tab-fast-productid-json',collectVersion:BUILD_ID,title:titleText(),productName:titleText(),priceText:sale||price,price:sale||price,displayPriceText:sale||price,finalDisplayPriceText:sale||price,finalPriceText:sale||price,unit_price_text:unit,unitPriceText:unit,unit_price_display:unit,unitPriceDisplay:unit,price_per_unit_text:unit,pricePerUnitText:unit,per_unit_price_text:unit,perUnitPriceText:unit,mall_sale_price:calc||N(sale),mallSalePrice:calc||N(sale),mall_sale_price_text:sale||'',mallSalePriceText:sale||'',mall_discount_price:null,mallDiscountPrice:null,normal_price:calc||N(sale),normalPrice:calc||N(sale),normal_price_text:sale||'',normalPriceText:sale||'',sell_price:calc||N(price),sell_price_text:sale||price,sellPrice:calc||N(price),sellPriceText:sale||price,margin_rate:gmMarginRate(price),marginPolicyVersion:gmMarginPolicyVersion(),margin_policy_version:gmMarginPolicyVersion(),optionPrice:price,optionPriceText:price,currentOptionPrice:price,currentOptionPriceText:price,basePrice:price,raw_price:N(price),raw_price_text:price,rawPrice:N(price),rawPriceText:price,rawCoupangPrice:price,rawCoupangOptionPrice:price,coupangPrice:price,salePrice:price,calculatedPrice:calc,calculatedPriceText:sale,productId:ids.productId,itemId:ids.itemId,vendorItemId:ids.vendorItemId,venderItemId:ids.vendorItemId,key:ids.key,pageUrl:location.href,ts:Date.now()},del,imageInfo(true),collectPolicyInfo(),taxInfo(),categoryInfo(),quantityLimitInfo());return info;}
+function basicInfo(){var ids=pageIds(),original=gmMainCouponPrice(),price=basePriceText(original),unit=original?'':unitPriceText(),del=deliveryInfo();var calc=marginPrice(price),sale=calc?formatWon(calc):'';var info=Object.assign({source:'connector-detail-tab-fast-productid-json',collectVersion:BUILD_ID,title:titleText(),productName:titleText(),priceText:sale||price,price:sale||price,displayPriceText:sale||price,finalDisplayPriceText:sale||price,finalPriceText:sale||price,unit_price_text:unit,unitPriceText:unit,unit_price_display:unit,unitPriceDisplay:unit,price_per_unit_text:unit,pricePerUnitText:unit,per_unit_price_text:unit,perUnitPriceText:unit,mall_sale_price:calc||N(sale),mallSalePrice:calc||N(sale),mall_sale_price_text:sale||'',mallSalePriceText:sale||'',mall_discount_price:null,mallDiscountPrice:null,normal_price:calc||N(sale),normalPrice:calc||N(sale),normal_price_text:sale||'',normalPriceText:sale||'',sell_price:calc||N(price),sell_price_text:sale||price,sellPrice:calc||N(price),sellPriceText:sale||price,margin_rate:gmMarginRate(price),marginPolicyVersion:gmMarginPolicyVersion(),margin_policy_version:gmMarginPolicyVersion(),optionPrice:price,optionPriceText:price,currentOptionPrice:price,currentOptionPriceText:price,basePrice:price,raw_price:N(price),raw_price_text:price,rawPrice:N(price),rawPriceText:price,rawCoupangPrice:price,rawCoupangOptionPrice:price,coupangPrice:price,salePrice:price,calculatedPrice:calc,calculatedPriceText:sale,productId:ids.productId,itemId:ids.itemId,vendorItemId:ids.vendorItemId,venderItemId:ids.vendorItemId,key:ids.key,pageUrl:location.href,ts:Date.now()},del,imageInfo(true),collectPolicyInfo(),taxInfo(),categoryInfo(),quantityLimitInfo());return info;}
 function applySelectedOptionToInfo(info,rows){
   info=info||{}; rows=Array.isArray(rows)?rows:[];
   var ids=pageIds();
@@ -2972,6 +3044,10 @@ function applySelectedOptionToInfo(info,rows){
     identitySource=row?'SELECTED_OPTION_FALLBACK':'NO_SELECTED_OPTION';
   }
   if(!row)return info;
+  if(row.priceSource==='coupon-original'){
+    info.unit_price_text=info.unitPriceText=info.unit_price_display=info.unitPriceDisplay='';
+    info.price_per_unit_text=info.pricePerUnitText=info.per_unit_price_text=info.perUnitPriceText='';
+  }
   var rowPid=C(row.productId||row.product_id||ids.productId||info.productId||'');
   var rowIid=C(row.itemId||row.item_id||'');
   var rowVid=C(row.vendorItemId||row.vendor_item_id||row.venderItemId||'');
