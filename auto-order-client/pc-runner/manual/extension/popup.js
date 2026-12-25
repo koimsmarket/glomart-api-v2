@@ -69,6 +69,15 @@ async function init(){
   if(known){
    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
    if(tab?.url?.startsWith(base+'/dispatch/')){
+    const field=document.createElement('input');
+    field.placeholder='자동 대기할 주문번호';field.style.width='95%';
+    actions.append(field);
+    button('이 주문만 5분간 배정 대기 · 가격 초과 시 자동 중지 및 취소 안내 · 결제 없음',async()=>{
+     const order=field.value.trim();
+     requireOk(/^\d{8}-A\d{7}$/.test(order),'주문번호를 확인하세요.');
+     await recheck();
+     statusLine.textContent=await chrome.runtime.sendMessage({watch:{order,profile:p,center:tab.id}});
+    });
     const [res]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:async()=>{
      const r=await fetch('/api/dispatch/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filter:'PENDING'}),cache:'no-store',redirect:'error'});
      return r.ok?(await r.json()).orders:[];

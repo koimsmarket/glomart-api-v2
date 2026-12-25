@@ -27,7 +27,7 @@ router.post('/:action',async(req,res)=>{
   }
   let s=sessions.get(key);
   // A valid HQ cookie never substitutes for an operator login.
-  if(['payerConfirm','policy','selection','assign','admin','grant','disable','release','reconcile'].includes(action)){
+  if(['priceNotice','payerConfirm','policy','selection','assign','admin','grant','disable','release','reconcile'].includes(action)){
    check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
    db=await pool.connect();
    await db.query('BEGIN');

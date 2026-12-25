@@ -105,10 +105,11 @@ async function evaluateDetail(db,x,j,b,ok){
   if(over){
    const text='행사 종료 등으로 가격이 변경되어 주문하신 금액으로 상품을 제공하기 어렵습니다. 마이쇼핑에서 주문번호 '+j.order_no+'의 주문 취소를 신청해 주세요. 불편을 드려 죄송합니다.';
    await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[j.order_no]);
-   await db.query(`INSERT INTO gm_order_message(order_no,message_seq,message_type,direct_message,device_lang,received_yn,sent_at)
+   const inserted=await db.query(`INSERT INTO gm_order_message(order_no,message_seq,message_type,direct_message,device_lang,received_yn,sent_at)
     SELECT $1::text,COALESCE(MAX(message_seq),0)+1,'DIRECT',$2::text,'ko-KR','N',CURRENT_TIMESTAMP
     FROM gm_order_message WHERE order_no=$1
-    HAVING count(*) FILTER(WHERE message_type='DIRECT' AND direct_message=$2)=0`,[j.order_no,text]);
+    HAVING count(*) FILTER(WHERE message_type='DIRECT' AND direct_message=$2)=0 RETURNING message_seq`,[j.order_no,text]);
+   if(inserted.rows.length)await require('./dispatch_notice').enqueue(db,j.order_no,inserted.rows[0].message_seq);
   }
  return {over,note};
 }
@@ -172,6 +173,7 @@ async function tick(pool){
  }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
 }
 function start(pool){
+ require('./dispatch_notice').start(pool);
  let running=false;
  setInterval(async()=>{if(running)return;running=true;
   try{await tick(pool);}catch(e){console.error('[dispatch] scheduling',e.code||'failed');}finally{running=false;}

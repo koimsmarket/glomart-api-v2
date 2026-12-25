@@ -77,6 +77,15 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   await assert.rejects(run(c,b,'preflight',quote));
   assert.equal((await run(c,b,'view')).job.id,j.jobId);
   assert.equal((await c.query('SELECT order_no FROM gm_order_message')).rows[0].order_no,order);
+  const notify=require('../auto-order/services/dispatch_notice');
+  await c.query("UPDATE gm_order SET member_id='customer' WHERE order_no=$1",[order]);
+  assert.equal(await notify.recover(c,order),false);
+  let count=0;
+  const send=async(o,s,m)=>{assert.equal(o,order);assert.equal(m,'customer');count++;return 1};
+  await notify.drain(c,send);
+  await notify.drain(c,send);
+  assert.equal(count,1);
+  assert.equal(await notify.recover(c,order),false);
   throw Error('rollback-preflight');
  }),/rollback-preflight/);
  await assert.rejects(db.transaction(async c=>{
@@ -141,7 +150,7 @@ test('PC worker only prepares once and stops before payment, cancellation interr
  const base='auto-order-client/pc-runner/manual/extension/';
  for(const cancel of [false,true]){
   const steps=[],cache={};let listener;
-  const data={profile:{id:3,mall:'CPKR',login:'test'},job:{id:7,state:'CHECKING'},automation:{},delivery:{receiver_name:'테스트'},items:[{quantity:1,pi_ii_vi:'100_200_300'}]};
+  const data={profile:{id:3,mall:'CPKR',login:'test'},job:{id:7,state:'CHECKING'},automation:{},delivery:{receiver_name:'테스트'},items:[{product_name:'신라면 120g, 30개',quantity:1,pi_ii_vi:'100_200_300'}]};
   const chrome={runtime:{onMessage:{addListener:fn=>listener=fn}},tabs:{update:async()=>{},create:async()=>({id:2}),get:async()=>({status:'complete',url:'https://www.coupang.com/'})},
    storage:{session:{set:async v=>Object.assign(cache,v),get:async()=>cache},local:{get:async()=>cache,set:async v=>Object.assign(cache,v)}},
    scripting:{executeScript:async({func,args})=>{

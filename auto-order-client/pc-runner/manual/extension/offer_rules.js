@@ -81,7 +81,19 @@ const offerRules=(()=>{
    (best.checkCoupon?'쿠폰 적용 여부와 ':'')+'배송비 포함 총액을 확인하세요.',
    '고객 동의 전 변경 금지 · 주문은 그대로 유지됩니다.'].join('\n');
  }
- return {evaluate,parse,message,shortlist};
+ // One ordered bundle can contain many pieces. Never use line quantity as pack size.
+ function orderedPack(raw,product){
+  const base=parse(raw);
+  if(!base||!product)return null;
+  const title=clean(String(product.name||'')).match(/^(.+),\s*([1-9]\d*)개$/);
+  const option=clean(String(product.option||''));
+  if(!title||title[1]!==base.name)return null;
+  const units=Number(title[2]);
+  if(!positive(units)||!['',title[0],units+'개',base.unit+', '+units+'개'].includes(option))return null;
+  const price=priceFor(rowsOf(raw.section),units);
+  return price?{units,...price}:null;
+ }
+ return {evaluate,parse,message,shortlist,orderedPack};
 })();
 function readCoupangOffers(){
  const url=new URL(location.href);

@@ -26,6 +26,14 @@ async function refresh(action,body){
   const params=new URL(location.href).searchParams;
   const order=params.get('order'),vendor=params.get('mall');
   if(order){
+   if(vendor==='CPKR'&&/^\d{8}-A\d{7}$/.test(order)){
+    btn(root,order+' · 누락된 가격 초과 푸시 발송',async()=>{
+     if(busy||!confirm(order+' 주문자에게 기존 미열람 취소 안내 푸시를 전송할까요? 주문은 변경되지 않습니다.'))return;
+     busy=true;
+     try{await api('priceNotice',{order,confirmed:true});msg.textContent='푸시 발송 대기 중입니다.';}
+     catch(e){msg.textContent=e.message;}finally{busy=false;}
+    });
+   }
    const x=await api('selection',{order,mall:vendor});
    const panel=add(root,'section','');
    add(panel,'h2',order+' · '+mall(vendor));

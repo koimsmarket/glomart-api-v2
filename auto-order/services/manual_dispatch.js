@@ -48,6 +48,12 @@ async function run(db,actor,action,b={}){
  const log=details=>rows('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,action,JSON.stringify(details)]);
  const conflict=(ok)=>check(ok,'작업 상태가 변경되었거나 발주할 수 없습니다. 새로고침 후 확인하세요.',409);
  const auto=require('./dispatch_auto');
+ if(action==='priceNotice'){
+  check(actor.hq&&b.confirmed===true&&/^\d{8}-A\d{7}$/.test(b.order));
+  check(await require('./dispatch_notice').recover(db,b.order),'미열람 가격 초과 안내가 없거나 이미 발송 대기 또는 완료 상태입니다.',409);
+  await log({order:b.order});
+  return {queued:true};
+ }
  const payers=()=>rows(`SELECT DISTINCT shop FROM gm_dispatch_grant g WHERE enabled AND
   (shop='AG000001' OR (kind='BUSINESS' AND EXISTS(SELECT FROM gm_shop_seller_terms t
    WHERE t.seller_id=g.member_id AND t.shop=g.shop AND t.seller_kind='business' AND t.effective_at<=now()

@@ -4,8 +4,11 @@ const test=require('node:test'),assert=require('node:assert/strict'),vm=require(
 const folder='auto-order-client/pc-runner/manual/extension/';
 async function simulate(scenario,n){
  const profile={id:1,login:'shop@example.invalid',mall:'CPKR',pc:'TEST',profile:'test'};
- const qty=1+n%3;
- const item={pi_ii_vi:'7958974_366125737_3000260905',quantity:qty};
+ const mismatch=scenario==='landing-five';
+ const qty=mismatch?1:1+n%3;
+ const item={product_name:'신라면 120g, 30개',pi_ii_vi:'7958974_366125737_3000260905',quantity:qty};
+ if(mismatch){item.pi_ii_vi='7958974_93553_3000207618';item.option_value=item.product_name;}
+ let reports=0;
  const delivery={receiver_name:'가상'+n,phone:'01000000000',receiver_zipcode:'00000',receiver_address1:'테스트로 '+n,receiver_address2:'시험용'};
  const job={id:n,order_no:'SIM-'+n,state:'CHECKING'};
  const view={profile,items:[item],job,delivery,automation:true};
@@ -37,12 +40,23 @@ async function simulate(scenario,n){
    if(args[0]==='view')return out(structuredClone(view));
    const b=args[1];
    if(b.probe)return out({enabled:!halt});
+   if(mismatch&&b.detail){
+    reports++;assert.equal(b.detail.units,30);assert.equal(b.cost,22180);
+    return out({detailApproved:b.cost<=8400});
+   }
    if(b.detail)return out({detailApproved:b.cost===22180*qty&&scenario!=='overpaid'});
    if(b.estimate)return out({okToVerify:scenario!=='margin'});
    if(b.cost)complete++;
    return out({ok:true});
   }
   if(func.name==='displayComparison')return out(true);
+  if(mismatch&&func.name==='readCoupangOffers'&&url.includes('itemId=93553'))
+   return out({group:'7958974',item:'93553',vendor:'3000207618',title:'신라면 120g, 5개',details:['개당 중량: 120g','종류: 봉지','쿠팡상품번호: 7958974 - 93553'],section:'5개\n4,150원\n30개\n22,180원'});
+  if(mismatch&&func.name==='selectPack'){
+   assert.equal(args[3],30);
+   url='https://www.coupang.com/vp/products/7958974?itemId=366125737&vendorItemId=3000260905';
+   return out(true);
+  }
   if(func.name==='readCoupangOffers')return out({group:'7958974',item:'366125737',vendor:'3000260905',title:'신라면 120g, 30개',details:['개당 중량: 120g','종류: 봉지','쿠팡상품번호: 7958974 - 366125737'],section:'30개\n22,180원'});
   c.location=new URL(url);
   return out(await func(...args));
@@ -64,8 +78,9 @@ async function simulate(scenario,n){
  }else assert.deepEqual(fields.map(([,e])=>e.value),[scenario==='occupied'?'existing':'','','','','']);
  if(['wrong-account','pay','overpaid'].includes(scenario))assert.equal(opens,0);
  if(scenario==='overpaid')assert.equal(local['prepared-'+n],'hold');
+ if(mismatch){assert.equal(reports,1);assert.equal(opens,0);assert.equal(local['prepared-'+n],'hold');}
  if(['sku','margin'].includes(scenario))assert.equal(adds,0);
 }
-for(const scenario of ['success','pay','wrong-account','sku','margin','cancel','occupied','price-change','after-fill','overpaid']){
+for(const scenario of ['success','pay','wrong-account','sku','margin','cancel','occupied','price-change','after-fill','overpaid','landing-five']){
  test('unattended web runner: '+scenario,async()=>{for(let n=1;n<=10;n++)await simulate(scenario,n)});
 }
