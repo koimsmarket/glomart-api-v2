@@ -936,6 +936,22 @@ router.get('/api/gm/message/order/list', async (req,res)=>{
   }catch(e){ return fail(res,500,'order message list failed',{detail:String(e&&e.message||e)}); }
 });
 
+// One statement covers the full inbox, including rows beyond the list limit.
+router.post('/api/gm/message/order/read-all', async (req,res)=>{
+  res.set('Cache-Control','no-store');
+  try{
+    const pool=db(req), member=orderInboxMember(req.body?.member_id);
+    const owner=require('./gm_member_access_guard').validate(req) ||
+      await require('../services/order_login_session').owner(req,()=>pool);
+    if(!owner||owner!==member)return fail(res,401,'MEMBER_LOGIN_REQUIRED');
+    const result=await pool.query(`UPDATE gm_order_message m
+      SET received_yn='Y',opened_at=CURRENT_TIMESTAMP
+      FROM gm_order o WHERE o.order_no=m.order_no AND o.member_id=$1
+      AND m.opened_at IS NULL`,[owner]);
+    return ok(res,{action:'order-message.read-all',member_id:owner,marked:result.rowCount});
+  }catch(e){return fail(res,500,'order message read-all failed');}
+});
+
 router.post('/api/gm/message/order/read', async (req,res)=>{
   try{
     const pool=db(req), b=req.body||{};
