@@ -7,6 +7,14 @@ test('weight check requires exact live size, sku, quantity and one non-personal 
  c.importScripts=(...files)=>files.forEach(load);load('worker.js');
  const spec={product:'11',id:'22',vendor:'33',quantity:1};
  const line={name:'생굴, 1개, 1kg',option:'3kg × 1개'};
+ const identity={mall:'CPKR',name:line.name,option:line.option,quantity:1};
+ assert.ok(c.sameWeightLine(identity,{quantity:1,...line,mall:'CPKR'}));
+ assert.ok(!c.sameWeightLine(identity,{...identity,option:'1kg × 1개'}));
+ const entry={pi_ii_vi:'11_22_33',quantity:1,product_url:'https://www.coupang.com/vp/products/11?itemId=12&vendorItemId=13'};
+ assert.throws(()=>c.weightSpec(entry,line));
+ const target=c.weightSpec({...entry,product_url:entry.product_url+'&rank=3'},line);
+ assert.equal(target.entryOnly,true);
+ assert.equal(target.id,'22');assert.equal(target.vendor,'33');
  const el=innerText=>({innerText,getClientRects:()=>[1]});
  c.getComputedStyle=()=>({visibility:'visible'});
  function price(size,offer='24,400원',item='22'){

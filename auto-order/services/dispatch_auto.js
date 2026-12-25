@@ -123,7 +123,8 @@ async function preflight(db,w,b){
  (SELECT CASE WHEN count(*)=1 THEN min(o.product_url) END FROM gm_order_item o
  WHERE o.order_no=i.order_no AND o.pi_ii_vi=i.pi_ii_vi AND o.mall_code=i.mall_code)) AS product_url
  FROM gm_auto_order_item i WHERE auto_order_no=$1`,[w.auto_order_no]);
- check(item&&item.product_url,'주문서 원본 주소가 필요합니다.',409);
+ await require('./dispatch_link')(db,w.order_no,item);
+ check(item&&item.product_url,'주문과 일치하는 상품 주소가 필요합니다.',409);
  if(!b.detail)return {item,revision:w.revision,amount};
  check(b.revision===w.revision&&b.product_url===item.product_url,'배정 또는 상품 주소 변경',409);
  const {over,note}=await evaluateDetail(db,{...x,enabled:true},{mall:'CPKR',order_no:w.order_no},b,false);

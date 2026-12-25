@@ -85,11 +85,16 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
 });
 async function inject(tabId,func,...args){
  const [r]=await chrome.scripting.executeScript({target:{tabId},func,args});
+ if(r?.result?.refused===true)throw Object.assign(Error('발주 사전 확인 거부'),{refusal:r.result});
  if(!r?.result)throw Error('공급처 탭이나 발주센터 연결을 확인하세요.');
  return r.result;
 }
 async function request(action,body){
  const r=await fetch('/api/dispatch/'+action,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',redirect:'error',body:JSON.stringify(body)});
+ if(!r.ok&&action==='preflight'){
+  const {error}=await r.json().catch(()=>({}));
+  return {refused:true,status:r.status,note:r.status===409?String(error||'').slice(0,110):''};
+ }
  return r.ok?await r.json():null;
 }
 async function detailPrice(id,spec,product){
@@ -158,6 +163,15 @@ function weightEvidence(spec,product){
  if(amounts.length!==1||!Number.isSafeInteger(amounts[0])||amounts[0]<=0)return {reason:'단일 판매가 확인 필요'};
  return {cost:amounts[0]};
 }
+function sameWeightLine(a,b){
+ return !!a&&!!b&&['mall','name','option','quantity'].every(k=>a[k]===b[k]);
+}
+function weightSpec(item,line){
+ // The search landing may describe the default pack. Only follow an exact supplier SKU link.
+ const url=new URL(item.product_url);
+ const context=['rank','searchId','q','searchRank','sourceType'].some(k=>url.searchParams.get(k));
+ return productSpec('CPKR',{...item,option_value:line.option,entry_only:context});
+}
 async function addressOnly({order,amount,profile:p,center,line}){
  const show=note=>inject(center,displayWatch,order+' · '+note);
  const api=(action,b={})=>inject(center,request,action,b);
@@ -175,22 +189,31 @@ async function addressOnly({order,amount,profile:p,center,line}){
   const initial=await view();
   if(initial.job||initial.queue.length!==1||initial.queue[0].order_no!==order)throw Error();
   const req={...ctx,amount,confirmed:true};
+  step='주문 금액·원본 링크 사전 조회';
   const {item,revision}=await api('preflight',req);
-  const spec=productSpec('CPKR',item);
+  step='주문 상품·링크 대조';
+  const spec=weightSpec(item,line);
   if(spec.quantity!==1||!item.product_url)throw Error();
   const checkLine=async()=>{
    const rows=(await api('orders',{query:order,filter:'PENDING'})).orders.filter(o=>o.order_no===order&&o.mall_code===p.mall);
-   if(rows.length!==1||Number(rows[0].total_payment_price)!==amount||rows[0].products.length!==1||JSON.stringify(rows[0].products[0])!==JSON.stringify(line))throw Error();
+   if(rows.length!==1||Number(rows[0].total_payment_price)!==amount||rows[0].products.length!==1||!sameWeightLine(rows[0].products[0],line))throw Error();
   };
-  await checkLine();
+  step='배정 목록 상품 대조';await checkLine();
   step='쿠팡 계정 확인';await show(step);
   const {id}=await chrome.tabs.create({url:spec.url,active:false});
   await loaded(id);
   const account=async()=>{if(!await remembered(p)||await accountState(p,await inject(id,coupangSession,p.login))!=='matched')throw Error();};
   await account();
   step='상품·수량 확인';await show(step);
-  const selected=await inject(id,prepare,spec);
-  if(!selected.ok)return show('중지 · '+selected.message);
+  let selected=await inject(id,prepare,spec);
+  if(spec.entryOnly&&selected.optionUrl){
+   const exact=productSpec('CPKR',{...item,entry_only:false,product_url:selected.optionUrl});
+   if(exact.id!==spec.id||exact.vendor!==spec.vendor||exact.product!==spec.product)throw Error();
+   await account();await checkLine();
+   await chrome.tabs.update(id,{url:exact.url});await loaded(id);await account();
+   selected=await inject(id,prepare,exact);
+  }
+  if(!selected.ok)return show('중지 · '+(selected.message||step));
   step='중량·가격 확인';
   const evidence=await inject(id,weightEvidence,spec,line);
   if(!evidence.cost)return show('중지 · '+(evidence.reason||step));
@@ -230,7 +253,11 @@ async function addressOnly({order,amount,profile:p,center,line}){
   if((await checkout('quote')).cost!==cost)throw Error();
   await chrome.storage.local.set({[key]:'review'});
   return show(line.option+' · '+cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료 · 저장 및 결제 안 함');
- }catch{return show('중지 · '+step+' 필요 · 자동 재시도 안 함');}
+ }catch(error){
+  const refusal=error?.refusal;
+  const why=refusal?step+' ('+refusal.status+') '+refusal.note:step+' 필요';
+  return show('중지 · '+why+' · 자동 재시도 안 함');
+ }
 }
 async function priceOnly({order,amount,profile:p}){
  const centers=await chrome.tabs.query({url:site+'/dispatch/*'});
