@@ -4,6 +4,7 @@ test('Guppy overrides, validation, funding, authentication and reset',{skip:!pro
  const pg=new (require(process.env.SHOP_TEST_PGLITE).PGlite)();
  t.after(()=>pg.close());
  await pg.exec("CREATE TABLE gm_member(member_id varchar(80) PRIMARY KEY);INSERT INTO gm_member VALUES ('test'),('other')");
+ await pg.exec("ALTER TABLE gm_member ADD member_name text, ADD member_name_en text, ADD created_at timestamp; UPDATE gm_member SET member_name='테스트',created_at='2026-12-25 23:59' WHERE member_id='test'; UPDATE gm_member SET member_name_en='Other' WHERE member_id='other'");
  const app=express(),url='/api/gm/builder/guppy-translation',me='/api/gm/guppy-translation/me';
  const pool={connect:async()=>pool,release(){},query:(sql,p)=>sql.includes('CREATE TABLE')?pg.exec(sql):pg.query(sql,p)};
  app.locals.pool=pool;app.use(express.json());
@@ -36,6 +37,12 @@ test('Guppy overrides, validation, funding, authentication and reset',{skip:!pro
  const list=async(prefix='',size=100,page=1)=>(await send(adminList+new URLSearchParams({prefix,size,page}))).json();
  const adminList=url+'?list=1&';
  assert.equal((await list()).total,1004);
+ const person=(await list('test')).items[0];
+ assert.equal(person.member_name,'테스트');
+ assert.equal(person.registered_date,'2026-12-25');
+ assert.equal((await list('other')).items[0].member_name,'Other');
+ assert.equal((await list('demo_')).items[0].registered_date,null);
+ assert.equal((await (await send(me,{},token)).json()).member_name,undefined);
  assert.equal((await list('한')).total,1);
  assert.equal((await list('d')).total,1001);
  assert.equal((await list('demo_',100,10)).items[0].member_id,'Demo_0901');
