@@ -9,7 +9,7 @@ if(!$profile -or $profile -cnotmatch '\A(Default|Profile [1-9][0-9]{0,5})\z'){th
 if(!(Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "Google\Chrome\User Data\$profile") -PathType Container)){throw 'Missing Chrome profile'}
 $chrome=(Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe').GetValue('')
 if(!(Test-Path -LiteralPath $chrome -PathType Leaf)){throw 'Missing Chrome'}
-$url="https://port-0-glomart-api-v2-mordwrnh222b6c36.sel3.cloudtype.app/dispatch/?profile=$Id#recover"
+$url="https://biz.glomart.kr/dispatch/?profile=$Id#recover"
 $arguments="--profile-directory=`"$profile`" --new-window $url"
 $shell=New-Object -ComObject WScript.Shell
 $link=$shell.CreateShortcut($file)

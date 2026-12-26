@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
-const {PGlite}=require('@electric-sql/pglite');
+const {PGlite}=require(process.env.SHOP_TEST_PGLITE||'@electric-sql/pglite');
 const {run}=require('../auto-order/services/manual_dispatch');
 const {tick,route}=require('../auto-order/services/dispatch_auto');
 test('payment queue, parent shop, fallback, manual holds, proof, operator credit and margin',async t=>{
@@ -168,7 +168,7 @@ test('PC worker only prepares once and stops before payment, cancellation interr
    }}};
 
   const restartWorker=()=>{const next=vm.createContext({URL,chrome,setTimeout:fn=>fn()});next.importScripts=(...names)=>names.forEach(n=>vm.runInContext(fs.readFileSync(base+n,'utf8'),next));vm.runInContext(fs.readFileSync(base+'worker.js','utf8'),next);};
-  const origin='https://port-0-glomart-api-v2-mordwrnh222b6c36.sel3.cloudtype.app';
+  const origin='https://biz.glomart.kr';
   for(let i=0;i<2;i++){restartWorker();await new Promise(resolve=>listener({job:'7'},{tab:{id:1},origin,url:origin+'/dispatch/',frameId:0},resolve));}
   const before=['product','price','price','price','open','quote'];
   assert.deepEqual(steps,cancel?before:[...before,'address','form','quote','delivery','quote']);

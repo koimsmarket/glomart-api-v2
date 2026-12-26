@@ -1,5 +1,5 @@
 'use strict';
-const base='https://port-0-glomart-api-v2-mordwrnh222b6c36.sel3.cloudtype.app';
+const base='https://biz.glomart.kr';
 const statusLine=document.querySelector('#status'),actions=document.querySelector('#actions');
 function requireOk(ok,msg){if(!ok)throw Error(msg);}
 async function current(profileOnly=false){

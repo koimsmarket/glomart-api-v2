@@ -1,6 +1,6 @@
 'use strict';
 importScripts('direct.js','prepare.js','checkout.js','recovery.js','offer_rules.js','offer_scan.js');
-const site='https://port-0-glomart-api-v2-mordwrnh222b6c36.sel3.cloudtype.app';
+const site='https://biz.glomart.kr';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 let pending=Promise.resolve();
 function serial(fn){

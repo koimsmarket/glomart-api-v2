@@ -6,6 +6,7 @@ const { Pool } = require('pg');
 
 const VERSION = 'GLOMART_API_BASKET_DIRECT_V027';
 const app = express();
+app.use(require('./routes/business_portal'));
 
 /* GM_HEAD_CORS_KEEPALIVE_V001
  * UptimeRobot/Cloudtype keep-alive safety guard.

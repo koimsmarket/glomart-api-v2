@@ -1,0 +1,32 @@
+'use strict';
+const path = require('node:path');
+const files = new Map([
+  ['/', 'business/index.html'],
+  ['/dispatch/', 'public/dispatch/index.html'],
+  ['/dispatch/manual.js', 'public/dispatch/manual.js'],
+  ['/shop-translation/', 'public/shop-translation/index.html'],
+  ['/shop-translation/run.js', 'public/shop-translation/run.js'],
+  ['/shop-translation/style.css', 'public/shop-translation/style.css']
+]);
+const aliases = new Map([['/dispatch','/dispatch/'],['/translation','/shop-translation/'],
+  ['/translation/','/shop-translation/'],['/shop-translation','/shop-translation/']]);
+const actions = new Set([
+  ...'login logout identity profiles view orders bind profileEdit profileDelete poll preflight verify claim report done'.split(' ').map(a=>'/api/dispatch/'+a),
+  ...'login logout info paused error next save'.split(' ').map(a=>'/api/shop-translation/'+a)
+]);
+module.exports = function businessPortal(req,res,next){
+  const hostname = String(req.get('host')||'').toLowerCase().replace(/:\d+$/,'').replace(/\.$/,'');
+  if(hostname!=='biz.glomart.kr')return next();
+  res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
+    'X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://translate.googleapis.com; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"});
+  if(req.method==='POST' && actions.has(req.path)){
+    if(req.get('origin')!=='https://biz.glomart.kr')return res.sendStatus(403);
+    return next();
+  }
+  if(req.method==='GET'||req.method==='HEAD'){
+    if(aliases.has(req.path))return res.redirect(aliases.get(req.path)+req.url.slice(req.path.length));
+    const file=files.get(req.path);
+    if(file)return res.sendFile(path.resolve(__dirname,'..',file));
+  }
+  return res.sendStatus(404);
+};
