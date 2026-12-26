@@ -63,6 +63,17 @@ test('Guppy overrides, validation, funding, authentication and reset',{skip:!pro
  assert.equal((await list('test')).items[0].policy.online,undefined);
  await batch(['test']);
  assert.equal((await list('test')).items[0].policy.advanced.minutes_limit,20);
+ const multi=changes=>send(url,{member_ids:['test','other'],changes});
+ for(const bad of [{},{unknown:{mode:'FREE'}},{online:{mode:'OFF'},advanced:{mode:'CONDITION'}}])
+  assert.equal((await multi(bad)).status,400);
+ assert.equal((await list('test')).items[0].policy.online.mode,'FREE');
+ assert.equal((await multi({online:{mode:'INHERIT'},offline:{mode:'CONDITION',tokens_limit:30}})).status,200);
+ for(const id of ['test','other']){
+  const p=(await list(id)).items[0].policy;
+  assert.equal(p.online,undefined);
+  assert.equal(p.offline.tokens_limit,30);
+  assert.equal(p.advanced?.minutes_limit,id==='test'?20:undefined);
+ }
  await batch(ids,'INHERIT');
  assert.deepEqual((await list('demo_')).items[0].policy,{});
 });

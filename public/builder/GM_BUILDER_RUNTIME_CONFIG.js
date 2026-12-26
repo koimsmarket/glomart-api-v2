@@ -1604,7 +1604,6 @@ function paintTranslationEnginePolicy(items,tb){
  // Retain the retrieved policy so saving preserves unrelated existing fields.
  el.gmStoredEnginePolicy=p;
  el.innerHTML='<h3>Glomart / Guppy 공통 번역 엔진</h3>'+
-  '<p><a href="/builder/guppy_translation.html" target="_blank" rel="noopener">Guppy 회원별 번역·번역통화 설정 ↗</a> · 회원별 설정 우선</p>'+
   '<label>Google <select id="gmEngineGoogle"><option value="true">ON</option><option value="false">OFF</option></select></label> '+
   '<label>Android <select id="gmEngineAndroid"><option value="true">ON</option><option value="false">OFF</option></select></label>'+
   '<div style="margin:12px 0;padding:12px;border:1px solid #ddd;border-radius:8px">'+

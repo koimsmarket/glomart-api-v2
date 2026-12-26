@@ -25,6 +25,10 @@
       btn.textContent=m.title;btn.setAttribute('aria-pressed',String(group===m.id));
       btn.addEventListener('click',()=>{group=m.id;save(GROUP_KEY,group);if(group==='mainDisplay')window.openBuilderTab('mainDisplay');else renderMenus(active);});p.appendChild(btn);
     }
+    const guppy=document.createElement('a');
+    guppy.className='builder-primary-btn';guppy.href='/builder/guppy_translation.html';
+    guppy.textContent='Guppy 회원별 번역 ↗';guppy.target='_blank';guppy.rel='noopener';
+    p.appendChild(guppy);
     const m=menus.find(m=>m.id===group)||menus[0];
     for(const [id,title] of m.items){
       const el=document.createElement(id[0]==='/'?'a':'button');

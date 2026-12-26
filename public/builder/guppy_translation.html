@@ -11,6 +11,10 @@ td,th{padding:6px;border-bottom:1px solid #e2eaf4;white-space:nowrap}th{position
 tr:has(:checked){background:#e6f5f5}input[type=checkbox]{width:18px;height:18px;vertical-align:middle}
 td button,#letters button{padding:4px 8px;background:white;color:#135ba5;margin:2px}#letters button[aria-pressed=true]{background:#135ba5;color:white}
 nav{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:10px 0}
+.choices{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.choices label{display:flex;align-items:center;gap:5px;padding:6px;cursor:pointer;border-radius:6px}
+.choices label:has(:checked){background:#e0efff;color:#124f94;font-weight:bold}
+fieldset{min-width:0;padding:8px;margin:8px 0}
 </style>
 <h1>Guppy 회원별 번역 설정</h1>
 <section>일반 번역과 번역통화에 함께 적용됩니다. <b>Free는 전체 설정이 Off여도 허용</b>하고, Off는 전체 설정이 켜져 있어도 차단합니다. 전체 설정을 따르려면 ‘전체 따름’을 선택하세요.
@@ -31,11 +35,8 @@ nav{display:flex;align-items:center;justify-content:space-between;gap:6px;margin
 <small>카페24 가입일을 우선 표시합니다. 가입일을 확인할 수 없는 회원은 글로마트 최초 등록일에 ‘서버 등록일’을 표시합니다.</small>
 <div class="scroll"><table><thead><tr><th><input id="all" type="checkbox" aria-label="현재 페이지 전체 선택"></th><th>회원 ID</th><th>이름</th><th>가입일</th><th>오프라인</th><th>온라인</th><th>고급</th></tr></thead><tbody id="members"></tbody></table></div>
 <form id="batch"><h3 id="chosen">선택 0명</h3>
-<p>현재 페이지에서 선택한 회원의 한 항목만 바뀝니다. 페이지나 검색 조건을 바꾸면 선택이 해제됩니다.</p>
-<label>변경 항목<select id="engine"><option value="online">온라인</option><option value="offline">오프라인</option><option value="advanced">고급</option></select></label>
-<label>사용 정책<select id="mode" required><option value="">선택하세요</option><option value="INHERIT">전체 따름</option><option value="OFF">Off</option><option value="FREE">Free</option><option value="CONDITION">Condition</option></select></label>
-<div id="limits" hidden><label>시간 한도(분)<input type="number" id="minutes" min="1" max="2147483647"></label>
-<label>토큰 한도<input type="number" id="tokens" min="1" max="2147483647"></label></div>
+<p>선택한 회원에게 적용할 정책을 항목별로 하나씩 체크하세요. 체크하지 않은 항목은 유지됩니다. 페이지나 검색 조건을 바꾸면 선택이 해제됩니다.</p>
+<div id="batchRows"></div>
 <label>관리자 비밀번호<input id="batchPassword" type="password" autocomplete="current-password" required></label>
 <button id="apply" disabled>선택 회원 적용</button><output id="feedback" aria-live="polite"></output>
 </form></section>
@@ -43,12 +44,44 @@ nav{display:flex;align-items:center;justify-content:space-between;gap:6px;margin
 const $=id=>document.getElementById(id),api='/api/gm/builder/guppy-translation';
 const engines={offline:'오프라인',online:'온라인',advanced:'고급'};
 let current='',version=0;
-for(const [key,label] of Object.entries(engines)){
- const box=document.createElement('fieldset');
- box.innerHTML='<legend>'+label+'</legend><label>사용 정책<select><option value="INHERIT">전체 따름</option><option value="OFF">Off</option><option value="FREE">Free</option><option value="CONDITION">Condition</option></select></label> <label>시간 한도(분)<input type="number" min="1" max="2147483647"></label> <label>토큰 한도<input type="number" min="1" max="2147483647"></label>';
- box.id=key;
- box.onchange=()=>{for(const i of box.querySelectorAll('input'))i.disabled=box.querySelector('select').value!=='CONDITION'};
- $('rows').append(box);
+const modes={INHERIT:'전체 따름',OFF:'Off',FREE:'Free',CONDITION:'Condition'};
+function renderChoices(container,policy={}){
+ container.replaceChildren();
+ for(const [key,title] of Object.entries(engines)){
+  const box=document.createElement('fieldset');
+  box.dataset.engine=key;
+  box.innerHTML='<legend></legend><div class="choices"></div><div hidden><label>시간 한도(분)<input type="number" min="1" max="2147483647"></label><label>토큰 한도<input type="number" min="1" max="2147483647"></label></div>';
+  box.firstChild.textContent=title;
+  const choices=box.querySelector('.choices'),limits=box.lastChild;
+  for(const [value,text] of Object.entries(modes)){
+   const choice=document.createElement('label'),input=document.createElement('input');
+   input.type='checkbox';input.value=value;input.checked=!!policy[key]&&policy[key].mode===value;
+   input.onchange=()=>{
+    for(const other of choices.querySelectorAll('input'))if(other!==input)other.checked=false;
+    sync();mark();
+   };
+   choice.append(input,text);choices.append(choice);
+  }
+  const fields=limits.querySelectorAll('input');
+  fields[0].value=policy[key]?.minutes_limit??'';fields[1].value=policy[key]?.tokens_limit??'';
+  function sync(){
+   limits.hidden=choices.querySelector(':checked')?.value!=='CONDITION';
+   for(const i of fields)i.disabled=limits.hidden;
+  }
+  sync();container.append(box);
+ }
+}
+function collect(container,out,partial){
+ const changes={};
+ for(const box of container.children){
+  const key=box.dataset.engine,mode=box.querySelector(':checked')?.value;
+  if(!mode&&partial)continue;
+  if(!mode){out.textContent=engines[key]+' 정책을 선택하세요.';return}
+  const [minutes_limit,tokens_limit]=Array.from(box.querySelectorAll('input[type=number]'),i=>i.disabled||!i.value?null:Number(i.value));
+  if(mode==='CONDITION'&&!minutes_limit&&!tokens_limit){out.textContent=engines[key]+' 한도를 입력하세요.';return}
+  changes[key]={mode,minutes_limit,tokens_limit};
+ }
+ return changes;
 }
 $('member').oninput=()=>{version++;current='';$('edit').hidden=true;$('password').value='';$('status').textContent=''};
 $('lookup').onsubmit=async e=>{
@@ -58,23 +91,14 @@ $('lookup').onsubmit=async e=>{
  const r=await fetch(api+'?member_id='+encodeURIComponent($('member').value.trim()),{cache:'no-store'});
  if(!r.ok)throw Error(r.status===404?'등록되지 않은 회원입니다.':'조회 실패 · 관리자 로그인을 확인하세요.');
  const j=await r.json();if(v!==version||!j.ok)return;
- for(const k in engines){
- const row=j.policy[k]||{},box=$(k),inputs=box.querySelectorAll('input');
- box.querySelector('select').value=row.mode||'INHERIT';
- inputs[0].value=row.minutes_limit??'';inputs[1].value=row.tokens_limit??'';box.onchange();
- }
+ renderChoices($('rows'),Object.fromEntries(Object.keys(engines).map(k=>[k,j.policy[k]||{mode:'INHERIT'}])));
  current=j.member_id;$('name').textContent=current;$('edit').hidden=false;$('status').textContent=$('result').textContent='';
  }catch(err){if(v===version)$('status').textContent=err.message}
 };
 $('edit').onsubmit=async e=>{
  e.preventDefault();if(!current)return;
- const policy={},v=version;
- for(const k in engines){
- const mode=$(k).querySelector('select').value;
- const [minutes_limit,tokens_limit]=Array.from($(k).querySelectorAll('input'),i=>i.disabled||!i.value?null:Number(i.value));
- if(mode==='CONDITION'&&!minutes_limit&&!tokens_limit){$('result').textContent=engines[k]+' 한도를 입력하세요.';return}
- policy[k]={mode,minutes_limit,tokens_limit};
- }
+ const policy=collect($('rows'),$('result'),false),v=version;
+ if(!policy)return;
  $('save').disabled=true;$('result').textContent='저장 중…';
  try{
  const req=fetch(api,{method:'POST',headers:{'Content-Type':'application/json','X-GM-Builder-Admin-Password':$('password').value},body:JSON.stringify({member_id:current,policy})});
@@ -92,10 +116,10 @@ function mark(){
  $('chosen').textContent='선택 '+n+'명';
  $('all').checked=n>0&&n===$('members').rows.length;
  $('all').indeterminate=n>0&&!$('all').checked;
- $('apply').disabled=!n||busy;
+ $('apply').disabled=!n||busy||!$('batchRows').querySelector(':checked');
 }
 function resetSelection(){
- $('members').replaceChildren();$('batch').reset();$('limits').hidden=true;
+ $('members').replaceChildren();$('batch').reset();renderChoices($('batchRows'));
  $('batchPassword').value='';$('prev').disabled=$('next').disabled=$('all').disabled=true;mark();
 }
 function label(p){
@@ -136,26 +160,22 @@ $('prefix').oninput=()=>{seq++;resetSelection();$('count').textContent='목록 �
 $('size').onchange=()=>loadPage(1);$('prev').onclick=()=>loadPage(page-1);$('next').onclick=()=>loadPage(page+1);
 $('members').onchange=mark;
 $('all').onchange=()=>{for(const i of $('members').querySelectorAll('input'))i.checked=$('all').checked;mark()};
-$('mode').onchange=()=>{$('limits').hidden=$('mode').value!=='CONDITION';for(const i of $('limits').querySelectorAll('input'))i.disabled=$('limits').hidden};
 $('batch').onsubmit=async e=>{
- e.preventDefault();const member_ids=selected(),engine=$('engine').value,mode=$('mode').value;
+ e.preventDefault();const member_ids=selected();
  if(busy||!member_ids.length)return;
- const setting={mode};
- if(mode==='CONDITION'){
-  setting.minutes_limit=Number($('minutes').value)||null;setting.tokens_limit=Number($('tokens').value)||null;
-  if(!setting.minutes_limit&&!setting.tokens_limit){$('feedback').textContent='한도를 입력하세요.';return}
- }
- const summary=member_ids.length+'명 · '+engines[engine]+' · '+label(setting);
+ const changes=collect($('batchRows'),$('feedback'),true);
+ if(!changes||!Object.keys(changes).length)return;
+ const summary=member_ids.length+'명 · '+Object.entries(changes).map(([k,p])=>engines[k]+' '+(p.mode==='INHERIT'?'전체 따름':label(p))).join(' / ');
  if(!confirm(summary+' 설정을 적용할까요?'))return;
  busy=true;mark();$('feedback').textContent='저장 중…';
  try{
-  const req=fetch(api,{method:'POST',headers:{'Content-Type':'application/json','X-GM-Builder-Admin-Password':$('batchPassword').value},body:JSON.stringify({member_ids,engine,setting})});
+  const req=fetch(api,{method:'POST',headers:{'Content-Type':'application/json','X-GM-Builder-Admin-Password':$('batchPassword').value},body:JSON.stringify({member_ids,changes})});
   $('batchPassword').value='';const r=await req;
   if(!r.ok||(await r.json()).count!==member_ids.length)throw Error();
   if(member_ids.includes(current))$('member').oninput();
   await loadPage(page);$('feedback').textContent=summary+' 적용 완료';
  }catch(err){$('feedback').textContent='저장 실패 · 관리자 인증과 회원 목록을 확인하세요.'}
- finally{busy=false;mark()}
+ finally{$('batchPassword').value='';busy=false;mark()}
 };
 loadPage(1);
 </script></html>

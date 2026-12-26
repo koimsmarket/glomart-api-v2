@@ -4,10 +4,13 @@ const schema=require('fs').readFileSync(require.resolve('../../migrations/171_gu
 const engines=['offline','online','advanced'];
 const admin='/api/gm/builder/guppy-translation';
 let ready;
-function rowsFor(input){
- if(!input||Object.keys(input).length!==3)return null;
+function rowsFor(input,partial=false){
+ if(!input||typeof input!=='object'||Array.isArray(input))return null;
+ const keys=Object.keys(input);
+ if(!keys.length||keys.some(k=>!engines.includes(k))||(!partial&&keys.length!==engines.length))return null;
  const rows=[];
  for(const engine of engines){
+  if(!keys.includes(engine))continue;
   const p=input[engine];
   if(!p||!['INHERIT','FREE','OFF','CONDITION'].includes(p.mode))return null;
   const limits=[p.minutes_limit??null,p.tokens_limit??null];
@@ -50,21 +53,27 @@ async function listMembers(db,query,res){
 async function batchUpdate(db,body,res){
  const {member_ids:ids,engine,setting}=body;
  if(!Array.isArray(ids)||!ids.length||ids.length>1000||new Set(ids).size!==ids.length||
-    ids.some(id=>typeof id!=='string'||!id.trim()||id.length>128)||!engines.includes(engine))return res.sendStatus(400);
- const rows=rowsFor({...Object.fromEntries(engines.map(k=>[k,{mode:'INHERIT'}])),[engine]:setting});
+    ids.some(id=>typeof id!=='string'||!id.trim()||id.length>128))return res.sendStatus(400);
+ const legacy=body.changes===undefined;
+ if(!legacy&&(engine!==undefined||setting!==undefined))return res.sendStatus(400);
+ const changes=legacy?{[engine]:setting}:body.changes;
+ const rows=rowsFor(changes,true);
  if(!rows)return res.sendStatus(400);
  const client=await db.connect();
  try{
   await client.query('BEGIN');
   const locked=await client.query('SELECT member_id FROM gm_member WHERE member_id=ANY($1::text[]) ORDER BY member_id FOR UPDATE',[ids]);
   if(locked.rows.length!==ids.length){await client.query('ROLLBACK');return res.sendStatus(409);}
-  if(!rows.length)await client.query('DELETE FROM gm_guppy_translation_policy WHERE member_id=ANY($1::text[]) AND engine=$2',[ids,engine]);
-  else await client.query(`INSERT INTO gm_guppy_translation_policy(member_id,engine,mode,minutes_limit,tokens_limit)
+  for(const engine of Object.keys(changes)){
+   const row=rows.find(r=>r[0]===engine);
+   if(!row)await client.query('DELETE FROM gm_guppy_translation_policy WHERE member_id=ANY($1::text[]) AND engine=$2',[ids,engine]);
+   else await client.query(`INSERT INTO gm_guppy_translation_policy(member_id,engine,mode,minutes_limit,tokens_limit)
    SELECT id,$2,$3,$4,$5 FROM unnest($1::text[]) AS u(id)
    ON CONFLICT(member_id,engine) DO UPDATE SET mode=excluded.mode,minutes_limit=excluded.minutes_limit,
-   tokens_limit=excluded.tokens_limit,updated_at=now()`,[ids,...rows[0]]);
+   tokens_limit=excluded.tokens_limit,updated_at=now()`,[ids,...row]);
+  }
   await client.query('COMMIT');
-  return res.json({ok:true,count:ids.length,engine,mode:setting.mode});
+  return res.json({ok:true,count:ids.length,...(legacy?{engine,mode:setting.mode}:{engines:Object.keys(changes)})});
  }catch(e){await client.query('ROLLBACK');throw e;}
  finally{client.release();}
 }
