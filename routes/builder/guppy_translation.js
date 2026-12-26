@@ -21,6 +21,46 @@ async function read(db,id){
  const {rows}=await db.query('SELECT engine,mode,minutes_limit,tokens_limit FROM gm_guppy_translation_policy WHERE member_id=$1',[id]);
  return Object.fromEntries(rows.map(r=>[r.engine,r]));
 }
+async function listMembers(db,query,res){
+ const prefix=String(query.prefix||'').trim(),size=Number(query.size??100),page=Number(query.page??1);
+ if(prefix.length>128||!Number.isInteger(size)||size<100||size>1000||size%100||
+    !Number.isInteger(page)||page<1||page>10000000)return res.sendStatus(400);
+ // Prefix is literal, including underscores and percent signs in IDs.
+ const result=await db.query(`WITH matched AS (
+   SELECT member_id FROM gm_member
+   WHERE left(lower(member_id),length(lower($1::text)))=lower($1::text)
+ ), batch AS (
+   SELECT member_id FROM matched ORDER BY lower(member_id),member_id LIMIT $2 OFFSET $3
+ )
+ SELECT (SELECT count(*)::int FROM matched) AS total,b.member_id,
+   (SELECT json_object_agg(engine,json_build_object('mode',mode,'minutes_limit',minutes_limit,'tokens_limit',tokens_limit))
+    FROM gm_guppy_translation_policy p WHERE p.member_id=b.member_id) AS policy
+ FROM (SELECT 1) seed LEFT JOIN batch b ON true ORDER BY lower(b.member_id),b.member_id`,
+ [prefix,size,(page-1)*size]);
+ const items=result.rows.filter(r=>r.member_id!=null).map(r=>({member_id:r.member_id,policy:r.policy||{}}));
+ return res.json({ok:true,page,size,total:result.rows[0].total,items});
+}
+async function batchUpdate(db,body,res){
+ const {member_ids:ids,engine,setting}=body;
+ if(!Array.isArray(ids)||!ids.length||ids.length>1000||new Set(ids).size!==ids.length||
+    ids.some(id=>typeof id!=='string'||!id.trim()||id.length>128)||!engines.includes(engine))return res.sendStatus(400);
+ const rows=rowsFor({...Object.fromEntries(engines.map(k=>[k,{mode:'INHERIT'}])),[engine]:setting});
+ if(!rows)return res.sendStatus(400);
+ const client=await db.connect();
+ try{
+  await client.query('BEGIN');
+  const locked=await client.query('SELECT member_id FROM gm_member WHERE member_id=ANY($1::text[]) ORDER BY member_id FOR UPDATE',[ids]);
+  if(locked.rows.length!==ids.length){await client.query('ROLLBACK');return res.sendStatus(409);}
+  if(!rows.length)await client.query('DELETE FROM gm_guppy_translation_policy WHERE member_id=ANY($1::text[]) AND engine=$2',[ids,engine]);
+  else await client.query(`INSERT INTO gm_guppy_translation_policy(member_id,engine,mode,minutes_limit,tokens_limit)
+   SELECT id,$2,$3,$4,$5 FROM unnest($1::text[]) AS u(id)
+   ON CONFLICT(member_id,engine) DO UPDATE SET mode=excluded.mode,minutes_limit=excluded.minutes_limit,
+   tokens_limit=excluded.tokens_limit,updated_at=now()`,[ids,...rows[0]]);
+  await client.query('COMMIT');
+  return res.json({ok:true,count:ids.length,engine,mode:setting.mode});
+ }catch(e){await client.query('ROLLBACK');throw e;}
+ finally{client.release();}
+}
 async function handle(req,res,member){
  res.set('Cache-Control','no-store');
  const db=req.app.locals.pool;
@@ -34,6 +74,10 @@ async function handle(req,res,member){
   const j=r.ok&&await r.json();
   if(!j||j.ok!==true||!j.member_id||(id&&j.member_id!==id))return res.sendStatus(403);
   id=j.member_id;
+ }
+ if(!member&&(req.query.list==='1'||req.body?.member_ids!==undefined)){
+  if(!ready)ready=db.query(schema).catch(e=>{ready=null;throw e;});
+  return req.method==='POST'?batchUpdate(db,req.body||{},res):listMembers(db,req.query,res);
  }
  if(!id||id.length>128)return res.sendStatus(400);
  const save=!member&&req.method==='POST';
