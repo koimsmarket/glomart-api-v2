@@ -26,4 +26,11 @@ test('business host isolation, application compatibility and operator resources'
   assert.equal((await query(path,'POST')).code,202);
   assert.equal((await query(path,'POST',host,'https://another.example')).code,403);
  }
+ const m='mng.glomart.kr';
+ assert.equal((await query('/','GET',m)).headers.location,'/gm_data_builder.html');
+ assert.equal((await query('/gm_data_builder.html','GET',m)).headers.location,'/gm-admin-auth/login');
+ assert.equal((await query('/gm-admin-auth/login','GET',m)).code,202);
+ assert.equal((await query('/api/shop-translation/list','POST',m)).code,401);
+ assert.equal((await query('/api/dispatch/identity','POST',m)).code,401);
+ assert.equal((await query('/public/gm_data_builder.html','GET',m)).code,302);
 });

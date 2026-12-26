@@ -16,6 +16,19 @@ const actions = new Set([
 ]);
 module.exports = function businessPortal(req,res,next){
   const hostname = String(req.get('host')||'').toLowerCase().replace(/:\d+$/,'').replace(/\.$/,'');
+  if(hostname==='mng.glomart.kr'){
+    res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
+      'X-Frame-Options':'SAMEORIGIN','Content-Security-Policy':"frame-ancestors 'self'; base-uri 'self'"});
+    if(req.path==='/' && ['GET','HEAD'].includes(req.method))return res.redirect('/gm_data_builder.html');
+    if(req.path==='/gm-admin-auth/login' && ['GET','POST'].includes(req.method))return next();
+    const gate=require('./admin_session_gate');
+    if(!gate.valid(req)){
+      if(req.method==='GET' && !req.path.startsWith('/api/') && req.accepts('html'))return res.redirect('/gm-admin-auth/login');
+      return res.status(401).json({error:'ADMIN_LOGIN_REQUIRED'});
+    }
+    if(!['GET','HEAD'].includes(req.method) && !gate.sameOrigin(req))return res.sendStatus(403);
+    return next();
+  }
   if(hostname!=='biz.glomart.kr')return next();
   res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
     'X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://translate.googleapis.com; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"});
