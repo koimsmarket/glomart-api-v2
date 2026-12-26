@@ -48,6 +48,18 @@ async function watchAssigned({order,profile:p,center}){
  return show(order+' · 배정 대기 만료');
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+ if(msg.cardTax&&sender.id===chrome.runtime.id&&sender.tab&&sender.frameId===0&&sender.origin==='https://payment.coupang.com'){
+  const u=new URL(sender.url),{vendor,taxable,nonTaxable,vat,total}=msg.cardTax;
+  if(u.pathname!=='/v2/card-receipt/view'||u.searchParams.getAll('orderId').join(',')!==vendor||u.searchParams.getAll('cancel').join(',')!=='false')return false;
+  serial(async()=>{
+   const tabs=await chrome.tabs.query({url:site+'/dispatch/*'});
+   if(!tabs.length)return false;
+   const jobs=await inject(tabs[0].id,request,'cardJobs',{});
+   if(!jobs.vendors?.includes(vendor))return false;
+   const r=await inject(tabs[0].id,request,'cardTax',{vendor,taxable,nonTaxable,vat,total});
+   return r.vendor===vendor&&r.total===total;
+  }).then(respond,()=>respond(false));return true;
+ }
  if(msg.addressOnly&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
   if(watching){respond('다른 작업 진행 중');return false;}
   watching=true;

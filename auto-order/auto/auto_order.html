@@ -259,7 +259,7 @@
           '<td>판매 '+esc(x.sales_shop||'미지정')+'<br>배정 '+esc(x.assigned_shop||'미배정')+'<br>대금 '+esc(x.payer_shop||'미확정')+(x.payer_shop&&!x.payer_confirmed_at?' (확인 중)':'')+'<br>담당 '+esc(x.admin_id||'-')+'</td>'+
           '<td>'+esc(x.mall_account_id||'-')+'</td>'+
           '<td>'+esc(x.mall_order_no||'-')+'</td>'+
-          '<td class="num">판매 '+won(x.actual_payment_amount)+'<br>발주 '+(x.supplier_cost?won(x.supplier_cost):'미확정')+'</td>'+
+          '<td class="num">판매 '+won(x.actual_payment_amount)+'<br>발주 '+(x.supplier_cost?won(x.supplier_cost):'미확정')+(x.receipt_supply!=null?'<br>카드전표<br>과세 공급가액 '+won(x.receipt_supply)+'<br>비과세 '+won(x.receipt_non_taxable)+'<br>부가세 '+won(x.receipt_vat):'')+'</td>'+
           '<td>'+esc(err||'-')+'</td>'+
           '<td>'+(
             x.work_status==='READY' && x.mall_account_id ? '<span>기존 배정 확인</span>' : x.work_status==='READY' && x.payment_completed_at && ['CPKR','ALKR'].includes(x.mall_code)

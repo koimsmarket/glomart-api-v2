@@ -41,6 +41,12 @@ async function refresh(action,body){
   else add(launcher,'h2','선택한 주문 · '+order+' · '+mall(vendor));
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
   render(view,profiles.length,selected?order:null);
+  if(view.payment){
+   const x=view.payment,isCard=x.preferred==='CARD',key=isCard?x.card_profile:x.money_profile;
+   const note=add($('work'),'p','기본 결제수단 · '+(isCard?x.issuer+' 법인카드 · 끝 '+x.last4+' · 일시불':'쿠페이머니 · 사업자 지출증빙 확인')+
+     (String(key)===String(view.profile.id)?' · 결제는 직접 진행하세요.':' · 연결 프로필이 다릅니다. 결제 전 본사 확인 필요'));
+   $('work').prepend(note);
+  }
   if(!selected)orderList(view.shop);
   $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다. 내 배정 주문에서 대금 부담 확정 여부를 확인하세요.':'';
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}

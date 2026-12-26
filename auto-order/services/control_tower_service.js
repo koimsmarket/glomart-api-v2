@@ -583,7 +583,7 @@ async function listControlTower(pool, opts){
       w.work_type,
       w.work_status,
       w.priority,
-      coalesce(j.member_id,w.admin_id) AS admin_id,j.cost AS supplier_cost,j.state AS dispatch_state,prep.note AS preparation,
+      coalesce(j.member_id,w.admin_id) AS admin_id,j.cost AS supplier_cost,ct.taxable AS receipt_supply,ct.non_taxable AS receipt_non_taxable,ct.vat AS receipt_vat,j.state AS dispatch_state,prep.note AS preparation,
       coalesce(j.shop,d.shop) AS assigned_shop,r.payer_shop,r.confirmed_at AS payer_confirmed_at,
       coalesce(r.sales_shop,t.shop) AS sales_shop,
       w.mall_account_id,
@@ -607,6 +607,7 @@ async function listControlTower(pool, opts){
     LEFT JOIN gm_dispatch_job j ON j.work_id=w.work_id AND j.state<>'RELEASED'
     LEFT JOIN gm_dispatch_auto prep ON prep.job_id=j.id
     LEFT JOIN gm_dispatch_result r ON r.job_id=j.id
+    LEFT JOIN gm_dispatch_card_tax ct ON ct.job_id=j.id AND ct.vendor_no=j.vendor_no AND ct.total=j.cost
     LEFT JOIN gm_order_shop_attribution t ON t.order_no=a.order_no
     LEFT JOIN LATERAL (
       SELECT string_agg(NULLIF(product_name,''),' / ' ORDER BY auto_order_item_id) AS product_names

@@ -13,7 +13,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  CREATE TABLE gm_order_item(order_no text,pi_ii_vi text,mall_code text,product_url text,created_at timestamp);
  CREATE TABLE gm_order(order_no text primary key,member_id text,payment_status text,order_status text,customer_status text,seller_status text,
  receiver_name text,receiver_mobile text,receiver_phone text,receiver_safe_phone text,receiver_zipcode text,receiver_address1 text,receiver_address2 text,delivery_memo text);`);
- for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','164_manual_dispatch','167_dispatch_assignment','167_dispatch_assignment','168_dispatch_auto','168_dispatch_auto'])
+ for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','164_manual_dispatch','167_dispatch_assignment','167_dispatch_assignment','171_dispatch_payment','168_dispatch_auto','168_dispatch_auto'])
   await db.exec(fs.readFileSync('migrations/'+f+'.sql','utf8').replace(/^\uFEFF/,''));
  const grant={member:b.id,shop:'AG000002',kind:'BUSINESS',enabled:true};
  await assert.rejects(call(b,'grant',grant),/권한/);
@@ -160,6 +160,24 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call(operator,'paidImport',paid));
  await assert.rejects(call(admin,'paidImport',{...paid,payer:'AG000002'}));
  await call(admin,'paidImport',paid);
+ const setting={shop:paid.payer,revision:'0',card:String(prof.id),issuer:'하나',last4:'1234',money:String(prof.id),preferred:'CARD'};
+ await assert.rejects(call(operator,'savePayment',setting));
+ await assert.rejects(call(admin,'savePayment',{...setting,card:null}));
+ await assert.rejects(call(admin,'savePayment',{...setting,shop:'AG000002'}));
+ await call(admin,'savePayment',setting);
+ assert.equal((await view()).payment.preferred,'CARD');
+ await assert.rejects(call(admin,'savePayment',setting));
+ await call(admin,'savePayment',{...setting,revision:'1',preferred:'MONEY'});
+ assert.equal((await view()).payment.preferred,'MONEY');
+ assert.ok((await call(operator,'cardJobs')).vendors.includes(paid.vendor));
+ const tax={vendor:paid.vendor,total:21100,taxable:3636,vat:364,nonTaxable:17100};
+ await assert.rejects(call(b,'cardTax',tax));
+ await assert.rejects(call(operator,'cardTax',{...tax,vat:365}));
+ await assert.rejects(call(operator,'cardTax',{...tax,total:21101,nonTaxable:17101}));
+ assert.equal((await call(operator,'cardTax',tax)).order,paidOrder);
+ await call(operator,'cardTax',tax);
+ await assert.rejects(call(operator,'cardTax',{...tax,taxable:3637,vat:363}));
+ assert.equal((await db.query('SELECT * FROM gm_dispatch_card_tax')).rows.length,1);
  await assert.rejects(call(admin,'paidImport',paid));
  const entry=await choose(nextOrder);
  await assert.rejects(call(admin,'paidImport',{...paid,...entry}));

@@ -329,6 +329,7 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/167_dispatch_assignment.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/168_dispatch_auto.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/169_dispatch_fee.sql'),'utf8'));
+  await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/171_dispatch_payment.sql'),'utf8'));
   require('./auto-order/services/dispatch_auto').start(pool);
   console.log('[dispatch] 168 ready');
  }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}

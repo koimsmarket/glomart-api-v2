@@ -11,7 +11,7 @@ const files = new Map([
 const aliases = new Map([['/dispatch','/dispatch/'],['/translation','/shop-translation/'],
   ['/translation/','/shop-translation/'],['/shop-translation','/shop-translation/']]);
 const actions = new Set([
-  ...'login logout identity profiles view orders bind profileEdit profileReconnect profileDelete poll preflight verify claim report done'.split(' ').map(a=>'/api/dispatch/'+a),
+  ...'login logout identity profiles view orders bind profileEdit profileReconnect profileDelete poll preflight verify claim report done bindCheckout receipt cardJobs cardTax'.split(' ').map(a=>'/api/dispatch/'+a),
   ...'login logout info paused error next save'.split(' ').map(a=>'/api/shop-translation/'+a)
 ]);
 module.exports = function businessPortal(req,res,next){

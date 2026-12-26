@@ -70,6 +70,20 @@ async function run(db,actor,action,b={}){
    WHERE t.seller_id=g.member_id AND t.shop=g.shop AND t.seller_kind='business' AND t.effective_at<=now()
    AND NOT EXISTS(SELECT FROM gm_shop_seller_terms z WHERE z.shop=t.shop AND z.effective_at<=now()
    AND (z.effective_at>t.effective_at OR (z.effective_at=t.effective_at AND z.seller_id<>t.seller_id)))))) ORDER BY shop`);
+ if(action==='savePayment'){
+  check(actor.hq);
+  const code=field(b.shop,24);
+  conflict((await payers()).some(x=>x.shop===code));
+  const {card,money,preferred,issuer,last4}=b;
+  check([card,money].every(x=>x===null||typeof x==='string'&&/^[1-9]\d{0,17}$/.test(x))&&
+   (card?['하나','우리','신한','KB국민','BC','삼성','롯데','현대','NH농협','기업','기타'].includes(issuer)&&typeof last4==='string'&&/^\d{4}$/.test(last4):issuer===null&&last4===null)&&
+   (preferred==='CARD'&&card||preferred==='MONEY'&&money||preferred===null&&!money&&!card),'결제수단과 기본값을 확인하세요.',400);
+  for(const pid of new Set([card,money].filter(Boolean)))conflict(await one("SELECT id FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall='CPKR' AND id=$2 FOR SHARE",[code,pid]));
+  const params=[code,card,issuer,last4,money,preferred];
+  if(String(b.revision)==='0')await rows('INSERT INTO gm_dispatch_payment(shop,card_profile,issuer,last4,money_profile,preferred) VALUES($1,$2,$3,$4,$5,$6)',params);
+  else conflict(await one('UPDATE gm_dispatch_payment SET card_profile=$2,issuer=$3,last4=$4,money_profile=$5,preferred=$6,revision=revision+1 WHERE shop=$1 AND revision=$7 RETURNING shop',[...params,b.revision]));
+  await log({shop:code,preferred,card,money});return {};
+ }
  if(action==='payerConfirm'){
   check(actor.hq);
   const evidence=field(b.evidence,160);
@@ -140,6 +154,7 @@ async function run(db,actor,action,b={}){
   check(actor.hq);
   if(action==='admin')return {
    payers:await payers(),
+   payments:await rows('SELECT * FROM gm_dispatch_payment ORDER BY shop'),
    pending:await rows("SELECT r.*,j.vendor_no,j.cost,j.order_no FROM gm_dispatch_result r JOIN gm_dispatch_job j ON j.id=r.job_id WHERE j.state='DONE' AND confirmed_at IS NULL ORDER BY recorded_at"),
    stats:await rows(`SELECT to_char(r.recorded_at AT TIME ZONE 'Asia/Seoul','YYYY-MM') AS month,r.payer_shop,r.operator_id,count(*) AS n,sum(j.cost) AS cost
     FROM gm_dispatch_result r JOIN gm_dispatch_job j ON j.id=r.job_id WHERE j.state='DONE' AND confirmed_at IS NOT NULL
@@ -227,6 +242,29 @@ async function run(db,actor,action,b={}){
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
  const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);
  if(j&&!recovery)check(j.member_id===id&&j.shop===shop&&j.mall===p.mall);
+ if(action==='cardJobs'){
+  check(!actor.hq&&p?.mall==='CPKR');
+  const jobs=await rows("SELECT j.vendor_no FROM gm_dispatch_job j JOIN gm_dispatch_result r ON r.job_id=j.id WHERE j.state='DONE' AND j.mall='CPKR' AND j.profile_id=$1 AND j.shop=$2 AND j.member_id=$3 AND r.payer_shop=$2 AND r.confirmed_at IS NOT NULL ORDER BY j.id DESC LIMIT 1000",[p.id,shop,id]);
+  return {vendors:jobs.map(x=>x.vendor_no)};
+ }
+ if(action==='cardTax'){
+  check(!actor.hq&&p?.mall==='CPKR');
+  const {vendor,taxable,nonTaxable,vat,total}=b;
+  check(typeof vendor==='string'&&/^[1-9]\d{8,24}$/.test(vendor)&&
+    [taxable,nonTaxable,vat,total].every(x=>Number.isSafeInteger(x)&&x>=0&&x<=999999999999)&&
+    total>0&&taxable+nonTaxable+vat===total&&vat<=Math.ceil(taxable/10),'전표 금액을 확인하세요.',400);
+  const done=await one(`SELECT j.id,j.order_no FROM gm_dispatch_job j JOIN gm_dispatch_result r ON r.job_id=j.id
+    JOIN gm_auto_order_work w ON w.work_id=j.work_id JOIN gm_auto_order a ON a.auto_order_no=w.auto_order_no
+    WHERE j.mall='CPKR' AND j.state='DONE' AND j.vendor_no=$1 AND j.profile_id=$2 AND j.member_id=$3
+    AND j.shop=$4 AND r.payer_shop=$4 AND r.confirmed_at IS NOT NULL AND j.cost=$5
+    AND a.mall_order_no=j.vendor_no AND a.order_status='ORDERED' AND a.cancel_status='NONE' AND a.return_status='NONE' AND a.exchange_status='NONE' FOR UPDATE OF j,a`,[vendor,p.id,id,shop,total]);
+  conflict(done);
+  const values=[done.id,vendor,taxable,nonTaxable,vat,total];
+  const inserted=await one('INSERT INTO gm_dispatch_card_tax(job_id,vendor_no,taxable,non_taxable,vat,total) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(job_id) DO NOTHING RETURNING job_id',values);
+  if(inserted)await log({job:done.id});
+  else conflict(await one('SELECT job_id FROM gm_dispatch_card_tax WHERE job_id=$1 AND vendor_no=$2 AND taxable=$3 AND non_taxable=$4 AND vat=$5 AND total=$6',values));
+  return {order:done.order_no,vendor,total};
+ }
  if(action==='poll')return auto.poll(db,actor,p,j,{...b,shop});
  if(action==='preflight'){
   check(p&&p.mall==='CPKR'&&p.login===b.login&&String(p.id)===String(b.profile)&&b.confirmed===true,'연결된 쿠팡 계정 확인 필요',409);
@@ -238,6 +276,7 @@ async function run(db,actor,action,b={}){
  }
  if(action==='view'){
   const result={id,shop,profile:p,job:j,queue:[],shopRunner:g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')};
+  if(p?.mall==='CPKR')result.payment=await one('SELECT preferred,card_profile,money_profile,issuer,last4 FROM gm_dispatch_payment WHERE shop=$1 AND preferred IS NOT NULL',[shop]);
   if(j)result.salesShop=(await one("SELECT shop FROM gm_order_shop_attribution WHERE order_no=$1 AND state='assigned'",[j.order_no]))?.shop;
   if(b.order){
    const order=field(b.order);
