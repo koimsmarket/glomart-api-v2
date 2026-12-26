@@ -14,6 +14,7 @@ const express = require('express');
 const router = express.Router();
 // Human-initiated table changes/exports are protected before any leaf router.
 router.use(require('./admin_reauth').requireBuilderReauth);
+router.use(require('./guppy_translation'));
 const runs=require('./runs');
 router.post('/api/gm/builder/runs/start',runs.start);
 // Separate capability endpoint. Does not inherit or renew an administrator session.

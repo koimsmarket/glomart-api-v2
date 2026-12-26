@@ -15,6 +15,7 @@ function protectedOperation(req) {
     path === '/api/gm/builder/cafe24-member-export'
   );
   if (method !== 'POST') return false;
+  if (/^\/api\/gm\/builder\/guppy-translation\/?$/i.test(path)) return true;
   if (/^\/api\/gm\/builder\/main-display\/?$/i.test(path)) return true;
   if (/^\/api\/gm\/builder\/runs\/start\/?$/i.test(path)) return !['dynamic','dictionary','category','continuous'].includes(req.body?.type);
   if (/^\/api\/gm\/builder\/config\/smartfit-translation\/pc-(next|save)$/.test(path)) return true;

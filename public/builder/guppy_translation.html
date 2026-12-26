@@ -1,0 +1,65 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Guppy 회원별 번역 설정</title>
+<style>
+body{margin:4vw auto;max-width:840px;padding:14px;font:16px/1.6 system-ui;color:#192f48;background:#f4f7fb}
+section,fieldset{background:white;border:1px solid #ccd7e2;border-radius:10px;padding:16px;margin:14px 0}
+label{display:inline-grid;margin:4px;font-size:14px}input,select,button{font:inherit;padding:9px;border:1px solid #abc;border-radius:6px;max-width:80vw}
+button{background:#135ba5;color:white;cursor:pointer}button:disabled{opacity:.5}input[type=number]{width:130px}
+legend{font-weight:bold}output{display:block;font-weight:bold;color:#095680}h1{font-size:24px}
+</style>
+<h1>Guppy 회원별 번역 설정</h1>
+<section>일반 번역과 번역통화에 함께 적용됩니다. <b>Free는 전체 설정이 Off여도 허용</b>하고, Off는 전체 설정이 켜져 있어도 차단합니다. 전체 설정을 따르려면 ‘전체 따름’을 선택하세요.
+<p>Condition은 분과 토큰 중 하나 이상 입력하세요. 사용량 집계 연결 전에는 저장 후 사용이 차단됩니다. 고급 번역은 설정만 저장됩니다.</p>
+<form id="lookup"><label>회원 ID<input id="member" required maxlength="128"></label> <button>조회</button></form>
+<output id="status" aria-live="polite"></output></section>
+<form id="edit" hidden>
+<h2 id="name"></h2><div id="rows"></div>
+<label>관리자 비밀번호<input type="password" id="password" required autocomplete="current-password"></label>
+<button id="save">회원 설정 저장</button><output id="result" aria-live="polite"></output>
+</form>
+<script>
+const $=id=>document.getElementById(id),api='/api/gm/builder/guppy-translation';
+const engines={offline:'오프라인',online:'온라인',advanced:'고급'};
+let current='',version=0;
+for(const [key,label] of Object.entries(engines)){
+ const box=document.createElement('fieldset');
+ box.innerHTML='<legend>'+label+'</legend><label>사용 정책<select><option value="INHERIT">전체 따름</option><option value="OFF">Off</option><option value="FREE">Free</option><option value="CONDITION">Condition</option></select></label> <label>시간 한도(분)<input type="number" min="1" max="2147483647"></label> <label>토큰 한도<input type="number" min="1" max="2147483647"></label>';
+ box.id=key;
+ box.onchange=()=>{for(const i of box.querySelectorAll('input'))i.disabled=box.querySelector('select').value!=='CONDITION'};
+ $('rows').append(box);
+}
+$('member').oninput=()=>{version++;current='';$('edit').hidden=true;$('password').value='';$('status').textContent=''};
+$('lookup').onsubmit=async e=>{
+ e.preventDefault();$('member').oninput();const v=version;
+ $('status').textContent='조회 중…';
+ try{
+ const r=await fetch(api+'?member_id='+encodeURIComponent($('member').value.trim()),{cache:'no-store'});
+ if(!r.ok)throw Error(r.status===404?'등록되지 않은 회원입니다.':'조회 실패 · 관리자 로그인을 확인하세요.');
+ const j=await r.json();if(v!==version||!j.ok)return;
+ for(const k in engines){
+ const row=j.policy[k]||{},box=$(k),inputs=box.querySelectorAll('input');
+ box.querySelector('select').value=row.mode||'INHERIT';
+ inputs[0].value=row.minutes_limit??'';inputs[1].value=row.tokens_limit??'';box.onchange();
+ }
+ current=j.member_id;$('name').textContent=current;$('edit').hidden=false;$('status').textContent=$('result').textContent='';
+ }catch(err){if(v===version)$('status').textContent=err.message}
+};
+$('edit').onsubmit=async e=>{
+ e.preventDefault();if(!current)return;
+ const policy={},v=version;
+ for(const k in engines){
+ const mode=$(k).querySelector('select').value;
+ const [minutes_limit,tokens_limit]=Array.from($(k).querySelectorAll('input'),i=>i.disabled||!i.value?null:Number(i.value));
+ if(mode==='CONDITION'&&!minutes_limit&&!tokens_limit){$('result').textContent=engines[k]+' 한도를 입력하세요.';return}
+ policy[k]={mode,minutes_limit,tokens_limit};
+ }
+ $('save').disabled=true;$('result').textContent='저장 중…';
+ try{
+ const req=fetch(api,{method:'POST',headers:{'Content-Type':'application/json','X-GM-Builder-Admin-Password':$('password').value},body:JSON.stringify({member_id:current,policy})});
+ $('password').value='';
+ const r=await req;if(!r.ok||!(await r.json()).ok)throw Error();
+ if(v===version)$('result').textContent=current+' 설정 저장 완료';
+ }catch(err){if(v===version)$('result').textContent='저장 실패 · 관리자 인증과 입력값을 확인하세요.'}
+ finally{$('save').disabled=false;$('password').value=''}
+};
+</script></html>
