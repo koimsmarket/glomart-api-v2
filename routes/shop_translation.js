@@ -9,6 +9,7 @@ const dynamic=require('../services/product/dynamic_translation');
 const cookie='__Host-gmTranslator';
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const options={httpOnly:true,sameSite:'strict',secure:true,path:'/'};
+const persistent={...options,maxAge:400*86400000};
 const limits=new Map();
 setInterval(()=>{for(const [k,v] of limits)if(v.until<Date.now())limits.delete(k);},60000).unref();
 const eligible=`FROM gm_shop_translation g JOIN (${shop.owners}) o USING(shop,member_id)
@@ -37,23 +38,30 @@ router.post('/:action',async(req,res)=>{
    if(rows.length>1)return fail(400,'여러 샵이 등록되어 있습니다. 샵 코드를 입력하세요.');
    const token=randomBytes(32).toString('hex');
    const created=await pool.query(`INSERT INTO gm_shop_translator(shop,device,worker,digest,expires)
-     SELECT g.shop,$2,$3,$4,now()+interval '365 days' ${eligible}
+     SELECT g.shop,$2,$3,$4,'infinity'::timestamptz ${eligible}
      WHERE g.shop=$1 AND g.member_id=$5 AND $2=ANY(g.devices) AND m.password_hash=$6 FOR SHARE OF g
-     ON CONFLICT(shop,device) DO UPDATE SET worker=excluded.worker,digest=excluded.digest,expires=excluded.expires,
+     ON CONFLICT(shop,device) DO UPDATE SET worker=excluded.worker,digest=excluded.digest,expires=excluded.expires,cookie_refreshed_at=now(),
       seen=now(),state='ready',next_poll=NULL`,[r.shop,b.device,randomUUID(),digest(token),b.member,r.password_hash]);
    if(!created.rowCount)return fail(403,'승인 정보를 다시 확인하세요.');
-   res.cookie(cookie,token,{...options,maxAge:365*86400000});
+   res.cookie(cookie,token,persistent);
    return res.json({shop:r.shop,roles:r.roles,device:b.device});
   }
-  const hash=digest((req.headers.cookie||'').match(/(?:^|; *)__Host-gmTranslator=([0-9a-f]{64})(?:;|$)/)?.[1]||'');
+  const token=(req.headers.cookie||'').match(/(?:^|; *)__Host-gmTranslator=([0-9a-f]{64})(?:;|$)/)?.[1]||'';
+  const hash=digest(token);
   if(action==='logout'){
    await pool.query('DELETE FROM gm_shop_translator WHERE digest=$1',[hash]);
    res.clearCookie(cookie,options);return res.json({});
   }
-  const {rows:[w]}=await pool.query(`SELECT w.worker,g.shop,g.roles,w.device,w.state ${eligible}
+  const {rows:[w]}=await pool.query(`SELECT w.worker,g.shop,g.roles,w.device,w.state,
+   (w.cookie_refreshed_at IS NULL OR w.cookie_refreshed_at<=now()-interval '1 day') AS renew ${eligible}
    JOIN gm_shop_translator w ON w.shop=g.shop AND w.device=ANY(g.devices)
    WHERE w.digest=$1 AND w.expires>now() AND m.password_hash IS NOT NULL`,[hash]);
   if(!w)return fail(401,'기기 로그인이 필요합니다.');
+  if(w.renew){
+   const refreshed=await pool.query('UPDATE gm_shop_translator SET cookie_refreshed_at=now() WHERE worker=$1 AND digest=$2',[w.worker,hash]);
+   if(!refreshed.rowCount)return fail(401,'기기 로그인이 필요합니다.');
+   res.cookie(cookie,token,persistent);
+  }
   const mark=async state=>pool.query('UPDATE gm_shop_translator SET seen=now(),state=$2 WHERE worker=$1',[w.worker,state]);
   if(action==='info')return res.json({shop:w.shop,device:w.device,roles:w.roles});
   if(['paused','error'].includes(action)){await mark(action);return res.json({});}

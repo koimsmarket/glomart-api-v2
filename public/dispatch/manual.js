@@ -8,7 +8,16 @@ function btn(root,text,fn,danger=false){
 }
 let busy=false;
 async function api(action,body={}){
- const r=await fetch('/api/dispatch/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});
+ const waiting=action==='poll'&&!body.stop;
+ let r;
+ try{
+  r=await fetch('/api/dispatch/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store',
+   ...(waiting?{signal:AbortSignal.timeout(30000)}:{})});
+ }catch(e){
+  if(waiting&&['TypeError','TimeoutError','AbortError'].includes(e.name))return {retryWait:true};
+  throw e;
+ }
+ if(waiting&&[502,503,504].includes(r.status))return {retryWait:true};
  if(r.status===401){$('auth').hidden=false;$('work').replaceChildren();}
  const data=await r.json();
  if(!r.ok)throw Error(data.error||'로그인과 권한을 확인하세요.');
@@ -295,6 +304,10 @@ function autoControls(root,p,shopRunner){
   checking=true;
   try{
    const data=await api('poll',args);
+   if(data.retryWait){
+    if(controls.isConnected&&armed===key)line.textContent='연결 대기 중 · 15초마다 주문 대기 상태를 다시 확인합니다.';
+    return;
+   }
    if(data.disabled){armed=null;line.textContent='본사 자동발주 중지';draw();return;}
    if(data.jobId){
     if(armed!==key){await refresh();return;}

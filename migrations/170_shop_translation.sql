@@ -18,3 +18,7 @@ ALTER TABLE gm_shop_translator
  ADD COLUMN IF NOT EXISTS dynamic_saved bigint NOT NULL DEFAULT 0,
  ADD COLUMN IF NOT EXISTS last_dynamic_poll timestamptz,
  ADD COLUMN IF NOT EXISTS last_fill_poll timestamptz;
+ALTER TABLE gm_shop_translator ADD COLUMN IF NOT EXISTS cookie_refreshed_at timestamptz DEFAULT now();
+-- Preserve revocation and never restore an expired credential.
+UPDATE gm_shop_translator SET expires='infinity',cookie_refreshed_at=NULL
+ WHERE isfinite(expires) AND expires>now();

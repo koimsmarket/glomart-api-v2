@@ -62,6 +62,10 @@ test('isolated PostgreSQL business and translation flow',{skip:!process.env.SHOP
  const login=device=>call('login',{member:'test',password:pass,device,consent:true});
  const pc=await login('pc'),mobile=await login('mobile');
  assert.ok(pc.key&&mobile.key);
+ await pg.exec("UPDATE gm_shop_translator SET cookie_refreshed_at=now()-interval '5 years' WHERE device='pc'");
+ assert.equal((await call('info',{},pc.key)).key,pc.key);
+ assert.equal((await call('info',{},pc.key)).key,undefined);
+ assert.equal((await pg.query("SELECT count(*)::int AS n FROM gm_shop_translator WHERE isfinite(expires)")).rows[0].n,0);
  assert.equal((await call('list',{},pc.key)).code,403);
  const {task}=await call('next',{},pc.key);
  assert.equal(task.text,'상품');

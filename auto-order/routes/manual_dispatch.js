@@ -4,7 +4,7 @@ const router=require('express').Router();
 const {valid,sameOrigin}=require('../../routes/admin_session_gate');
 const {gmVerifyHash}=require('../../routes/GM_MEMBER_PASSWORD');
 const {run,grant,check}=require('../services/manual_dispatch');
-const sessions=new Map(),limits=new Map();
+const cookieSeconds=400*86400,limits=new Map();
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const secret=()=>crypto.randomBytes(32).toString('hex');
 const cookie=(req,name)=>String(req.headers.cookie||'').match(new RegExp('(?:^|; *)__Host-gmd_'+name+'=([0-9a-f]{64})(?:;|$)'))?.[1];
@@ -12,20 +12,20 @@ function set(res,name,value,seconds){
  res.cookie('__Host-gmd_'+name,value,{httpOnly:true,secure:true,sameSite:'strict',path:'/',maxAge:seconds*1000});
 }
 setInterval(()=>{
- for(const map of [sessions,limits])for(const [k,v] of map)if(v.exp<Date.now())map.delete(k);
+ for(const [k,v] of limits)if(v.exp<Date.now())limits.delete(k);
 },60000).unref();
 router.post('/:action',async(req,res)=>{
  res.set('Cache-Control','no-store');
  if(!sameOrigin(req)||!req.is('application/json'))return res.sendStatus(403);
  const action=req.params.action,b=req.body||{},pool=req.app.locals.pool;
- const key=hash(cookie(req,'session')||'');
+ const tokenCookie=cookie(req,'session'),browserCookie=cookie(req,'browser');
  let db;
  try{
   if(action==='logout'){
-   sessions.delete(key);set(res,'session','',0);
+   if(tokenCookie)await pool.query('DELETE FROM gm_dispatch_session WHERE digest=$1',[hash(tokenCookie)]);
+   set(res,'session','',0);
    return res.json({ok:true});
   }
-  let s=sessions.get(key);
   // A valid HQ cookie never substitutes for an operator login.
   if(['priceNotice','payerConfirm','policy','selection','assign','admin','grant','disable','release','reconcile','paidImport','savePayment'].includes(action)){
    check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
@@ -44,33 +44,48 @@ router.post('/:action',async(req,res)=>{
    const row=(await pool.query(`SELECT password_hash FROM gm_member JOIN gm_dispatch_grant USING(member_id)
      WHERE member_id=$1 AND enabled`,[b.member])).rows[0];
    check(row?.password_hash&&await gmVerifyHash(b.password,row.password_hash),'발주 권한 또는 로그인 정보를 확인하세요.',401);
-   const granted=await grant(pool,b.member);
-   limits.delete(ip);sessions.delete(key);
-   const token=secret();
-   sessions.set(hash(token),{id:b.member,loginAt:now,version:String(granted.changed_at),exp:now+3600000});
-   set(res,'session',token,3600);
+   const token=secret(),browser=browserCookie||secret();
+   db=await pool.connect();
+   await db.query('BEGIN');
+   await grant(db,b.member);
+   // Rotate this profile only. Keep PostgreSQL precision for the grant version.
+   const saved=await db.query(`INSERT INTO gm_dispatch_session
+     (digest,browser_hash,member_id,grant_version)
+     SELECT $1,$2,g.member_id,g.changed_at
+     FROM gm_dispatch_grant g JOIN gm_member m USING(member_id)
+     WHERE g.member_id=$3 AND g.enabled AND m.password_hash=$4
+     ON CONFLICT(browser_hash) DO UPDATE SET digest=excluded.digest,member_id=excluded.member_id,
+       grant_version=excluded.grant_version,login_at=excluded.login_at,cookie_refreshed_at=now()
+     RETURNING member_id`,[hash(token),hash(browser),b.member,row.password_hash]);
+   check(saved.rows.length===1,'로그인 정보를 다시 확인하세요.',401);
+   await db.query('COMMIT');
+   limits.delete(ip);
+   set(res,'browser',browser,cookieSeconds);
+   set(res,'session',token,cookieSeconds);
    return res.json({ok:true});
   }
-  if(s?.exp<=Date.now())s=null;
-  if(!s && cookie(req,'session')){set(res,'session','',0);check(false,'발주 세션이 만료됐습니다. 다시 로그인하세요.',401);}
-  const id=s?.id;
-  check(id,'로그인이 필요합니다.',401);
-  let browser=cookie(req,'browser');
-  if(!browser){
-   check(['identity','view'].includes(action),'현재 브라우저 등록을 확인하세요.',403);
-   browser=secret();set(res,'browser',browser,31536000);
+  check(tokenCookie&&browserCookie,'로그인이 필요합니다.',401);
+  const browserHash=hash(browserCookie);
+  const s=(await pool.query(`SELECT s.member_id AS id,g.changed_at,
+     s.cookie_refreshed_at<=now()-interval '1 day' AS renew,
+     s.login_at>now()-interval '10 minutes' AS recent
+     FROM gm_dispatch_session s JOIN gm_dispatch_grant g USING(member_id)
+     WHERE s.digest=$1 AND s.browser_hash=$2
+       AND g.enabled AND g.changed_at=s.grant_version`,[hash(tokenCookie),browserHash])).rows[0];
+  check(s,'발주 세션이 만료됐거나 권한이 변경됐습니다. 다시 로그인하세요.',401);
+  // Only refresh browser storage. Never renew the recent-password check.
+  if(s.renew){
+   const refreshed=await pool.query('UPDATE gm_dispatch_session SET cookie_refreshed_at=now() WHERE digest=$1 RETURNING member_id',[hash(tokenCookie)]);
+   check(refreshed.rows.length,'다시 로그인하세요.',401);
+   set(res,'browser',browserCookie,cookieSeconds);
+   set(res,'session',tokenCookie,cookieSeconds);
   }
-  const actor={id,version:s?.version,hq:false,browser:hash(browser),
-   recentLogin:Date.now()-s.loginAt<600000};
-  if(action==='identity')return res.json({ok:true,id,hq:actor.hq,operator:!!s});
+  const actor={id:s.id,version:String(s.changed_at),hq:false,browser:browserHash,recentLogin:s.recent};
+  if(action==='identity')return res.json({ok:true,id:s.id,hq:false,operator:true});
   db=await pool.connect();
   await db.query('BEGIN');
   const data=await run(db,actor,action,b);
   await db.query('COMMIT');
-  if(action==='poll'&&!b.stop&&!data.disabled&&sessions.get(key)===s&&s.exp>Date.now()&&s.exp<Date.now()+1800000){
-   s.exp=Date.now()+3600000;
-   set(res,'session',cookie(req,'session'),3600);
-  }
   return res.json({...data,ok:true});
  }catch(e){
   if(db)await db.query('ROLLBACK').catch(()=>{});
