@@ -22,7 +22,7 @@ test('business host isolation, application compatibility and operator resources'
   assert.equal((await query(path,'GET','app.example')).code,202);
  }
  for(const path of ['/api/dispatch/admin','/api/dispatch/grant','/api/shop-translation/configure','/api/shop-translation/list'])assert.equal((await query(path,'POST')).code,404);
- for(const path of ['/api/dispatch/identity','/api/shop-translation/next']){
+ for(const path of ['/api/dispatch/identity','/api/dispatch/profileReconnect','/api/shop-translation/next']){
   assert.equal((await query(path,'POST')).code,202);
   assert.equal((await query(path,'POST',host,'https://another.example')).code,403);
  }
