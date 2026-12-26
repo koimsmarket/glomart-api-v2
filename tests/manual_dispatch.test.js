@@ -77,6 +77,17 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  assert.deepEqual((await call(h,'view',{...sel,order:'b'})).queue,[]);
  await assert.rejects(call(h,'claim',{...p,...sel}),/작업/);
  await call(h,'claim',p);
+ const reconnect=async actor=>({confirmed:true,id:'1',before:(await call(actor,'profiles')).profiles[0]});
+ const move=await reconnect(h),fresh={...operator,browser:'biz',recentLogin:true};
+ await assert.rejects(call({...fresh,recentLogin:false},'profileReconnect',move),/로그인/);
+ await assert.rejects(call({...b,recentLogin:true},'profileReconnect',move),/본인/);
+ await assert.rejects(call({...fresh,browser:b.browser},'profileReconnect',move),/이미/);
+ const jobBefore=(await view()).job.id;
+ await call(fresh,'profileReconnect',move);
+ assert.ok(!(await view()).profile);
+ assert.equal((await call(fresh,'view')).job.id,jobBefore);
+ await assert.rejects(call({...h,recentLogin:true},'profileReconnect',move),/작업/);
+ await call({...operator,recentLogin:true},'profileReconnect',await reconnect(fresh));
  await assert.rejects(choose('a'),/배정할 수/);
  await assert.rejects(call(h,'view',sel),/진행 중/);
  const all=await call(h,'orders',{shop:'AG000002'});
@@ -118,6 +129,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call(h,'verify',finish),/작업/);
  await db.exec("UPDATE gm_order SET customer_status=NULL WHERE order_no='a'");
  await call(h,'verify',finish);
+ await assert.rejects(call(fresh,'profileReconnect',await reconnect(h)),/결제 상태/);
  await assert.rejects(call(h,'profileEdit',{...correction,before:change.before}),/결제 결과/);
  await call(h,'done',finish);
  await assert.rejects(call(h,'done',finish),/작업/);

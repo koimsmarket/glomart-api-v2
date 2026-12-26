@@ -177,7 +177,20 @@ async function run(db,actor,action,b={}){
   await log({shop,profile:before.id,before,after,job:active?.id,noPurchase:!!active});
   return {};
  }
- if(action==='profiles')return {profiles:await rows('SELECT id,pc,profile,mall,login FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND member_id=$2 ORDER BY id',[shop,id])};
+ if(action==='profileReconnect'){
+  check(actor.recentLogin===true,'재연결하려면 발주 로그아웃 후 다시 로그인하세요.',403);
+  check(actor.browser && b.confirmed===true && /^[1-9][0-9]{0,17}$/.test(String(b.id)),'연결할 프로필을 확인하세요.',400);
+  const target=await one('SELECT id,mall,login,pc,profile,xmin::text AS revision FROM gm_dispatch_profile WHERE enabled AND id=$1 AND member_id=$2 AND shop=$3 FOR UPDATE',[b.id,id,shop]);
+  check(target,'본인의 등록 프로필만 연결할 수 있습니다.');
+  conflict(['revision','mall','login','pc','profile'].every(k=>target[k]===b.before?.[k]));
+  check(!await one('SELECT id FROM gm_dispatch_profile WHERE enabled AND browser_hash=$1',[actor.browser]),'이 브라우저에 이미 연결된 계정이 있습니다.',409);
+  const job=await one("SELECT id,state,member_id,shop,mall FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[target.id]);
+  check(!job || (job.state==='CHECKING' && job.member_id===id && job.shop===shop && job.mall===target.mall),'진행 중인 주문의 담당자 또는 결제 상태를 먼저 확인하세요.',409);
+  conflict(await one('UPDATE gm_dispatch_profile SET browser_hash=$2 WHERE id=$1 AND enabled AND xmin::text=$3 RETURNING id',[target.id,actor.browser,target.revision]));
+  await log({shop,profile:target.id,job:job?.id});
+  return {};
+ }
+ if(action==='profiles')return {profiles:await rows('SELECT id,pc,profile,mall,login,xmin::text AS revision FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND member_id=$2 ORDER BY id',[shop,id])};
  const p=recovery?await one("SELECT id,mall FROM gm_dispatch_profile WHERE id=$1 FOR UPDATE",[b.profile]):await one(`SELECT id,mall,login,pc,profile FROM gm_dispatch_profile
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
  const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);

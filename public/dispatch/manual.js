@@ -37,7 +37,7 @@ async function refresh(action,body){
   const view=await api('view',selected?{order,mall:vendor,profile:expected}:{});
   const {profiles}=await api('profiles');
   const launcher=add($('work'),'section','');
-  if(!selected)profilePicker(launcher,profiles,view.profile,view.job);
+  if(!selected)profilePicker(launcher,profiles,view.profile,view.job,expected);
   else add(launcher,'h2','선택한 주문 · '+order+' · '+mall(vendor));
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
   render(view,profiles.length,selected?order:null);
@@ -46,7 +46,7 @@ async function refresh(action,body){
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
  finally{busy=false;}
 }
-function profilePicker(root,profiles,current,job){
+function profilePicker(root,profiles,current,job,expected){
  add(root,'h2','등록된 발주 계정');
  const row=add(root,'div','','row');
  const select=add(row,'select','');
@@ -60,12 +60,14 @@ function profilePicker(root,profiles,current,job){
   const active=String(p.id)===String(current?.id);
   const option=add(select,'option',(active?'[현재] ':'')+[mall(p.mall),p.login,p.pc,p.profile,'#'+p.id].join(' · '));
   option.value=String(p.id);
-  option.selected=active;
+  option.selected=active||(!current&&expected===String(p.id));
  }
  const launch=add(row,'button','프로필 열기');
  launch.type='button';
  const edit=add(row,'button','수정'),remove=add(row,'button','삭제','warn');
  edit.type=remove.type='button';
+ const reconnect=add(row,'button','이 Chrome에 다시 연결');
+ reconnect.type='button';
  const editor=add(root,'div','');
  const note=add(root,'small','');
  note.setAttribute('aria-live','polite');
@@ -94,7 +96,7 @@ function profilePicker(root,profiles,current,job){
     history.replaceState(history.state,'',url);
    }
    await refresh();
-   if(!$('msg').textContent)$('msg').textContent=action==='profileDelete'?'글로마트 발주 연결만 해제했습니다.':'발주 계정 정보를 수정했습니다.';
+   if(!$('msg').textContent)$('msg').textContent=action==='profileReconnect'?'기존 주문과 이력을 유지하고 다시 연결했습니다.':action==='profileDelete'?'글로마트 발주 연결만 해제했습니다.':'발주 계정 정보를 수정했습니다.';
   };
   edit.onclick=()=>{
    if(!selected)return;
@@ -112,6 +114,14 @@ function profilePicker(root,profiles,current,job){
   };
   remove.onclick=()=>{
    if(selected&&confirm(mall(selected.mall)+' · '+selected.login+' · '+selected.profile+' 연결을 삭제할까요? 공급처 계정과 기존 발주 이력은 유지됩니다.'))change('profileDelete');
+  };
+  reconnect.hidden=!!current||!selected||!!(expected&&expected!==select.value);
+  reconnect.onclick=()=>{
+   if(!selected||current||reconnect.hidden||busy)return;
+   editor.replaceChildren();
+   add(editor,'p',[mall(selected.mall),selected.login,selected.pc,selected.profile].join(' · ')+' 전용 Chrome인지 확인하세요. 이전 브라우저 연결은 해제되며 기존 주문과 이력은 유지됩니다.');
+   btn(editor,'재연결 확정',()=>change('profileReconnect'));
+   btn(editor,'취소',()=>editor.replaceChildren());
   };
   launch.disabled=!selected||here;
   launch.textContent=here?'현재 사용 중':'프로필 열기';
@@ -175,7 +185,7 @@ function render({shopRunner,salesShop,payers,automation,shop:code,profile:p,queu
  if(!p)root.open=!count;
  add(root,p?'h2':'summary',shop(code)+(p?'':' · 새 프로필 등록'));
  if(!p){
-  add(root,'p','공급처 ID마다 Chrome 프로필을 따로 열고 해당 사이트에 직접 로그인하세요. PC와 프로필 이름은 관리용으로 입력합니다. 쿠키를 지우거나 PC를 교체하면 본사에서 연결 해제 후 다시 등록하세요.');
+  add(root,'p','공급처 ID마다 Chrome 프로필을 따로 열고 해당 사이트에 직접 로그인하세요. PC와 프로필 이름은 관리용으로 입력합니다. 쿠키를 지우거나 PC를 교체하면 등록된 계정을 선택해 이 Chrome에 다시 연결하세요.');
   const f=form(root,{pc:'PC 식별명',profile:'Chrome 프로필명',login:'공급처 로그인 ID'},'현재 프로필 연결',data=>{
    if(confirm(mall(data.mall)+'에서 '+data.login+' 계정으로 로그인한 현재 프로필을 연결할까요?'))refresh('bind',{...data,confirmed:true});
   });

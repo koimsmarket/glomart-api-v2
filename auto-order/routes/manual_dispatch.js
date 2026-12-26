@@ -47,7 +47,7 @@ router.post('/:action',async(req,res)=>{
    const granted=await grant(pool,b.member);
    limits.delete(ip);sessions.delete(key);
    const token=secret();
-   sessions.set(hash(token),{id:b.member,version:String(granted.changed_at),exp:now+3600000});
+   sessions.set(hash(token),{id:b.member,loginAt:now,version:String(granted.changed_at),exp:now+3600000});
    set(res,'session',token,3600);
    return res.json({ok:true});
   }
@@ -60,7 +60,8 @@ router.post('/:action',async(req,res)=>{
    check(['identity','view'].includes(action),'현재 브라우저 등록을 확인하세요.',403);
    browser=secret();set(res,'browser',browser,31536000);
   }
-  const actor={id,version:s?.version,hq:false,browser:hash(browser)};
+  const actor={id,version:s?.version,hq:false,browser:hash(browser),
+   recentLogin:Date.now()-s.loginAt<600000};
   if(action==='identity')return res.json({ok:true,id,hq:actor.hq,operator:!!s});
   db=await pool.connect();
   await db.query('BEGIN');
