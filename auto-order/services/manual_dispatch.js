@@ -47,6 +47,17 @@ async function run(db,actor,action,b={}){
  const one=async(...args)=>(await rows(...args))[0];
  const log=details=>rows('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,action,JSON.stringify(details)]);
  const conflict=(ok)=>check(ok,'작업 상태가 변경되었거나 발주할 수 없습니다. 새로고침 후 확인하세요.',409);
+ async function finish(j,w,no,payer,confirmed,evidence){
+  const result=await rows(`INSERT INTO gm_dispatch_result(job_id,sales_shop,assigned_shop,operator_id,operator_kind,payer_shop,recorded_by,confirmed_by,confirmed_at,evidence)
+   SELECT $1,(SELECT shop FROM gm_order_shop_attribution WHERE order_no=$2 AND state='assigned'),$3,$4,kind,$5,$6,$7,
+   CASE WHEN $7::text IS NOT NULL THEN now() END,$8 FROM gm_dispatch_grant WHERE member_id=$4 RETURNING job_id`,
+   [j.id,j.order_no,j.shop,j.member_id,payer,actor.id,confirmed?actor.id:null,evidence]);
+  conflict(result.length===1);
+  if(j.state!=='DONE')await rows("UPDATE gm_dispatch_job SET state='DONE',vendor_no=$2,cost=$3,changed_at=now() WHERE id=$1",[j.id,no,b.cost]);
+  await rows("UPDATE gm_auto_order_work SET work_status='COMPLETED',completed_at=now(),updated_at=now() WHERE work_id=$1",[j.work_id]);
+  await rows("UPDATE gm_auto_order SET process_status='COMPLETED',order_status='ORDERED',ordered_item_count=received_item_count,mall_order_no=$2,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,no]);
+  await rows("UPDATE gm_auto_order_item SET ordered_quantity=quantity,item_order_status='ORDERED',process_status='COMPLETED',mall_order_no=$2,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,no]);
+ }
  const auto=require('./dispatch_auto');
  if(action==='priceNotice'){
   check(actor.hq&&b.confirmed===true&&/^\d{8}-A\d{7}$/.test(b.order));
@@ -70,6 +81,25 @@ async function run(db,actor,action,b={}){
  if(action==='policy')return auto.policy(db,actor,b);
  const recovery=action==='reconcile';
  if(recovery)check(actor.hq);
+ if(action==='paidImport'){
+  // An offline purchase is already final. Never claim a profile or enqueue a runner.
+  check(actor.hq && b.confirmed===true && b.mall==='CPKR');
+  const order=field(b.order),no=field(b.vendor,30);
+  check(/^\d{8}-A\d{7}$/.test(order)&&/^[1-9]\d{8,24}$/.test(no)&&Number.isSafeInteger(b.cost)&&b.cost>0&&b.cost<=999999999999,'쿠팡 주문번호와 금액을 확인하세요.',400);
+  const p=await one("SELECT * FROM gm_dispatch_profile WHERE id=$1 AND enabled AND mall='CPKR' FOR SHARE",[b.profile]);
+  conflict(p && p.member_id===b.member && p.shop===b.payer);
+  const operator=await grant(db,p.member_id);
+  conflict(operator.shop===p.shop && (await payers()).some(x=>x.shop===p.shop));
+  const matches=await rows(available+' AND a.order_no=$2 FOR UPDATE OF g,w,a',[p.mall,order]);
+  const w=matches[0];
+  conflict(matches.length===1 && String(w.work_id)===String(b.work) && !w.assignee && w.revision==null && w.sales_shop===p.shop && Number(w.received_item_count)===1);
+  conflict(!await one("SELECT 1 FROM gm_auto_order WHERE mall_code=$1 AND lower(mall_order_no)=lower($2)",[p.mall,no]));
+  const j=await one(`INSERT INTO gm_dispatch_job(work_id,profile_id,order_no,mall,shop,member_id,state,vendor_no,cost)
+    VALUES($1,$2,$3,$4,$5,$6,'DONE',$7,$8) RETURNING *`,[w.work_id,p.id,order,p.mall,p.shop,p.member_id,no,b.cost]);
+  await finish(j,w,no,p.shop,true,'본사 쿠팡 주문상세 대조 · 기결제 등록');
+  await log({job:j.id,order,profile:p.id,vendor:no,cost:b.cost,payer:p.shop});
+  return {order,vendor:no,cost:b.cost};
+ }
  if(action==='selection'||action==='assign'){
   check(actor.hq);
   const order=field(b.order),mall=b.mall;
@@ -86,7 +116,9 @@ async function run(db,actor,action,b={}){
    const people=await rows(`SELECT g.member_id,g.shop,g.kind,
     (SELECT count(*) FROM gm_dispatch_profile p WHERE p.enabled AND p.shop=g.shop AND p.member_id=g.member_id AND p.mall=$1) AS profiles
     FROM gm_dispatch_grant g WHERE g.enabled ORDER BY (g.shop=$2) DESC,g.member_id`,[mall,w.sales_shop]);
-   return {work:w.work_id,shop:w.sales_shop,order,mall,people,assignee:w.assignee,revision:w.revision};
+   const profiles=mall==='CPKR'&&!w.assignee&&Number(w.received_item_count)===1
+    ?await rows('SELECT id,member_id,pc,profile FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall=$2',[w.sales_shop,mall]):[];
+   return {work:w.work_id,shop:w.sales_shop,order,mall,people,profiles,assignee:w.assignee,revision:w.revision};
   }
   conflict(String(w.work_id)===String(b.work) && b.revision===w.revision);
   const member=b.member===null?null:field(b.member,64);
@@ -215,6 +247,7 @@ async function run(db,actor,action,b={}){
   }else if(p&&!j)result.queue=await rows(ready+' ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 100',[p.mall,shop,id]);
   if(j){
    if(j.state==='VERIFY')result.payers=(await payers()).filter(x=>g.kind==='HQ'||x.shop===shop);
+   result.saleAmount=(await one('SELECT a.actual_payment_amount'+source+'WHERE w.work_id=$1',[j.work_id]))?.actual_payment_amount;
    result.automation=await one('SELECT note,quote,held FROM gm_dispatch_auto WHERE job_id=$1',[j.id]);
    result.delivery=await one(`SELECT g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
     g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+'WHERE w.work_id=$1 AND w.work_status=\'RUNNING\' AND '+eligible,[j.work_id]);
@@ -255,6 +288,28 @@ async function run(db,actor,action,b={}){
   if(!b.probe)await log({job:j.id,cost:b.cost,note:result.note});
   return result;
  }
+ if(action==='receipt'||action==='bindCheckout'){
+  conflict(w && p.mall==='CPKR' && j.order_no===b.order && b.login===p.login && ['CHECKING','VERIFY'].includes(j.state));
+  conflict(/^[1-9]\d{6,24}$/.test(field(b.checkout,25)) && Number.isSafeInteger(b.cost) && b.cost>0);
+  if(action==='bindCheckout'){
+   conflict(j.state==='CHECKING');
+   const item=await one(`SELECT count(*) AS n FROM gm_auto_order_item WHERE auto_order_no=$1`,[w.auto_order_no]);
+   conflict(Number(item.n)===1);
+   await rows("SELECT pg_advisory_xact_lock(hashtext('gm-checkout'),hashtext($1))",[b.checkout]);
+   conflict(!await one("SELECT 1 FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'checkout'=$1 AND details->>'job'<>$2",[b.checkout,String(j.id)]));
+   await log({job:String(j.id),checkout:b.checkout,cost:b.cost});
+   return {};
+  }
+  const binding=await one(`SELECT details FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'job'=$1 ORDER BY id DESC LIMIT 1`,[String(j.id)]);
+  conflict(binding?.details.checkout===b.checkout && binding.details.cost===b.cost && /^[1-9]\d{8,24}$/.test(field(b.vendor,25)));
+  const prep=await one('SELECT held,quote FROM gm_dispatch_auto WHERE job_id=$1 FOR UPDATE',[j.id]);
+  conflict(!prep || (!prep.held && Number(prep.quote)===b.cost));
+  conflict((await payers()).some(x=>x.shop===shop));
+  conflict(!await one("SELECT 1 FROM gm_auto_order WHERE mall_code=$1 AND lower(mall_order_no)=lower($2)",[p.mall,b.vendor]));
+  await finish(j,w,b.vendor,shop,g.kind==='BUSINESS','쿠팡 주문완료 화면 대조 '+b.checkout);
+  await log({job:j.id,order:j.order_no,vendor:b.vendor,cost:b.cost,checkout:b.checkout});
+  return {order:j.order_no,vendor:b.vendor};
+ }
  if(action==='verify'){
   check(b.login===p.login,'구매 ID가 변경됐습니다. 새로고침 후 공급처 계정을 다시 확인하세요.',409);
   conflict(w && j.state==='CHECKING' && b.confirmed===true);
@@ -274,14 +329,7 @@ async function run(db,actor,action,b={}){
   const payer=field(b.payer,18);
   check((recovery||g.kind==='HQ'||payer===shop)&&(await payers()).some(x=>x.shop===payer),'대금 부담 사업자를 확인하세요.');
   const confirmed=recovery||payer===j.shop;
-  await rows(`INSERT INTO gm_dispatch_result(job_id,sales_shop,assigned_shop,operator_id,operator_kind,payer_shop,recorded_by,confirmed_by,confirmed_at,evidence)
-   SELECT $1,(SELECT shop FROM gm_order_shop_attribution WHERE order_no=$2 AND state='assigned'),$3,$4,kind,$5,$6,$7,
-   CASE WHEN $7::text IS NOT NULL THEN now() END,$8 FROM gm_dispatch_grant WHERE member_id=$4`,
-   [j.id,j.order_no,j.shop,j.member_id,payer,actor.id,confirmed?actor.id:null,recovery?b.reason:null]);
-  await rows("UPDATE gm_dispatch_job SET state='DONE',vendor_no=$2,cost=$3,changed_at=now() WHERE id=$1",[j.id,no,b.cost]);
-  await rows("UPDATE gm_auto_order_work SET work_status='COMPLETED',completed_at=now(),updated_at=now() WHERE work_id=$1",[j.work_id]);
-  await rows("UPDATE gm_auto_order SET process_status='COMPLETED',order_status='ORDERED',ordered_item_count=received_item_count,mall_order_no=$2,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,no]);
-  await rows("UPDATE gm_auto_order_item SET ordered_quantity=quantity,item_order_status='ORDERED',process_status='COMPLETED',mall_order_no=$2,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,no]);
+  await finish(j,w,no,payer,confirmed,recovery?b.reason:null);
  }
  await log(recovery?{job:j.id,reason:b.reason}:{job:j.id});
  return {};

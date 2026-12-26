@@ -25,7 +25,10 @@ async function refresh(action,body){
   if(action)await api(action,body);
   const params=new URL(location.href).searchParams;
   const order=params.get('order'),vendor=params.get('mall');
-  if(order){
+  if(action==='paidImport'){
+   add(root,'h2',body.order+' · 발주 완료 기록 저장됨');
+   add(root,'p','쿠팡 '+body.vendor+' · '+body.cost.toLocaleString('ko-KR')+'원 · 새 주문이나 결제는 실행하지 않았습니다.');
+  }else if(order){
    if(vendor==='CPKR'&&/^\d{8}-A\d{7}$/.test(order)){
     btn(root,order+' · 누락된 가격 초과 푸시 발송',async()=>{
      if(busy||!confirm(order+' 주문자에게 기존 미열람 취소 안내 푸시를 전송할까요? 주문은 변경되지 않습니다.'))return;
@@ -44,6 +47,30 @@ async function refresh(action,body){
    for(const p of x.people){
     const label=[shop(p.shop),p.member_id,p.kind==='HQ'?'본사 지정':'등록사업자',Number(p.profiles)?'계정 '+p.profiles+'개':'계정 연결 필요'].join(' · ');
     add(sel,'option',label).value=p.member_id;
+   }
+   if(x.profiles?.length){
+    const paid=add(panel,'section','');
+    add(paid,'h3','쿠팡 기결제 등록');
+    add(paid,'p','미배정 단일 상품만 등록합니다. 쿠팡 주문 상세에서 옵션과 수량을 확인하세요. 추가 주문이나 결제 없이 선택한 샵의 발주 완료로 기록됩니다.');
+    const who=add(paid,'select','');
+    add(who,'option','실제 결제 프로필 선택').value='';
+    for(const p of x.profiles)add(who,'option',[shop(x.shop),p.member_id,p.pc,p.profile].join(' · ')).value=p.id;
+    const input=label=>{
+     const el=add(paid,'input','');el.inputMode='numeric';el.placeholder=label;el.setAttribute('aria-label',label);return el;
+    };
+    const number=input('쿠팡 주문번호'),price=input('실제 결제액(원)');
+    const review=add(paid,'div','');
+    for(const el of [who,number,price])el.oninput=()=>review.replaceChildren();
+    btn(paid,'기결제 대조',()=>{
+     review.replaceChildren();
+     const profile=x.profiles.find(p=>String(p.id)===who.value);
+     if(!profile||!/^\d{9,25}$/.test(number.value)||!/^\d{1,12}$/.test(price.value)||!Number(price.value)){
+      review.textContent='프로필, 쿠팡 주문번호와 실제 결제액을 확인하세요.';return;
+     }
+     const body={order,mall:vendor,work:x.work,profile:profile.id,member:profile.member_id,payer:x.shop,vendor:number.value,cost:Number(price.value),confirmed:true};
+     add(review,'p',[order,'쿠팡 '+body.vendor,body.cost.toLocaleString('ko-KR')+'원',shop(body.payer),body.member].join(' · '));
+     btn(review,'대조 완료 · 발주 완료 기록',()=>refresh('paidImport',body));
+    });
    }
    const save=(person)=>{
     const dest=person?shop(person.shop)+' · '+person.member_id:'미배정';

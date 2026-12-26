@@ -119,3 +119,49 @@ test('existing checkout must match exactly one vendor, weight, unit and total',(
   ctx.document.body.innerText=text;assert.ok(check().error);
  }
 });
+test('explicit resume is bound to one existing job and checkout, never creates an order',async()=>{
+ for(const mode of ['missing','login','opening','checkout','hold','review','duplicate','changed','reassigned','lost','held','wrongItem']){
+  const p={id:'1',mall:'CPKR',login:'buyer'},order='20261224-A0000002';
+  const line={mall:p.mall,name:'생굴, 1개, 1kg',option:'3kg × 1개',quantity:1};
+  const view={profile:p,automation:{held:mode==='held'},job:{id:'7',state:'CHECKING',order_no:order},delivery:{receiver_name:'test'},items:[{product_name:line.name,option_value:line.option,quantity:1,pi_ii_vi:'11_22_33'}]};
+  if(mode==='lost')view.job=null;
+  if(mode==='reassigned')view.job.id='8';
+  if(mode==='wrongItem')view.items[0].option_value='4kg × 1개';
+  let verified=0,opened=0,reads=0;
+  const c=vm.createContext({URL,importScripts(){},chrome:{runtime:{onMessage:{addListener(){}}},storage:{local:{get:async()=>({'prepared-7':['login','opening','checkout','hold','review'].includes(mode)?mode:undefined})}},tabs:{create(){opened++;throw Error()},query:async({url})=>url.includes('biz.glomart.kr')?[{id:1}]:mode==='duplicate'?[{},{}]:[{id:2,url:'https://checkout.coupang.com/direct/checkout/'+(mode==='changed'?++reads:123)}]}}});
+  vm.runInContext(fs.readFileSync(dir+'worker.js','utf8'),c);
+  c.remembered=async()=>true;c.profileKey=x=>x.id;
+  c.inject=async(id,fn,k)=>fn===c.displayWatch?k:k==='view'?view:{orders:[{order_no:order,mall_code:'CPKR',total_payment_price:29280,products:[line]}]};
+  c.finishDirect=async(center,id,p,v,amount,verify,review)=>{await verify();assert.equal(review,mode==='review');verified++};
+  if(mode==='review')await c.addressOnly({order,amount:29280,profile:p,center:1,line});
+  const note=await c.addressOnly({order,amount:29280,profile:p,center:1,line,resumeJob:'7'});
+  assert.equal(opened,0);assert.equal(verified,['missing','login','opening','checkout','review'].includes(mode)?1:0,mode+' '+note);
+ }
+});
+
+test('explicit review preserves the marker and does not touch an open form',async()=>{
+ let writes=0,changes=0;
+ const c=vm.createContext({chrome:{storage:{local:{set(){writes++}}},scripting:{executeScript:async()=>[{frameId:1,documentId:'a',result:'/addressbook/new'}]}},displayWatch(){},remembered:async()=>true,inject:async(id,fn,arg,op)=>{if(op==='change')changes++;return id===1?arg:{cost:24400}}});
+ vm.runInContext(fs.readFileSync(dir+'direct.js','utf8'),c);
+ const result=await c.finishDirect(1,2,{}, {job:{id:7},items:[{pi_ii_vi:'11_22_33'}]},29280,async()=>{},true);
+ assert.match(result,/이미 열린/);assert.equal(writes+changes,0);
+});
+
+test('address edit requires the exact pinned path and never selects a default or deletes',async()=>{
+ let clicks=0;
+ const location={origin:'https://id.coupang.com',pathname:'/addressbook/picker'};
+ const row={innerText:'test 010-0000-0000'};
+ const b={innerText:'수정',getClientRects:()=>[1],parentElement:row,closest:()=>null,click(){clicks++}};
+ const c=vm.createContext({URL,location,document:{querySelectorAll:()=>[b,{...b,innerText:'삭제'},{...b,innerText:'선택'}]}});
+ vm.runInContext(fs.readFileSync(dir+'direct.js','utf8'),c);
+ const selection={i:0,phone:'010-0000-0000'};
+ c.editSlot({...selection,phone:'010-0000-0001'});
+ row.innerText+=' 기본 배송지';c.editSlot(selection);assert.equal(clicks,0);
+ row.innerText='test 010-0000-0000';c.editSlot(selection);assert.equal(clicks,1);
+ location.pathname='/addressbook/12/edit';
+ assert.equal(c.addressPickerCheck('/addressbook/13/edit').form,false);
+ assert.equal(c.addressPickerCheck('/addressbook/12/edit').form,true);
+ location.href=location.origin+location.pathname;
+ vm.runInContext(fs.readFileSync(dir+'prepare.js','utf8'),c);
+ assert.match((await c.prepare({mall:'CPKR',delivery:{},slotId:'13'})).message,/번호 불일치/);
+});

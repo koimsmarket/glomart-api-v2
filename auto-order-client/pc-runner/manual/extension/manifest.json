@@ -1,7 +1,7 @@
 {
  "manifest_version":3,
  "name":"Glomart 발주 도우미",
- "version":"1.4.13",
+ "version":"1.4.18",
  "background":{"service_worker":"worker.js"},
  "content_scripts":[{"matches":["https://www.coupang.com/*","https://order.coupang.com/*","https://mc.coupang.com/*"],"js":["session-watch.js"]},{"matches":["https://biz.glomart.kr/dispatch/*"],"js":["bridge.js"]}],
  "description":"승인된 발주의 상품과 새 배송지 입력을 보조합니다. 저장과 결제는 직접 진행합니다.",

@@ -14,6 +14,7 @@ function directPage(order,action){
   amounts.length!==1||!Number.isSafeInteger(cost)||cost<1||cost>order.amount||
   (order.cost&&cost!==order.cost))return {error:'주문서 상품·수량·총액'};
  if(action==='verify')return {cost};
+ if(!['change','add'].includes(action))return {error:'허용되지 않은 작업'};
  const buttons=Array.from(document.querySelectorAll('button,a,[role="button"]')).filter(el=>el.getClientRects().length&&
   !el.disabled&&el.getAttribute('aria-disabled')!=='true'&&getComputedStyle(el).visibility!=='hidden');
  const labels=action==='change'?['배송지변경']:['배송지추가','새배송지추가','+배송지추가','+새배송지추가'];
@@ -39,13 +40,27 @@ function addressPicker(){
   const dest=new URL(b.getAttribute('formaction')||form.action,location.href);
   if(dest.origin!==url.origin||dest.pathname!=='/addressbook/new'||(b.getAttribute('formmethod')||form.method)!=='get')return {error:'배송지 선택 양식 '+b.type+' '+form.method+' '+dest.pathname.slice(0,40)};
  }
- if(b.tagName==='A'&&new URL(b.href).pathname!=='/addressbook/new')return {error:'배송지 추가 주소'};
+ if(b.tagName==='A'&&(new URL(b.href).origin!==url.origin||new URL(b.href).pathname!=='/addressbook/new'))return {error:'배송지 추가 주소'};
  b.click();return {opened:true};
 }
-async function finishDirect(center,id,p,first,amount,fresh){
+function editSlot(index){
+ if(location.origin!=='https://id.coupang.com'||location.pathname!=='/addressbook/picker')return {};
+ const rows=[];
+ for(const b of document.querySelectorAll('button')){
+  if(b.innerText.trim()!=='수정'||b.disabled||!b.getClientRects().length)continue;
+  let row=b.parentElement;
+  while(row&&row!==document.body&&!/010[- ]?[0-9]{4}[- ]?[0-9]{4}/.test(row.innerText))row=row.parentElement;
+  const phones=row?.innerText.match(/010[- ]?[0-9]{4}[- ]?[0-9]{4}/g);
+  if(row&&row!==document.body&&phones?.length===1&&!row.innerText.includes('기본배송지')&&!row.innerText.includes('기본 배송지')&&!b.form&&!b.closest('form'))rows.push({b,phone:phones[0]});
+ }
+ if(!index)return {phones:rows.map(r=>r.phone)};
+ if(rows[index.i]?.phone!==index.phone)return {};
+ rows[index.i].b.click();return {opened:true};
+}
+async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expectedCost,approve){
  const j=first.job,line=first.items[0],key='prepared-'+j.id;
  const show=note=>inject(center,displayWatch,j.order_no+' · '+note);
- const spec={name:line.product_name,option:line.option_value,amount,vendor:line.pi_ii_vi.split('_').pop()};
+ const spec={cost:expectedCost,name:line.product_name,option:line.option_value,amount,vendor:line.pi_ii_vi.split('_').pop()};
  let step='주문서 재확인';
  try{
   const check=async()=>{
@@ -56,10 +71,11 @@ async function finishDirect(center,id,p,first,amount,fresh){
    spec.cost=r.cost;
   };
   await check();
-  await chrome.storage.local.set({[key]:'checkout'});
+  if(approve&&!await approve(spec.cost))throw Error();
+  if(!reviewOnly)await chrome.storage.local.set({[key]:'checkout'});
   const frame=async()=>{
    const rows=await chrome.scripting.executeScript({target:{tabId:id,allFrames:true},func:()=>{
-    if(location.origin==='https://id.coupang.com'&&/^\/addressbook\/(picker|new)$/.test(location.pathname))return location.pathname;
+    if(location.origin==='https://id.coupang.com'&&/^\/addressbook\/(picker|new|[0-9]+\/edit)$/.test(location.pathname))return location.pathname;
    }});
    const visible=rows.filter(r=>r.frameId&&r.documentId&&r.result);
    if(visible.length>1)throw Error();
@@ -75,6 +91,12 @@ async function finishDirect(center,id,p,first,amount,fresh){
    throw Error();
   };
   let sub=await frame();
+  if(reviewOnly&&sub){step='이미 열린 배송지 양식 검토';throw Error();}
+  step='전용 배송지 설정';
+  const slot=await deliverySlot(p);
+  if(slot&&(!/^[0-9]+$/.test(slot.id)||!slot.tags?.length))throw Error();
+  const path=slot?'/addressbook/'+slot.id+'/edit':'/addressbook/new';
+  let priorTag,nextTag;
   if(!sub){
    step='배송지 변경 화면 열기';
    const changed=await inject(id,directPage,spec,'change');
@@ -84,20 +106,45 @@ async function finishDirect(center,id,p,first,amount,fresh){
   if(sub.result==='/addressbook/picker'){
    step='배송지 목록 확인';
    await check();
-   const pick=await run(sub,addressPicker);
+   for(let i=0;i<24;i++){
+    const ready=await run(sub,()=>({ready:Array.from(document.querySelectorAll('button,a,[role="button"]')).some(b=>b.innerText?.includes('배송지 추가'))}));
+    if(ready.ready)break;
+    await delay(250);
+   }
+   let pick;
+   if(slot){
+    step='전용 배송지 목록 대조';
+    const {phones}=await run(sub,editSlot);
+    const tags=await Promise.all(phones.map(phoneTag));
+    const matches=tags.map((tag,i)=>slot.tags.includes(tag)?i:-1).filter(i=>i>=0);
+    if(matches.length!==1)throw Error();
+    const i=matches[0];
+    priorTag=tags[i];nextTag=await phoneTag(first.delivery.phone);
+    pick=await run(sub,editSlot,{i,phone:phones[i]});
+   }else pick=await run(sub,addressPicker);
    if(!pick.opened){step=pick.error||step;throw Error();}
-   step='새 배송지 화면 연결';
-   sub=await waitFrame('/addressbook/new');
+   step=slot?'전용 배송지 고유번호':'새 배송지 화면 연결';
+   sub=await waitFrame(path);
   }
   await check();
-  step='새 배송지 입력';
-  if((await run(sub,addressPickerCheck)).form!==true)throw Error();
-  const done=await run(sub,prepare,{mall:p.mall,delivery:first.delivery});
+  step=slot?'전용 배송지 수정':'새 배송지 입력';
+  if((await run(sub,addressPickerCheck,path)).form!==true)throw Error();
+  for(let i=0;i<24;i++){
+   const ready=await run(sub,()=>({ready:!!document.querySelector('#addressBookRecipient,#addressbookRecipient,input[name="recipientName"]')}));
+   if(ready.ready)break;
+   await delay(250);
+  }
+  await check();
+  if(JSON.stringify(await deliverySlot(p))!==JSON.stringify(slot)||slot&&!priorTag)throw Error();
+  const done=await run(sub,prepare,{mall:p.mall,delivery:first.delivery,slotId:slot?.id});
   if(!done.ok){step=done.message||step;throw Error();}
-  await check();await chrome.storage.local.set({[key]:'review'});
+  await check();
+  if(slot)await chrome.storage.local.set({[slotKey(p)]:{id:slot.id,tags:[...new Set([priorTag,nextTag])]}});
+  await chrome.storage.local.set({[key]:'review'});
+  await bindPaidTab(center,id,p,j,spec.cost);
   return show(spec.option+' · '+spec.cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료 · 저장 및 결제 안 함');
  }catch{return show('중지 · '+step+' 확인 필요 · 저장 및 결제 안 함');}
 }
-function addressPickerCheck(){
- return {form:location.origin==='https://id.coupang.com'&&location.pathname==='/addressbook/new'};
+function addressPickerCheck(path){
+ return {form:location.origin==='https://id.coupang.com'&&location.pathname===path};
 }

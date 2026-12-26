@@ -49,7 +49,9 @@ async function prepare(spec){
   for(const type of ['input','change'])el.dispatchEvent(new Event(type,{bubbles:true}));
  }
  try{
-  const newAddress=cp&&spec.delivery&&u.origin==='https://id.coupang.com'&&u.pathname==='/addressbook/new'&&!u.searchParams.get('addressSnapshotId')&&!u.searchParams.get('addressId');
+  const editing=cp&&spec.delivery&&/^[0-9]+$/.test(spec.slotId)&&u.origin==='https://id.coupang.com'&&u.pathname==='/addressbook/'+spec.slotId+'/edit'&&!u.searchParams.get('addressSnapshotId');
+  if(spec.slotId&&!editing)stop('전용 배송지 번호 불일치');
+  const newAddress=editing||cp&&spec.delivery&&u.origin==='https://id.coupang.com'&&u.pathname==='/addressbook/new'&&!u.searchParams.get('addressSnapshotId')&&!u.searchParams.get('addressId');
   if(!newAddress&&(u.protocol!=='https:'||u.port||!(cp?['www.coupang.com','order.coupang.com','mc.coupang.com']:['www.aliexpress.com','ko.aliexpress.com','trade.aliexpress.com']).includes(u.hostname)))stop('공급처가 일치하지 않습니다.');
   if(!spec.delivery){
    const matches=()=>cp ? location.hostname==='www.coupang.com' && location.pathname.replace(/\/$/,'')==='/vp/products/'+spec.product && new URL(location.href).searchParams.getAll('itemId').join(',')===spec.id && new URL(location.href).searchParams.getAll('vendorItemId').join(',')===spec.vendor :
@@ -99,24 +101,40 @@ async function prepare(spec){
   const d=spec.delivery;
   const name=one(cp?'#addressBookRecipient,#addressbookRecipient,input[name="recipientName"]':'input[name="contactPerson"],input[name="contactName"],input[name="fullName"]');
   const form=name?.closest('form,[role="dialog"]')||(newAddress&&document.body);
-  if(newAddress&&(!name||!(document.body.innerText.includes('배송지 추가')||document.title.trim()==='쿠팡! | 배송지 추가')||name.value||!location.href.startsWith('https://id.coupang.com/addressbook/new')))stop('비어 있는 배송지 추가 화면을 확인하세요.');
-  if(!form||form.querySelector('input[name="addressId"][value]:not([value=""])'))stop('새 배송지 양식만 지원합니다.');
+  if(newAddress&&!editing&&(!name||!(document.body.innerText.includes('배송지 추가')||document.title.trim()==='쿠팡! | 배송지 추가')||name.value||!location.href.startsWith('https://id.coupang.com/addressbook/new')))stop('비어 있는 배송지 추가 화면을 확인하세요.');
+  if(!form||!editing&&form.querySelector('input[name="addressId"][value]:not([value=""])'))stop('새 배송지 양식만 지원합니다.');
   const phone=one(cp?'#addressBookCellphone,#addressbookCellphone,input[name="recipientCellphone"]':'input[name="mobileNo"],input[name="mobile"],input[name="phone"]',form);
   const detail=one(cp?'#addressBookAddressDetail,#addressbookAddressDetail,input[name="addressDetail"]':'input[name="address2"],input[name="addressDetail"]',form);
   const road=one('input[name="address1"],input[name="address"],input[name="roadAddress"],#addressBookAddress',form);
   const zip=one('input[name="zip"],input[name="zipCode"],input[name="zipcode"],#addressBookZipcode',form);
   const same=(a,b)=>clean(a).replace(/[\s-]/g,'')===clean(b).replace(/[\s-]/g,'');
   if(!d.receiver_name||!d.phone||!d.receiver_address1||!/^\d{5}$/.test(d.receiver_zipcode))stop('수령인 또는 주소가 불완전합니다.');
+  const checkDefault=()=>{
+   if(!newAddress)return;
+   const boxes=Array.from(document.querySelectorAll('input[type="checkbox"],[role="checkbox"]'));
+   if(!boxes.length||!document.body.innerText.replace(/\s/g,'').includes('기본배송지')||
+      boxes.some(b=>b.checked||b.indeterminate||b.getAttribute('aria-checked')==='true'))stop('기본 배송지 미선택 확인 필요');
+  };
+  if(newAddress&&!editing&&([name,phone,detail,road,zip].some(el=>el?.value)||clean(form.innerText).includes(clean(d.receiver_address1))))stop('빈 새 배송지 양식 필요');
+  checkDefault();
+  if(editing){
+   if(!name||!phone||!detail||document.title.trim()!=='쿠팡! | 배송지 수정'||!name.value||!phone.value)stop('전용 배송지 수정 양식 확인 필요');
+   const req=document.querySelector('[aria-label="배송 요청사항"]');
+   if(req&&clean(req.innerText)!=='문 앞')stop('이전 배송 요청사항 확인 필요');
+   for(const el of [name,phone,detail])fill(el,'');
+   await delay(300);
+   if([name,phone,detail].some(el=>el.value||!el.isConnected))stop('이전 정보 초기화 실패');
+  }
   const pairs=[[name,d.receiver_name],[phone,d.phone],[detail,d.receiver_address2||'']];
   if(road&&!road.readOnly&&zip&&!zip.readOnly)pairs.push([road,d.receiver_address1],[zip,d.receiver_zipcode]);
   else{
    const addressText=()=>[form.innerText,road?.value,zip?.value].join(' ');
-   if(newAddress&&!clean(addressText()).includes(clean(d.receiver_address1))){
+   if(newAddress&&(editing||!clean(addressText()).includes(clean(d.receiver_address1)))){
     const pickButton=(label,root=document)=>{
      const buttons=all('button,[role="button"]',root).filter(b=>[b.innerText,b.getAttribute('aria-label'),b.title,b.textContent].some(v=>clean(v)===clean(label))&&(!(b.type==='submit'&&b.form)||(root!==document&&label==='검색'&&root.location.pathname==='/zipcode/roadname')));
      return buttons.length===1?buttons[0]:null;
     };
-    const trigger=pickButton('우편번호 찾기');
+    const trigger=pickButton('우편번호 찾기')||(editing&&one('button[aria-label="우편번호 찾기"]'));
     if(!trigger)stop('우편번호 찾기 버튼을 확인하세요.');
     if([name,phone,detail].some(e=>e?.value))stop('기존 주소를 덮어쓸 수 없습니다.');
     const zipDoc=()=>all('iframe').map(f=>f.contentDocument).find(doc=>doc?.location.origin===location.origin&&doc.location.pathname==='/zipcode/roadname');
@@ -165,6 +183,8 @@ async function prepare(spec){
   for(const [el,value] of pairs)if((!el&&value)||(el?.value&&!same(el.value,value))||(el&&value&&el.readOnly))stop('비어 있는 새 배송지 양식을 확인하세요. 다른 주소는 덮어쓰지 않습니다.');
   for(const [el,value] of pairs)if(value&&!el.value)fill(el,value);
   await delay(400);
+  checkDefault();
+  if(editing&&(!clean(form.innerText).includes(clean(d.receiver_address1))||!form.innerText.includes(d.receiver_zipcode)||(!d.receiver_address2&&detail.value)))stop('수정 주소 검증 실패');
   if(pairs.some(([el,v])=>v&&(!el.isConnected||!same(el.value,v))))stop('입력 결과가 일치하지 않습니다. 저장하지 말고 확인하세요.');
   return {ok:true,message:'입력 완료. 연락처, 국가, 주소, 배송 요청을 대조하세요. 저장과 결제는 직접 진행하세요.'};
  }catch(e){return {ok:false,message:e.message};}

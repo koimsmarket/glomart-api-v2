@@ -74,6 +74,29 @@ async function init(){
   });
   button('현재 쿠팡 탭 로그인 상태 확인',async()=>{await recheck();await checkAccount(p);});
   if(known){
+   const slot=await deliverySlot(p);
+   if(currentTab?.url?.startsWith('https://checkout.coupang.com/direct/checkout/')&&!slot){
+    const inspect=async()=>{
+     const rows=await chrome.scripting.executeScript({target:{tabId:currentTab.id,allFrames:true},func:()=>{
+      const match=location.pathname.match(/^[/]addressbook[/]([0-9]+)[/]edit$/);
+      if(location.origin!=='https://id.coupang.com'||!match)return;
+      const boxes=document.querySelectorAll('input[type=checkbox],[role=checkbox]');
+      if(!boxes.length||Array.from(boxes).some(b=>b.checked||b.getAttribute('aria-checked')==='true'))return;
+      return {id:match[1],name:document.querySelector('#addressbookRecipient')?.value,phone:document.querySelector('#addressbookCellphone')?.value};
+     }});
+     const valid=rows.filter(r=>r.frameId&&r.result?.name&&r.result.phone);
+     return valid.length===1?valid[0].result:null;
+    };
+    const entry=await inspect();
+    if(entry)button('발주 전용 배송지 지정 · '+entry.name+' · 끝번호 '+entry.id.slice(-4)+' (PC에만 연결)',async()=>{
+     await recheck();
+     requireOk(await remembered(p)&&!await deliverySlot(p)&&JSON.stringify(await inspect())===JSON.stringify(entry),'배송지와 계정 재확인 필요');
+     await chrome.storage.local.set({[slotKey(p)]:{id:entry.id,tags:[await phoneTag(entry.phone)]}});
+     statusLine.textContent='발주 전용 배송지 연결 완료 · 쿠팡 변경 없음';
+    });
+   }
+   if(slot)document.querySelector('#info').textContent+=' · 전용 배송지 …'+slot.id.slice(-4);
+
    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
    if(tab?.url?.startsWith(base+'/dispatch/')&&j?.state==='CHECKING'&&!data.automation?.held){
     const existing=await chrome.tabs.query({url:'https://checkout.coupang.com/direct/checkout/*'});
@@ -81,13 +104,13 @@ async function init(){
      if(!resume)return null;
      const r=await fetch('/api/dispatch/orders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({filter:'ACTIVE',query:order}),cache:'no-store',redirect:'error'});
      return r.ok?(await r.json()).orders.find(x=>x.order_no===order&&x.mall_code==='CPKR'):null;
-    },args:[j.order_no,existing.length===1]});
+    },args:[j.order_no,existing.length<=1]});
     const row=check?.result;
     if(row?.products?.length===1&&Number(row.products[0].quantity)===1){
      const line=row.products[0],amount=Number(row.total_payment_price);
-     button(j.order_no+' · '+line.option+' · '+amount.toLocaleString('ko-KR')+'원 한도 · '+'열린 주문서 검증 후 배송지 입력'+' (저장·결제 없음)',async()=>{
+     button(j.order_no+' · '+line.option+' · '+amount.toLocaleString('ko-KR')+'원 한도 · '+(slot?'전용 배송지 수정 · ':'')+(existing.length?'열린 주문서 검증 후 배송지 입력':'상품부터 다시 시작 · 배송지 입력')+' (저장·결제 없음)',async()=>{
       await recheck();
-      statusLine.textContent=await chrome.runtime.sendMessage({addressOnly:{order:j.order_no,amount,profile:p,center:tab.id,line}});
+      statusLine.textContent=await chrome.runtime.sendMessage({addressOnly:{fromProduct:existing.length===0,resumeJob:String(j.id),order:j.order_no,amount,profile:p,center:tab.id,line}});
      });
     }
    }
@@ -109,7 +132,7 @@ async function init(){
      const amount=Number(o.total_payment_price);
      const line=o.products[0];
      if(Number(line.quantity)===1&&/^\s*\d+(?:\.\d+)?\s*(?:kg|g)\s*[×xX*]\s*1개\s*$/i.test(line.option)){
-      button(o.order_no+' · '+line.name+' · 선택 '+line.option+' · '+amount.toLocaleString('ko-KR')+'원 한도 · 새 배송지 입력까지만 자동 진행 (저장·결제 안 함)',async()=>{
+      button(o.order_no+' · '+line.name+' · 선택 '+line.option+' · '+amount.toLocaleString('ko-KR')+'원 한도 · 배송지 입력까지만 자동 진행 (저장·결제 안 함)',async()=>{
        await recheck();
        statusLine.textContent=await chrome.runtime.sendMessage({addressOnly:{order:o.order_no,amount,profile:p,center:tab.id,line}});
       });
@@ -185,6 +208,7 @@ async function init(){
    await chrome.tabs.update(tab.id,{active:true});
   });
  }
+ if(p.mall==='CPKR'&&await deliverySlot(p))return;
  button('현재 주문서의 새 배송지 입력',async()=>{
   const done=(await chrome.storage.session.get(key))[key]||{};
   requireOk(data.items.every((item,i)=>done[i]===signature(item)),'먼저 모든 상품을 준비해 주세요.');

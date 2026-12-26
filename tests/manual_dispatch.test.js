@@ -148,6 +148,38 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call(b,'reconcile',recovery),/권한/);
  await call(h,'reconcile',recovery);
  assert.equal((await view()).queue.length,0);
+ { // Offline paid import and bound checkout receipts never dispatch another order.
+ await db.exec(`INSERT INTO gm_order(order_no,payment_status) VALUES ('20260101-A0000001','PAID'),('20260101-A0000002','PAID');
+ INSERT INTO gm_auto_order(auto_order_no,order_no,ordered_at,member_id,mall_code,received_item_count,process_status)
+ SELECT order_no,order_no,current_date,'user','CPKR',1,'READY' FROM gm_order WHERE order_no LIKE '20260101%';
+ INSERT INTO gm_auto_order_work(auto_order_no,work_type,work_status) SELECT order_no,'ORDER','READY' FROM gm_order WHERE order_no LIKE '20260101%';
+ INSERT INTO gm_auto_order_item(auto_order_no,order_no,mall_code) SELECT order_no,order_no,'CPKR' FROM gm_order WHERE order_no LIKE '20260101%';`);
+ const paidOrder='20260101-A0000001',nextOrder='20260101-A0000002';
+ const prof=(await view()).profile;
+ const paid={...await choose(paidOrder),profile:prof.id,member:h.id,payer:'AG000001',vendor:'12345678900001',cost:21100,confirmed:true};
+ await assert.rejects(call(operator,'paidImport',paid));
+ await assert.rejects(call(admin,'paidImport',{...paid,payer:'AG000002'}));
+ await call(admin,'paidImport',paid);
+ await assert.rejects(call(admin,'paidImport',paid));
+ const entry=await choose(nextOrder);
+ await assert.rejects(call(admin,'paidImport',{...paid,...entry}));
+ await assign(nextOrder);
+ await call(operator,'claim',{work:entry.work,profile:prof.id,login:prof.login});
+ const active=(await view()).job;
+ const body={job:active.id,order:nextOrder,profile:prof.id,login:prof.login,cost:21100,checkout:'1234567890123',vendor:'12345678900002'};
+ await assert.rejects(call(operator,'receipt',body));
+ await call(operator,'bindCheckout',body);
+ for(const bad of [{cost:22000},{vendor:paid.vendor},{order:paidOrder},{checkout:'1234567890124'}])
+  await assert.rejects(call(operator,'receipt',{...body,...bad}));
+ await call(operator,'receipt',body);
+ await assert.rejects(call(operator,'receipt',body));
+ const linked=await db.query(`SELECT j.cost,j.vendor_no,r.payer_shop FROM gm_dispatch_job j JOIN gm_dispatch_result r ON r.job_id=j.id
+ JOIN gm_auto_order_work w USING(work_id) JOIN gm_auto_order a USING(auto_order_no) JOIN gm_auto_order_item i USING(auto_order_no)
+ WHERE j.order_no LIKE '20260101%' AND j.state='DONE' AND w.work_status='COMPLETED' AND a.mall_order_no=j.vendor_no AND i.mall_order_no=j.vendor_no AND r.payer_shop='AG000001'`);
+ assert.equal(linked.rows.length,2);
+ assert.equal((await db.query("SELECT confirmed_by FROM gm_dispatch_result JOIN gm_dispatch_job ON job_id=id WHERE vendor_no=$1",[paid.vendor])).rows[0].confirmed_by,'HQ');
+ assert.ok(linked.rows.every(row=>Number(row.cost)===21100&&row.payer_shop==='AG000001'));
+ }
  await call(h,'profileEdit',change);
  assert.equal((await view()).profile.login,'updated');
  await assert.rejects(call(h,'profileDelete',change),/변경/);
@@ -169,6 +201,6 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  assert.equal(snapshot.pi_ii_vi,pi);
  assert.equal(require('../auto-order-client/pc-runner/manual/extension/prepare').productSpec('CPKR',snapshot).url,url);
  await db.exec(fs.readFileSync('rollback/164_manual_dispatch.sql','utf8').replace(/^\uFEFF/,''));
- assert.equal((await db.query("SELECT count(*) AS n FROM gm_dispatch_164_archive.gm_dispatch_job WHERE state='DONE'")).rows[0].n.toString(),'2');
- assert.equal((await db.query("SELECT count(*) AS n FROM gm_auto_order WHERE order_status='ORDERED'")).rows[0].n.toString(),'2');
+ assert.equal((await db.query("SELECT count(*) AS n FROM gm_dispatch_164_archive.gm_dispatch_job WHERE state='DONE'")).rows[0].n.toString(),'4');
+ assert.equal((await db.query("SELECT count(*) AS n FROM gm_auto_order WHERE order_status='ORDERED'")).rows[0].n.toString(),'4');
 });

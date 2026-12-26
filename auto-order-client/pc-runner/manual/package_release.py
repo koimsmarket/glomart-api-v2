@@ -11,7 +11,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parent
 EXT = ROOT / "extension"
 FILES = set(("manifest.json popup.html popup.js prepare.js bridge.js checkout.js "
-             "worker.js recovery.js session-watch.js offer_rules.js offer_scan.js").split())
+             "worker.js recovery.js session-watch.js offer_rules.js offer_scan.js direct.js").split())
 
 
 def pack(entries):

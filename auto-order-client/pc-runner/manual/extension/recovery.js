@@ -54,3 +54,14 @@ async function recoverLogin(tabId,login){
  }
  return state;
 }
+
+function slotKey(p){return 'dispatch-address:'+profileKey(p);}
+async function phoneTag(phone){
+ const digits=String(phone||'').replace(/[^0-9]/g,'').replace(/^82/,'').replace(/^0/,'');
+ if(!/^10[0-9]{8}$/.test(digits))throw Error('휴대폰 번호 확인 필요');
+ return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(digits))),v=>v.toString(16).padStart(2,'0')).join('');
+}
+async function deliverySlot(p){
+ const key=slotKey(p);
+ return (await chrome.storage.local.get(key))[key];
+}
