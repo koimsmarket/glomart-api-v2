@@ -34,7 +34,8 @@ async function listMembers(db,query,res){
  )
  SELECT (SELECT count(*)::int FROM matched) AS total,b.member_id,
    coalesce(nullif(trim(m.member_name),''),nullif(trim(m.member_name_en),'')) AS member_name,
-   to_char(m.created_at,'YYYY-MM-DD') AS registered_date,
+   coalesce(substring(m.cafe24_raw_json->>'회원 가입일' from '^[0-9]{4}-[0-9]{2}-[0-9]{2}'),
+            to_char(m.created_at,'YYYY-MM-DD')) AS registered_date,
    (SELECT json_object_agg(engine,json_build_object('mode',mode,'minutes_limit',minutes_limit,'tokens_limit',tokens_limit))
     FROM gm_guppy_translation_policy p WHERE p.member_id=b.member_id) AS policy
  FROM (SELECT 1) seed LEFT JOIN batch b ON true LEFT JOIN gm_member m ON m.member_id=b.member_id

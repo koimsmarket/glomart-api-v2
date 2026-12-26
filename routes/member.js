@@ -52,6 +52,7 @@ function pick(b, names, d=''){
 function redactMember(row){
   if(!row) return row;
   const x = Object.assign({}, row);
+  delete x.cafe24_raw_json;
   delete x.password_hash;
   delete x.password_algo;
   delete x.password_updated_at;
@@ -250,7 +251,7 @@ router.post(['/api/gm/member/upsert','/api/member/upsert'], async (req,res)=>{
     await client.query('BEGIN');
     const existingLookup=await canonicalMember(client,p.member_id);
     if(existingLookup) p.member_id=s(existingLookup.member_id);
-    const existing=(await client.query(`SELECT member_id,recommender_id,created_at,recommender_updated_at,relation_calculated_yn FROM gm_member WHERE member_id=$1 FOR UPDATE`,[p.member_id])).rows[0] || null;
+    const existing=(await client.query(`SELECT member_id,recommender_id,created_at FROM gm_member WHERE member_id=$1 FOR UPDATE`,[p.member_id])).rows[0] || null;
     const isNewMember=!existing;
 
     // 회원수정 이메일 중복검사는 현재 회원 본인을 제외한다.
@@ -292,6 +293,13 @@ router.post(['/api/gm/member/upsert','/api/member/upsert'], async (req,res)=>{
     if(!isNewMember && requestedRecommender && s(existing.recommender_id) && requestedRecommender!==s(existing.recommender_id)){
       await client.query('ROLLBACK');
       return res.status(400).json({ok:false,error:'추천인은 최초 등록 후 변경할 수 없습니다.'});
+    }
+    // Cafe24 login repair is insert-only. Never authorize an account change
+    // or grant benefits based on client-supplied session display fields.
+    const repair=syncMode==='login_repair';
+    if(repair && (existing || !p.member_name || p.cafe24_member_id!==p.member_id || requestedRecommender)){
+      await client.query('ROLLBACK');
+      return res.status(409).json({ok:false,error:'LOGIN_REPAIR_CONFLICT'});
     }
     const sql=`INSERT INTO gm_member (
       member_id,cafe24_member_id,member_name,member_name_en,email,phone,country_code,nationality,language_code,cs_language,device_lang,
@@ -348,7 +356,21 @@ router.post(['/api/gm/member/upsert','/api/member/upsert'], async (req,res)=>{
       passwordMeta ? passwordMeta.password_migrated : 'N',
       requestedRecommender ? new Date() : null,
       requestedRecommender ? 'N' : 'Y'];
-    const mr=await client.query(sql, vals);
+    let mr;
+    if(repair){
+      const date=s(b.cafe24_join_date);
+      const valid=/^20\d\d-\d\d-\d\d$/.test(date) && Number.isFinite(Date.parse(date)) &&
+        new Date(date).toISOString().slice(0,10)===date && Date.parse(date)<=Date.now()+9*3600000;
+      mr=await client.query(`INSERT INTO gm_member
+        (member_id,cafe24_member_id,member_name,language_code,cs_language,device_lang,cafe24_raw_json,last_sync_at)
+        VALUES ($1,$1,$2,$3,$4,$5,$6::jsonb,NOW()) ON CONFLICT(member_id) DO NOTHING RETURNING *`,
+        [p.member_id,p.member_name,p.language_code,p.cs_language,p.device_lang||'',
+         valid?JSON.stringify({'회원 가입일':date}):null]);
+      if(!mr.rows.length){
+        await client.query('ROLLBACK');
+        return res.status(409).json({ok:false,error:'LOGIN_REPAIR_CONFLICT'});
+      }
+    }else mr=await client.query(sql, vals);
     if(isNewMember){
       await client.query(`INSERT INTO gm_member_relation_count (member_id,calculated_yn)
         VALUES ($1,'F') ON CONFLICT (member_id) DO NOTHING`,[p.member_id]);
@@ -358,7 +380,7 @@ router.post(['/api/gm/member/upsert','/api/member/upsert'], async (req,res)=>{
     let address=null;
     const syncDefaultAddress = yn(b.sync_default_address_yn || b.syncDefaultAddressYn) === 'Y';
     const hasProfileAddress = !!(p.default_zipcode && p.default_address1 && (p.default_receiver_name || p.member_name) && (p.default_receiver_mobile || p.default_receiver_phone || p.phone));
-    if(syncDefaultAddress && hasProfileAddress){
+    if(!repair && syncDefaultAddress && hasProfileAddress){
       const sourceAddress=addressPayload({
         member_id:p.member_id,address_name:'기본배송지',
         receiver_name:p.default_receiver_name||p.member_name,
@@ -382,7 +404,7 @@ router.post(['/api/gm/member/upsert','/api/member/upsert'], async (req,res)=>{
         ON CONFLICT (address_id) DO UPDATE SET address_name=EXCLUDED.address_name,receiver_name=EXCLUDED.receiver_name,receiver_phone=EXCLUDED.receiver_phone,receiver_mobile=EXCLUDED.receiver_mobile,zipcode=EXCLUDED.zipcode,address1=EXCLUDED.address1,address2=EXCLUDED.address2,address_old=EXCLUDED.address_old,address_full=EXCLUDED.address_full,sido=EXCLUDED.sido,sigungu=EXCLUDED.sigungu,eup_myeon_dong=EXCLUDED.eup_myeon_dong,customs_clearance_code=EXCLUDED.customs_clearance_code,delivery_memo=EXCLUDED.delivery_memo,is_default='Y',updated_at=NOW() RETURNING *`,
         [addressId,p.member_id,'기본배송지',sourceAddress.receiver_name,sourceAddress.receiver_phone,sourceAddress.receiver_mobile,sourceAddress.zipcode,sourceAddress.address1,sourceAddress.address2,sourceAddress.address_old,sourceAddress.address_full,sourceAddress.sido,sourceAddress.sigungu,sourceAddress.eup_myeon_dong,sourceAddress.customs_clearance_code,sourceAddress.delivery_memo]);
       address=ar.rows[0]||null;
-    }else{
+    }else if(!repair){
       const ar=await client.query(`SELECT * FROM gm_member_address WHERE member_id=$1 ORDER BY is_default DESC,last_used_at DESC NULLS LAST,updated_at DESC,created_at DESC LIMIT 1`,[p.member_id]);
       address=ar.rows[0]||null;
     }

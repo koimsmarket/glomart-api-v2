@@ -5,6 +5,7 @@ test('Guppy overrides, validation, funding, authentication and reset',{skip:!pro
  t.after(()=>pg.close());
  await pg.exec("CREATE TABLE gm_member(member_id varchar(80) PRIMARY KEY);INSERT INTO gm_member VALUES ('test'),('other')");
  await pg.exec("ALTER TABLE gm_member ADD member_name text, ADD member_name_en text, ADD created_at timestamp; UPDATE gm_member SET member_name='테스트',created_at='2026-12-25 23:59' WHERE member_id='test'; UPDATE gm_member SET member_name_en='Other' WHERE member_id='other'");
+ await pg.exec('ALTER TABLE gm_member ADD cafe24_raw_json jsonb');
  const app=express(),url='/api/gm/builder/guppy-translation',me='/api/gm/guppy-translation/me';
  const pool={connect:async()=>pool,release(){},query:(sql,p)=>sql.includes('CREATE TABLE')?pg.exec(sql):pg.query(sql,p)};
  app.locals.pool=pool;app.use(express.json());
@@ -40,6 +41,8 @@ test('Guppy overrides, validation, funding, authentication and reset',{skip:!pro
  const person=(await list('test')).items[0];
  assert.equal(person.member_name,'테스트');
  assert.equal(person.registered_date,'2026-12-25');
+ await pg.query("UPDATE gm_member SET cafe24_raw_json=$1 WHERE member_id='test'",[JSON.stringify({'회원 가입일':'2026-09-12 12:34:56'})]);
+ assert.equal((await list('test')).items[0].registered_date,'2026-09-12');
  assert.equal((await list('other')).items[0].member_name,'Other');
  assert.equal((await list('demo_')).items[0].registered_date,null);
  assert.equal((await (await send(me,{},token)).json()).member_name,undefined);
