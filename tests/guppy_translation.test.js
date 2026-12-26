@@ -41,8 +41,10 @@ test('Guppy overrides, validation, funding, authentication and reset',{skip:!pro
  const person=(await list('test')).items[0];
  assert.equal(person.member_name,'테스트');
  assert.equal(person.registered_date,'2026-12-25');
+ assert.equal(person.date_source,'server');
  await pg.query("UPDATE gm_member SET cafe24_raw_json=$1 WHERE member_id='test'",[JSON.stringify({'회원 가입일':'2026-09-12 12:34:56'})]);
  assert.equal((await list('test')).items[0].registered_date,'2026-09-12');
+ assert.equal((await list('test')).items[0].date_source,'cafe24');
  assert.equal((await list('other')).items[0].member_name,'Other');
  assert.equal((await list('demo_')).items[0].registered_date,null);
  assert.equal((await (await send(me,{},token)).json()).member_name,undefined);

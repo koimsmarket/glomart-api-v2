@@ -34,15 +34,16 @@ async function listMembers(db,query,res){
  )
  SELECT (SELECT count(*)::int FROM matched) AS total,b.member_id,
    coalesce(nullif(trim(m.member_name),''),nullif(trim(m.member_name_en),'')) AS member_name,
-   coalesce(substring(m.cafe24_raw_json->>'회원 가입일' from '^[0-9]{4}-[0-9]{2}-[0-9]{2}'),
-            to_char(m.created_at,'YYYY-MM-DD')) AS registered_date,
+   substring(m.cafe24_raw_json->>'회원 가입일' from '^[0-9]{4}-[0-9]{2}-[0-9]{2}') AS cafe_date,
+   to_char(m.created_at,'YYYY-MM-DD') AS registered_date,
    (SELECT json_object_agg(engine,json_build_object('mode',mode,'minutes_limit',minutes_limit,'tokens_limit',tokens_limit))
     FROM gm_guppy_translation_policy p WHERE p.member_id=b.member_id) AS policy
  FROM (SELECT 1) seed LEFT JOIN batch b ON true LEFT JOIN gm_member m ON m.member_id=b.member_id
  ORDER BY lower(b.member_id),b.member_id`,
  [prefix,size,(page-1)*size]);
  const items=result.rows.filter(r=>r.member_id!=null).map(r=>({
-  member_id:r.member_id,member_name:r.member_name,registered_date:r.registered_date,policy:r.policy||{}
+  member_id:r.member_id,member_name:r.member_name,registered_date:r.cafe_date||r.registered_date,
+  date_source:r.cafe_date?'cafe24':'server',policy:r.policy||{}
  }));
  return res.json({ok:true,page,size,total:result.rows[0].total,items});
 }
