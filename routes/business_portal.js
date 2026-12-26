@@ -3,6 +3,7 @@ const path = require('node:path');
 const files = new Map([
   ['/', 'business/index.html'],
   ['/dispatch/', 'public/dispatch/index.html'],
+  ['/dispatch/payments.js', 'public/dispatch/payments.js'],
   ['/dispatch/manual.js', 'public/dispatch/manual.js'],
   ['/shop-translation/', 'public/shop-translation/index.html'],
   ['/shop-translation/run.js', 'public/shop-translation/run.js'],
@@ -11,7 +12,7 @@ const files = new Map([
 const aliases = new Map([['/dispatch','/dispatch/'],['/translation','/shop-translation/'],
   ['/translation/','/shop-translation/'],['/shop-translation','/shop-translation/']]);
 const actions = new Set([
-  ...'login logout identity profiles view orders bind profileEdit profileReconnect profileDelete poll preflight verify claim report done bindCheckout receipt cardJobs cardTax'.split(' ').map(a=>'/api/dispatch/'+a),
+  ...'login logout identity profiles view orders bind profileEdit profileReconnect profileDelete poll preflight verify claim report done bindCheckout receipt cardJobs cardTax shopPayment'.split(' ').map(a=>'/api/dispatch/'+a),
   ...'login logout info paused error next save'.split(' ').map(a=>'/api/shop-translation/'+a)
 ]);
 module.exports = function businessPortal(req,res,next){

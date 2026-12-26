@@ -70,15 +70,20 @@ async function run(db,actor,action,b={}){
    WHERE t.seller_id=g.member_id AND t.shop=g.shop AND t.seller_kind='business' AND t.effective_at<=now()
    AND NOT EXISTS(SELECT FROM gm_shop_seller_terms z WHERE z.shop=t.shop AND z.effective_at<=now()
    AND (z.effective_at>t.effective_at OR (z.effective_at=t.effective_at AND z.seller_id<>t.seller_id)))))) ORDER BY shop`);
- if(action==='savePayment'){
-  check(actor.hq);
+ if(action==='savePayment'||action==='shopPayment'){
+  const local=action==='shopPayment';
+  if(local){
+   const operator=await grant(db,actor.id);
+   check(!actor.hq&&operator.shop===b.shop&&(operator.kind==='BUSINESS'||(actor.id==='derzon'&&operator.shop===DEFAULT_SHOP)));
+   check(actor.version===undefined||String(operator.changed_at)===actor.version);
+  }else check(actor.hq);
   const code=field(b.shop,24);
   conflict((await payers()).some(x=>x.shop===code));
   const {card,money,preferred,issuer,last4}=b;
   check([card,money].every(x=>x===null||typeof x==='string'&&/^[1-9]\d{0,17}$/.test(x))&&
    (card?['하나','우리','신한','KB국민','BC','삼성','롯데','현대','NH농협','기업','기타'].includes(issuer)&&typeof last4==='string'&&/^\d{4}$/.test(last4):issuer===null&&last4===null)&&
    (preferred==='CARD'&&card||preferred==='MONEY'&&money||preferred===null&&!money&&!card),'결제수단과 기본값을 확인하세요.',400);
-  for(const pid of new Set([card,money].filter(Boolean)))conflict(await one("SELECT id FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall='CPKR' AND id=$2 FOR SHARE",[code,pid]));
+  for(const pid of new Set([card,money].filter(Boolean)))conflict(await one("SELECT id FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall='CPKR' AND id=$2 AND ($3::text IS NULL OR member_id=$3) FOR SHARE",[code,pid,local?actor.id:null]));
   const params=[code,card,issuer,last4,money,preferred];
   if(String(b.revision)==='0')await rows('INSERT INTO gm_dispatch_payment(shop,card_profile,issuer,last4,money_profile,preferred) VALUES($1,$2,$3,$4,$5,$6)',params);
   else conflict(await one('UPDATE gm_dispatch_payment SET card_profile=$2,issuer=$3,last4=$4,money_profile=$5,preferred=$6,revision=revision+1 WHERE shop=$1 AND revision=$7 RETURNING shop',[...params,b.revision]));
@@ -276,7 +281,7 @@ async function run(db,actor,action,b={}){
  }
  if(action==='view'){
   const result={id,shop,profile:p,job:j,queue:[],shopRunner:g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')};
-  if(p?.mall==='CPKR')result.payment=await one('SELECT preferred,card_profile,money_profile,issuer,last4 FROM gm_dispatch_payment WHERE shop=$1 AND preferred IS NOT NULL',[shop]);
+  if(p?.mall==='CPKR')result.payment=await one('SELECT revision,preferred,card_profile,money_profile,issuer,last4 FROM gm_dispatch_payment WHERE shop=$1',[shop]);
   if(j)result.salesShop=(await one("SELECT shop FROM gm_order_shop_attribution WHERE order_no=$1 AND state='assigned'",[j.order_no]))?.shop;
   if(b.order){
    const order=field(b.order);
@@ -336,8 +341,10 @@ async function run(db,actor,action,b={}){
    conflict(Number(item.n)===1);
    await rows("SELECT pg_advisory_xact_lock(hashtext('gm-checkout'),hashtext($1))",[b.checkout]);
    conflict(!await one("SELECT 1 FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'checkout'=$1 AND details->>'job'<>$2",[b.checkout,String(j.id)]));
-   await log({job:String(j.id),checkout:b.checkout,cost:b.cost});
-   return {};
+   const payment=await one('SELECT preferred,card_profile,money_profile,issuer,last4 FROM gm_dispatch_payment WHERE shop=$1 AND preferred IS NOT NULL FOR SHARE',[shop]);
+   if(payment)conflict(String(payment.preferred==='CARD'?payment.card_profile:payment.money_profile)===String(p.id));
+   await log({job:String(j.id),checkout:b.checkout,cost:b.cost,preferred:payment?.preferred});
+   return {payment};
   }
   const binding=await one(`SELECT details FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'job'=$1 ORDER BY id DESC LIMIT 1`,[String(j.id)]);
   conflict(binding?.details.checkout===b.checkout && binding.details.cost===b.cost && /^[1-9]\d{8,24}$/.test(field(b.vendor,25)));

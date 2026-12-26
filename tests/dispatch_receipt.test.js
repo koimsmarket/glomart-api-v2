@@ -10,6 +10,7 @@ function read(url,innerText=text){
 }
 test('receipt reads billed amount, never the query price or card name',()=>{
  assert.deepEqual({...read(href)},{vendor,cost:21100});
+ assert.deepEqual({...read(href,text.replace('외환카드 / 일시불','쿠페이 머니'))},{vendor,cost:21100});
  for(const u of [href+'1',href+'&orderId='+vendor,href.replace('mc.','other.'),href.replace('thank-you','order')])assert.equal(read(u),undefined);
  for(const word of ['결제 실패','입금 대기','결제 대기'])assert.equal(read(href,word+text),undefined);
  assert.equal(read(href,text.replace('21,100원','')),undefined);

@@ -16,7 +16,7 @@ test('business host isolation, application compatibility and operator resources'
   const r=await query(path);assert.equal(r.code,200);assert.doesNotMatch(r.text,/cloudtype\.app/i);
   assert.equal(r.headers['referrer-policy'],'no-referrer');
  }
- for(const action of ['cardJobs','cardTax','receipt','bindCheckout'])assert.equal((await query('/api/dispatch/'+action,'POST')).code,202);
+ for(const action of ['shopPayment','cardJobs','cardTax','receipt','bindCheckout'])assert.equal((await query('/api/dispatch/'+action,'POST')).code,202);
  assert.equal((await query('/dispatch?profile=7')).headers.location,'/dispatch/?profile=7');
  for(const path of ['/builder/','/auto-order/','/gm-admin-auth/login','/api/gm/orders','/public/dispatch/','/dispatch/../server.js']){
   assert.equal((await query(path)).code,404);

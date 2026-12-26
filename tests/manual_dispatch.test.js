@@ -167,7 +167,8 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await call(admin,'savePayment',setting);
  assert.equal((await view()).payment.preferred,'CARD');
  await assert.rejects(call(admin,'savePayment',setting));
- await call(admin,'savePayment',{...setting,revision:'1',preferred:'MONEY'});
+ await assert.rejects(call(b,'shopPayment',{...setting,revision:'1',preferred:'MONEY'}));
+ await call(operator,'shopPayment',{...setting,revision:'1',preferred:'MONEY'});
  assert.equal((await view()).payment.preferred,'MONEY');
  assert.ok((await call(operator,'cardJobs')).vendors.includes(paid.vendor));
  const tax={vendor:paid.vendor,total:21100,taxable:3636,vat:364,nonTaxable:17100};

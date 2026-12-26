@@ -543,8 +543,28 @@ async function bindPaidTab(center,id,p,j,cost){
  const checkout=checkoutNumber(u);
  if(!checkout)return inject(center,displayWatch,j.order_no+' · 주문서 번호 확인 불가 · 결제 결과 직접 대조 필요');
  const body={profile:p.id,login:p.login,order:j.order_no,job:j.id,checkout,cost};
- await inject(center,request,'bindCheckout',body);
+ const bound=await inject(center,request,'bindCheckout',body);
  await chrome.storage.session.set({['receipt:'+id]:{body,center,expires:Date.now()+7200000}});
+ if(bound.payment){
+  const note=await inject(id,selectFunding,bound.payment);
+  await inject(center,displayWatch,note);
+ }
+}
+function selectFunding(pref){
+ const card=pref.preferred==='CARD';
+ const label=card?pref.issuer+' 법인카드 끝 '+pref.last4+' 일시불':'쿠페이머니';
+ const rx=card?/^(?:신용(?:카드)?[·\/ㆍ,]?체크카드|신용카드|법인카드|신용[\/]체크카드)$/ : /^쿠페이머니(?:[\d,]+원)?$/;
+ const radios=Array.from(document.querySelectorAll('input[type=radio]')).filter(x=>{
+  if(x.disabled||x.checked&&x.hidden)return false;
+  return Array.from(x.labels||[]).some(el=>el.getClientRects().length&&rx.test(el.innerText.replace(/\s/g,'')));
+ });
+ if(radios.length===1&&!radios[0].checked)radios[0].click();
+ const msg='지정 결제수단 · '+label+' · '+(radios.length===1&&radios[0].checked?'수단 선택됨 · 상세 확인 필요':'자동 선택 보류 · 직접 선택 필요')+' · 다른 수단으로 결제하지 마세요.';
+ const box=document.getElementById('gm-payment-guide')||document.createElement('div');
+ box.id='gm-payment-guide';box.setAttribute('role','status');box.textContent=msg;
+ box.style.cssText='position:sticky;top:0;background:#fff2cc;color:#452b00;padding:12px;text-align:center;z-index:999';
+ document.body.prepend(box);
+ return msg;
 }
 function checkoutNumber(u){
  if(!['https://checkout.coupang.com','https://mc.coupang.com','https://order.coupang.com'].includes(u.origin))return;
@@ -559,7 +579,7 @@ function readPaidReceipt(checkout){
  const text=document.body.innerText.split(/함께 구매|추천 상품|주문 상세보기/)[0];
  if(!/주문이\s*완료/.test(text)||/결제\s*(실패|대기)|입금\s*대기|미결제|취소된 주문/.test(text))return;
  const totals=[...text.matchAll(/총\s*결제\s*금액[^\d원]{0,70}([\d,]+)\s*원/g)];
- if(totals.length!==1||!/(카드|일시불)/.test(totals[0][0]))return;
+ if(totals.length!==1||!/(카드|일시불|쿠페이\s*머니)/.test(totals[0][0]))return;
  return {vendor,cost:Number(totals[0][1].replaceAll(',',''))};
 }
 async function capturePaidTab(id){

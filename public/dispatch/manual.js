@@ -41,7 +41,12 @@ async function refresh(action,body){
   else add(launcher,'h2','선택한 주문 · '+order+' · '+mall(vendor));
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
   render(view,profiles.length,selected?order:null);
-  if(view.payment){
+  if(!selected&&view.shopRunner&&view.profile?.mall==='CPKR'){
+   const panel=add(launcher,'details','');
+   add(panel,'summary','샵 결제수단 설정');
+   paymentEditor(panel,{payers:[{shop:view.shop}],payments:view.payment?[{...view.payment,shop:view.shop}]:[],profiles:profiles.map(x=>({...x,shop:view.shop,member_id:view.id}))},'shopPayment');
+  }
+  if(view.payment?.preferred){
    const x=view.payment,isCard=x.preferred==='CARD',key=isCard?x.card_profile:x.money_profile;
    const note=add($('work'),'p','기본 결제수단 · '+(isCard?x.issuer+' 법인카드 · 끝 '+x.last4+' · 일시불':'쿠페이머니 · 사업자 지출증빙 확인')+
      (String(key)===String(view.profile.id)?' · 결제는 직접 진행하세요.':' · 연결 프로필이 다릅니다. 결제 전 본사 확인 필요'));
@@ -199,7 +204,7 @@ function render({shopRunner,salesShop,payers,automation,shop:code,profile:p,queu
   for(const k of ['CPKR','ALKR'])add(select,'option',mall(k)).value=k;
   return;
  }
- if(!order&&!new URL(location.href).searchParams.has('demo'))autoControls(root,p,shopRunner);
+ if(!order&&!new URL(location.href).searchParams.has('demo')&&!new URL(location.href).searchParams.has('receipts'))autoControls(root,p,shopRunner);
  add(root,'p',[p.pc,p.profile,mall(p.mall),p.login].join(' · '));
  const link=add(root,'a',mall(p.mall)+' 새 탭에서 열기');
  link.href=p.mall==='CPKR'?'https://www.coupang.com/':'https://www.aliexpress.com/';link.target='_blank';link.rel='noopener noreferrer';
