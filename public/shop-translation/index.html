@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>사업자 번역 실행 | Glomart</title><link rel="stylesheet" href="/shop-translation/style.css">
+<main class="compact"><header><h1>Glomart · 사업자 번역</h1>
+<p>이 화면을 열어 두면 승인된 상품명과 옵션을 Google 번역으로 처리합니다. 기기가 절전 상태가 되면 작업이 멈출 수 있습니다.</p>
+<output id="msg" role="status"></output></header>
+<section id="login" hidden><form id="form" method="post">
+<label>글로마트 ID<input name="member" autocomplete="username" required maxlength="64"></label>
+<label>비밀번호<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+<label>샵 코드 (여러 샵 운영 시)<input name="shop" placeholder="AG000001"></label>
+<label>이 기기<select name="device"><option value="pc">PC</option><option value="mobile">휴대폰</option></select></label>
+<small>같은 종류의 기기로 로그인하면 기존 기기의 번역 연결이 해제됩니다. 번역 전용 로그인은 최대 365일 유지됩니다.</small>
+<label><input type="checkbox" required name="consent"> 이 기기의 전력 및 데이터를 사용한 번역에 동의합니다.</label>
+<button>로그인</button></form></section>
+<section id="control" hidden><h2 id="identity"></h2><p id="roles"></p>
+<p id="count"></p><button id="start">가동 시작</button><button id="stop">일시정지</button><button id="logout">연결 해제</button></section>
+</main><script src="/shop-translation/run.js"></script></html>

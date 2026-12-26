@@ -204,7 +204,7 @@ function settleKeyword(body){
   finishKeyword(job,valid?ko:'');
   return {completed:valid};
 }
-async function claimOnce(pool, body) {
+async function claimOnce(pool, body, catalogOnly=false) {
   const {workerId, count}=body || {};
   if(!uuid.test(workerId)||!Number.isInteger(count)||count<1||count>30)return {invalid:true};
   // Defer new bulk work under pressure; do not delay heartbeat, settle or release.
@@ -230,7 +230,7 @@ async function claimOnce(pool, body) {
   try{
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('gm_dynamic_translation_claim'))");
-    if(keywords.size){
+    if(!catalogOnly&&keywords.size){
       const leases=await client.query("SELECT count(*)::int AS total,count(*) FILTER (WHERE worker_id=$1)::int AS mine FROM gm_dynamic_translation_job WHERE state='leased' AND lease_until>now()",[workerId]);
       const {mine,total}=leases.rows[0];
       const urgent=claimKeywords(workerId,count-mine,total);
@@ -330,5 +330,6 @@ async function settle(pool, body) {
 }
 
 module.exports={keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
+  claimCatalog:(pool,workerId)=>claimOnce(pool,{workerId,count:1},true),
   heartbeat:(pool,body)=>maintainWorker(pool,body),
   release:(pool,body)=>maintainWorker(pool,body,true)};

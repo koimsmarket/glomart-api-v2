@@ -246,6 +246,7 @@ async function savePc(pool, input) {
 }
 
 module.exports = {
+  shopCursor:lang=>({priority:PRIMARY_TARGETS.includes(lang)?1:2,lang,filters:['missing']}),
   KEY, COOLDOWN, PROGRESS, MANUAL, status, nextPc, savePc,
   attachSearch: display.attach,
   scanJobs: jobs, scanLanguages: ESTIMATE_TARGETS, requestScan:missingScan.request,

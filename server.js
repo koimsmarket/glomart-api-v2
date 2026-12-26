@@ -81,6 +81,10 @@ app.use(require('./routes/admin_session_gate').middleware);
 app.get('/api/gm/models/hplt-v004/:pair/:file', require('./routes/model_download'));
 app.use(['/dispatch','/public/dispatch'],(req,res,next)=>{res.set({'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'; script-src 'self'; object-src 'none'; base-uri 'none'"});next();});
 app.use('/api/dispatch',require('./auto-order/routes/manual_dispatch'));
+app.use('/api/shop-translation',require('./routes/shop_translation'));
+app.use(['/shop-translation','/public/shop-translation'],(req,res,next)=>{
+ res.set({'Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; connect-src 'self' https://translate.googleapis.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});next();
+});
 app.use(['/auto-order','/api/auto-order','/api/gm/auto-order'],require('./auto-order/routes/dispatch_guard'));
 app.use(express.static('public'));
 app.use('/public', express.static(path.join(__dirname, 'public')));
@@ -308,6 +312,10 @@ function makePool(){
 }
 
 const pool = makePool();
+pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/170_shop_translation.sql'),'utf8'))
+ .then(()=>pool.query('INSERT INTO gm_shop_translation_scan(lang) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING',
+   [require('./services/product/i18n_fill').scanLanguages]))
+ .catch(e=>console.error('[shop-translation] schema',e.code));
 // Only bootstrap 164 on first deployment. Respect revocations and archived installations.
 (async()=>{
  const db=await pool.connect();
