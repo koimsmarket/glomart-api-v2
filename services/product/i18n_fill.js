@@ -99,10 +99,13 @@ async function status(pool) {
   const activity = rows.get(PROGRESS);
   const progress = activity ? JSON.parse(activity.config_value) : {};
   const scan=await missingScan.status(pool);
-  const blocks=await detail.status(pool);
+  // Product and option work stays available during a detail migration or outage.
+  const blocks=detail.ready(pool)?await detail.status(pool).catch(e=>{
+    console.warn('[DETAIL_COUNTS]',e.code||e.name);return {};
+  }):{};
   scan.detail={total:blocks.total,ready:blocks.ready};
   const counts=(scan.counts||[]).map(r=>({
-    lang:r.lang,translatedDetails:blocks[r.lang],details:blocks.total-blocks[r.lang],translatedProducts:r.product_translated,translatedOptions:r.option_translated,
+    lang:r.lang,translatedDetails:blocks[r.lang],details:blocks.total==null?null:blocks.total-blocks[r.lang],translatedProducts:r.product_translated,translatedOptions:r.option_translated,
     products:r.product_missing,options:r.option_missing,
     refreshProducts:r.product_refresh,refreshOptions:r.option_refresh
   }));
@@ -154,8 +157,10 @@ async function nextPc(pool, input, carry=null) {
     cursor.detailAfter=after;
     cursor.detailDone=input?.detailDone===true;
     async function detailPage(){
-      if(cursor.detailDone||carry?.length)return null;
-      const list=await detail.page(pool,target,after);
+      if(cursor.detailDone||carry?.length||!detail.ready(pool))return null;
+      const list=await detail.page(pool,target,after).catch(e=>{
+        console.warn('[DETAIL_PAGE]',e.code||e.name);return [];
+      });
       cursor.detailDone=list.length<50;
       if(!list.length)return null;
       return {done:false,priority,filter,items:list.map(r=>({...r,missing:[target]})),languages:[target],
@@ -276,7 +281,8 @@ module.exports = {
   KEY, COOLDOWN, PROGRESS, MANUAL, status, nextPc, savePc,
   attachSearch: display.attach,
   scanJobs: jobs, scanLanguages: ESTIMATE_TARGETS, async requestScan(pool,settings){
-    if(!settings)await pool.query("UPDATE gm_detail_block_scan SET last_pid='',done=false WHERE done");
+    if(!settings&&detail.ready(pool))await pool.query("UPDATE gm_detail_block_scan SET last_pid='',done=false WHERE done")
+      .catch(e=>console.warn('[DETAIL_RECOUNT]',e.code||e.name));
     return missingScan.request(pool,settings);
   },
   start() {}

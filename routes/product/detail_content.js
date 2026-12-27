@@ -25,6 +25,6 @@ router.post('/api/gm/product/detail-translations',async(req,res)=>{
  if(!['CPKR','ALKR'].includes(mall)||typeof pid!=='string'||!/^\d{5,30}$/.test(pid)||!detail.targets.includes(lang)||
     ![undefined,'offline','429'].includes(reason))return res.status(400).json({ok:false});
  try{res.json({ok:true,entries:await detail.read(db(req),mall,pid,lang,reason)});}
- catch(e){console.warn('[DETAIL_TRANSLATIONS]',e.code||e.name);res.status(503).json({ok:false});}
+ catch(e){console.warn('[DETAIL_TRANSLATIONS]',e.code||e.name);res.status(500).json({ok:false,error:e.code==='42P01'?'DETAIL_NOT_READY':e.code==='42501'?'DETAIL_ACCESS':e.code==='53300'?'DETAIL_BUSY':'DETAIL_READ_ERROR'});}
 });
 module.exports=router;

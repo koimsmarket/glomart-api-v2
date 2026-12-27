@@ -313,9 +313,7 @@ function makePool(){
 }
 
 const pool = makePool();
-pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/175_detail_i18n.sql'),'utf8'))
- .then(()=>require('./services/product/detail_i18n').start(pool))
- .catch(e=>console.error('[DETAIL_I18N_INIT]',e.code||e.name));
+require('./services/product/detail_i18n').start(pool);
 pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/170_shop_translation.sql'),'utf8'))
  .then(()=>pool.query('INSERT INTO gm_shop_translation_scan(lang) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING',
    [require('./services/product/i18n_fill').scanLanguages]))

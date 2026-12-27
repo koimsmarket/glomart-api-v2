@@ -41,11 +41,24 @@ async function scan(pool){
   await c.query('COMMIT');return !!r;
  }catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}
 }
+const initializing=new WeakSet();
+function ready(pool){return !initializing.has(pool);}
 function start(pool){
+ initializing.add(pool);
+ const schema=require('fs').readFileSync(require('path').join(__dirname,'../../migrations/175_detail_i18n.sql'),'utf8');
  async function run(){
   let delay=1000;
-  try{if(!pool.waitingCount&&!pool.__gmSearchPriorityActive&&!await scan(pool))delay=30000;}
-  catch(e){console.warn('[DETAIL_SCAN]',e.code||e.name);delay=60000;}
+  try{
+   if(!ready(pool)){
+    await pool.query(schema);
+    initializing.delete(pool);
+   }
+   if(!pool.waitingCount&&!pool.__gmSearchPriorityActive&&!await scan(pool))delay=15000;
+  }catch(e){
+   console.warn(ready(pool)?'[DETAIL_SCAN]':'[DETAIL_I18N_INIT]',e.code||e.name);
+   if(e.code==='42P01')initializing.add(pool);
+   delay=30000;
+  }
   setTimeout(run,delay).unref();
  }
  run();
@@ -85,4 +98,4 @@ async function read(pool,mall,pid,lang,reason){
  if(reason&&missing.length)await require('./dynamic_translation').enqueueDetail(pool,mall,pid,lang,reason);
  return rows.filter(r=>r.text).map(r=>({source:r.source_text,text:r.text,lang,engine:'G'}));
 }
-module.exports={sources,sync,scan,start,save,stored,page,status,read,targets};
+module.exports={ready,sources,sync,scan,start,save,stored,page,status,read,targets};
