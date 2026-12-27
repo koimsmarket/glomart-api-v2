@@ -43,12 +43,26 @@ test('receipt masked by Coupang must match both visible ends after full input co
      querySelectorAll:q=>q==='button'?[{innerText:'선택완료',getClientRects:()=>[1],click(){open=false}}]:[]};
     c.document.querySelectorAll=()=>open?[{contentDocument:doc}]:[];
     c.setTimeout=f=>f();
-    assert.equal(!!(await c.applyPreviewExpense('a',false)).ok,ok);
+    assert.equal(!!(await c.applyExpense('a')).ok,ok);
     assert.equal(g.submitted,ok);
     assert.ok(denied());
    }else{
     g.submitted=true;assert.equal(denied(),!ok);
    }
   }
+ }
+});
+test('only receipt processing consent is applied in preview and live checkout',async()=>{
+ for(const preview of [true,false])for(const optional of [true,false]){
+  const {start,c,body}=fixture();start('1234569015',preview);
+  c.glomartOrderCheck.filled=true;
+  let open=true;
+  const box={checked:false,labels:[{innerText:'현금영수증 발급을 위하여 '+(optional?'선택 광고':'발급 정보를 ')+'5년간 처리에 동의합니다.'}],click(){this.checked=true}};
+  const doc={location:new URL('/api/v1/cashReceipt',c.location),getElementById:()=>({checked:true,value:'1234569015'}),
+   querySelector:()=>({selectedOptions:[{text:'사업자등록번호'}]}),
+   querySelectorAll:q=>q==='button'?[{innerText:'선택완료',getClientRects:()=>[1],click(){open=false}}]:[box]};
+  c.document.querySelectorAll=()=>open?[{contentDocument:doc}]:[];c.setTimeout=f=>f();
+  assert.equal(!!(await c.applyExpense('a')).ok,!optional);
+  assert.equal(box.checked,!optional);assert.equal(open,optional);
  }
 });

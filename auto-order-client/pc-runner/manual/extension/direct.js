@@ -168,7 +168,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    const prepared=await inject(id,fillExpenseForm,j.order_no);
    if(!prepared.ok){step=prepared.note||step;throw Error();}
    await check();
-   const expenseResult=await inject(id,applyPreviewExpense,j.order_no,!!first.consent);
+   const expenseResult=await inject(id,applyExpense,j.order_no);
    if(!expenseResult.ok){step=expenseResult.note||step;throw Error();}
    expenseStatus=expenseResult.note;
    await show(expenseStatus+' · 배송지 준비 중');
@@ -238,7 +238,8 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   }
   await check();
   if(!first.preview&&!first.pairPreview&&JSON.stringify(await deliverySlot(p))!==JSON.stringify(slot)||slot&&!priorTag)throw Error();
-  const {entry,...delivery}=first.delivery;
+  const {entry:providedEntry,...delivery}=first.delivery;
+  const entry=providedEntry??{mode:'open'};
   const road=String(delivery.receiver_address1||'').replace(/^경기\s+/,'경기도 ').match(/^(.+(?:대로|로|길)\s+\d+(?:-\d+)?)\s+(\S+아파트)$/);
   if(road){
    delivery.receiver_address1=road[1];
@@ -295,12 +296,12 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
      }
      return {};
     },entry||null);
-    if(result.ok)memo=result.access?'문 앞 · 공동현관 입력 확인':'문 앞 선택 확인 · 공동현관 확인 필요';
+    if(result.ok)memo=result.access?(entry.mode==='open'?'문 앞 · 비밀번호 없이 출입 가능 확인':'문 앞 · 공동현관 입력 확인'):'문 앞 선택 확인 · 공동현관 확인 필요';
    }
    memoNote=' · '+memo;
    if(shop){
     await check();
-    if(!door||!memo.startsWith('문 앞')||entry&&!memo.includes('입력 확인')){
+    if(!door||!memo.startsWith('문 앞')||!memo.endsWith('확인')){
      await show('배송 요청사항 직접 확인 필요 · 결제 금지');return {ready:false};
     }
     const result=await inject(id,function(order){
@@ -324,13 +325,15 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
     await check();
     if(JSON.stringify(await certificate())!==JSON.stringify(registered))throw Error();
     if(!(await inject(id,openExpenseForm,j.order_no)).ok||!(await inject(id,fillExpenseForm,j.order_no)).ok)throw Error();
-    await show('지출증빙 입력 완료 · 쿠팡에서 동의 내용을 확인하고 선택완료를 눌러 주세요. 신청 확인 전 결제 금지');
-    if(first.moneyReview)return {ready:false};
+    await check();
+    const receipt=await inject(id,applyExpense,j.order_no);
+    if(!receipt.ok){step=receipt.note||'지출증빙 신청 결과';throw Error();}
+    await check();
    }
    if(!money&&(first.moneyReview||memo.includes('필요')))return show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · 저장 및 결제 안 함');
   }
   if(!first.preview)await bindPaidTab(center,id,p,j,spec.cost);
-  if(money)return show('현금영수증 지출증빙 신청 결과 및 배송지 확인 필요 · 결제 보류');
+  if(money)return show('지출증빙 신청 선택 확인 · 배송지 및 결제금액 최종 확인');
   return show(spec.option+' · '+spec.cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료'+memoNote+' · 저장 및 결제 안 함');
  }catch{return show('중지 · '+step+' 확인 필요 · 저장 및 결제 안 함');}
 }

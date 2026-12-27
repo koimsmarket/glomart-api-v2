@@ -65,6 +65,13 @@ function openExpenseForm(order){
  buttons[0].focus();buttons[0].click();return {ok:true};
 }
 async function fillExpenseForm(order){
+ for(let retry=0;retry<3;retry++){
+  const result=await fill().catch(()=>({}));
+  if(result.ok)return result;
+  await new Promise(resolve=>setTimeout(resolve,500));
+ }
+ return {};
+ async function fill(){
  const guard=globalThis.glomartOrderCheck;
  if(!guard||guard.order!==order||guard.url!==location.href||!guard.money||!guard.number)return {};
  const wait=()=>new Promise(r=>setTimeout(r,180));
@@ -108,9 +115,10 @@ async function fillExpenseForm(order){
  return {ok:true};
 }
 
-async function applyPreviewExpense(order,consent){
+}
+async function applyExpense(order){
  const g=globalThis.glomartOrderCheck;
- if(!g?.preview||!g.money||g.order!==order||g.url!==location.href||!g.number)return {};
+ if(!g||(!g.preview&&!g.filled)||!g.money||g.order!==order||g.url!==location.href||!g.number)return {};
  const find=()=>[...document.querySelectorAll('iframe')].map(x=>x.contentDocument).find(d=>d?.location.origin===location.origin&&d.location.pathname==='/api/v1/cashReceipt');
  const doc=find();
  if(!doc)return {};
@@ -123,9 +131,9 @@ async function applyPreviewExpense(order,consent){
  const checks=[...doc.querySelectorAll('input[type=checkbox]')].filter(e=>e.id!=='cash-receipt__checkbox'&&!e.checked);
  if(checks.length){
   const label=Array.from(checks[0].labels||[],x=>x.innerText).join('').replace(/\s/g,'');
-  if(!consent||checks.length!==1||checks[0].disabled||!/^현금영수증발급을위하여.{0,80}5년간처리에동의합니다\.?$/.test(label))return {note:'현금영수증 발급 정보 처리 동의'};
+  if(/선택|마케팅|광고/.test(label)||checks.length!==1||checks[0].disabled||!/^현금영수증발급을위하여.{0,80}5년간처리에동의합니다\.?$/.test(label))return {note:'현금영수증 발급 정보 처리 동의'};
   checks[0].click();await wait();
-  if(!checks[0].checked)return {note:'동의 상태'};
+  if(!checks[0].checked||!ready())return {note:'동의 상태'};
  }
  const buttons=[...doc.querySelectorAll('button')].filter(b=>b.innerText.trim()==='선택완료'&&!b.disabled&&b.getClientRects().length);
  if(!ready()||buttons.length!==1)return {note:'지출증빙 선택완료 버튼'};

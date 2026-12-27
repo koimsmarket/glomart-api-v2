@@ -485,7 +485,7 @@ function historyMatch(vendor){
  const text=document.body.innerText.replace(/\s/g,'');
  return {matched:text.includes('로그아웃')&&text.includes('총결제금액')&&text.match(/주문번호(\d+)/)?.[1]===vendor};
 }
-async function previewPair(center,p,j,jobs,api,args,reservation,consent){
+async function previewPair(center,p,j,jobs,api,args,reservation){
  let phase='두 주문 확인';
  try{
   phase='사업자등록번호';
@@ -601,7 +601,7 @@ async function previewPair(center,p,j,jobs,api,args,reservation,consent){
    if(buyer.state==='matched')await accountState(p,'matched');
    if(!await remembered(p)||JSON.stringify(await expense())!==JSON.stringify(registered))throw Error();
    if(!foreground){await chrome.tabs.update(id,{active:true});foreground=true;await delay(600);await fresh();}
-   const result=await finishDirect(center,id,p,{...job,shop:first.shop,pairPreview:true,registered,consent},amount,fresh,true,q.cost);
+   const result=await finishDirect(center,id,p,{...job,shop:first.shop,pairPreview:true,registered},amount,fresh,true,q.cost);
    if(!result?.ready)return {note:phase+' · 결과 확인 필요 · 자동 결제 없음'};
    previous={url,spec:result.spec};
   }
@@ -631,7 +631,7 @@ async function reviewOpen(center,msg,open){
  phase='예약 정보';
  const v=await api('prepareNext',args);
  const jobs=[{...view,moneyReview:true},{job:{order_no:req.order,id:'preview-'+v.work},items:[v.item],delivery:v.delivery,saleAmount:req.amount,preview:true,moneyReview:true}];
- return await previewPair(center,p,j,jobs,api,args,v,msg.consent===true);
+ return await previewPair(center,p,j,jobs,api,args,v);
  }catch{return {note:phase+' 확인 필요 · 중지'};}
 }
 function displayReview(note){
