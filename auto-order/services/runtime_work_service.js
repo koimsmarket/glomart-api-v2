@@ -779,6 +779,7 @@ async function updateState(pool, workId, data) {
          WHERE auto_order_no=$1`,
         [work.auto_order_no, clean(detail.mall_order_no) || null]
       );
+      await require('./dispatch_preparing')(db, work.auto_order_no);
     } else if (storedStatus === 'PAYMENT_WAITING') {
       await db.query(
         `UPDATE gm_auto_order

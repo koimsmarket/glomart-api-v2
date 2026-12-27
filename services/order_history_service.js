@@ -45,7 +45,7 @@ function actionsFor(order, normalizedItems){
     return_request:false, return_withdraw:false,
     shipping_trace:false, purchase_confirm:false
   };
-  if(source==='MIXED'&&customerIsClear(customer)&&!confirmed&&cancellationPolicy(order,normalizedItems).blocked){
+  if(source==='MIXED'&&customerIsClear(customer)&&!confirmed&&(seller==='PREPARING'||cancellationPolicy(order,normalizedItems).blocked)){
     actions.cancel_request=true;
     return actions;
   }
@@ -92,6 +92,7 @@ function displayStatus(order, items){
     READY_TO_ORDER:'주문대기', ORDERED:'주문완료', PREPARING:'상품준비중',
     SHIPPING:'배송중', DELIVERED:'배송완료', CANCELLED:'주문취소'
   };
+  if(seller==='PREPARING' && upper(order.shipping_status)==='PENDING')return '배송준비중';
   if(sellerMap[seller]) return sellerMap[seller];
   const shipping = text(order.shipping_status || (items[0] && items[0].item_shipping_status)).toLowerCase();
   const shippingMap = { pending:'배송준비중', preparing:'상품준비중', shipping:'배송중', delivered:'배송완료', completed:'배송완료' };

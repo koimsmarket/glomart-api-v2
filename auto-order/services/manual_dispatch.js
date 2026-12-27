@@ -57,6 +57,7 @@ async function run(db,actor,action,b={}){
   await rows("UPDATE gm_auto_order_work SET work_status='COMPLETED',completed_at=now(),updated_at=now() WHERE work_id=$1",[j.work_id]);
   await rows("UPDATE gm_auto_order SET process_status='COMPLETED',order_status='ORDERED',ordered_item_count=received_item_count,mall_order_no=$2,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,no]);
   await rows("UPDATE gm_auto_order_item SET ordered_quantity=quantity,item_order_status='ORDERED',process_status='COMPLETED',mall_order_no=$2,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,no]);
+  await require('./dispatch_preparing')(db,w.auto_order_no);
  }
  const auto=require('./dispatch_auto');
  if(action==='priceNotice'){

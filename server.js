@@ -333,6 +333,10 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/172_dispatch_session.sql'),'utf8'));
   require('./auto-order/services/dispatch_auto').start(pool);
   console.log('[dispatch] 172 ready');
+  try {
+    const count = await require('./auto-order/services/dispatch_preparing')(db);
+    console.log('[dispatch] reconciled shipping preparation', count);
+  } catch (error) { console.error('[dispatch] preparation reconciliation failed',error.code); }
  }catch(err){await db.query('ROLLBACK').catch(()=>{});throw err;}
  finally{db.release();}
 })().catch(e=>console.error('[dispatch] schema check failed',e.code));

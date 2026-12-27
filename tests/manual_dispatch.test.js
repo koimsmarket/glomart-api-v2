@@ -11,7 +11,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  INSERT INTO gm_member VALUES('derzon'),('shop2');
  CREATE TABLE gm_shop_seller_terms(shop text,seller_id text,seller_kind text,effective_at timestamptz default now());
  CREATE TABLE gm_order_item(order_no text,pi_ii_vi text,mall_code text,product_url text,created_at timestamp);
- CREATE TABLE gm_order(order_no text primary key,member_id text,payment_status text,order_status text,customer_status text,seller_status text,
+ CREATE TABLE gm_order(order_no text primary key,member_id text,payment_status text,order_status text,customer_status text,seller_status text,shipping_status text default 'pending',updated_at timestamp,cs_status text,cancel_status text,refund_status text,refund_amount int,refund_completed_at timestamp,purchase_confirmed_at timestamp,purchase_confirmed_yn text,
  receiver_name text,receiver_mobile text,receiver_phone text,receiver_safe_phone text,receiver_zipcode text,receiver_address1 text,receiver_address2 text,delivery_memo text);`);
  for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','164_manual_dispatch','167_dispatch_assignment','167_dispatch_assignment','171_dispatch_payment','168_dispatch_auto','168_dispatch_auto'])
   await db.exec(fs.readFileSync('migrations/'+f+'.sql','utf8').replace(/^\uFEFF/,''));
