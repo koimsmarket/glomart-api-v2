@@ -191,6 +191,10 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call(operator,'shopCertificate',{...registration,number:'1234567890'}));
  const reg=await call(operator,'shopCertificate',registration);
  assert.equal(reg.certificate.ending,'7891');
+ assert.equal(reg.certificate.registration,registration.number);
+ const display={shop:registration.shop,showRegistration:true};
+ assert.equal((await call(operator,'certificateStatus',display)).certificate.registration,registration.number);
+ await assert.rejects(call(operator,'certificateStatus',{...display,shop:'AG000002'}));
  assert.equal((await call(b,'certificateStatus')).certificate,null);
  assert.ok(!JSON.stringify(await call(operator,'certificateStatus')).includes(registration.number));
  await assert.rejects(call(operator,'shopCertificate',registration));

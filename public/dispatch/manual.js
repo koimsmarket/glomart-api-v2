@@ -363,7 +363,8 @@ function shopCertificatePanel(root,view){
  let revision;
  function render(c){
   revision=String(c?.revision||0);
-  title.textContent='사업자등록번호 · '+(c?'등록됨 (끝 '+c.ending+')':'미등록');
+  const number=String(c?.registration||'').replace(/^(\d{3})(\d{2})(\d{5})$/,'$1-$2-$3');
+  title.textContent='사업자등록번호 · '+(c?'등록됨 '+(number||'(끝 '+c.ending+')'):'미등록');
   status.textContent=c?'변경하려면 새 번호 전체를 입력하세요.':'쿠페이머니 발주 전 사업자등록번호를 입력하세요.';
   save.textContent=c?'사업자등록번호 변경':'사업자등록번호 등록';f.hidden=false;
  }
@@ -378,5 +379,5 @@ function shopCertificatePanel(root,view){
    $('work').querySelector('.liveControls')?.livePoll();
   }catch(err){status.textContent=err.message;}finally{save.disabled=false;}
  };
- api('certificateStatus').then(r=>render(r.certificate)).catch(e=>status.textContent=e.message);
+ api('certificateStatus',{shop:view.shop,showRegistration:true}).then(r=>render(r.certificate)).catch(e=>status.textContent=e.message);
 }
