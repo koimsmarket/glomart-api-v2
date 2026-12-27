@@ -1,5 +1,5 @@
 'use strict';
-// Only on the temporary comparison tab. Never click on the actual order tab.
+// Compare only on an inactive product page. Never follow a checkout or login redirect.
 function selectPack(group,item,vendor,units,price){
  const url=new URL(location.href);
  if(url.origin!=='https://www.coupang.com'||url.pathname.replace(/\/$/,'')!=='/vp/products/'+group||
@@ -57,6 +57,7 @@ async function scanPacks(tabId,expected,guard,adapter){
   const u=new URL(t.url);
   return u.origin==='https://www.coupang.com'&&u.pathname.replace(/\/$/,'')==='/vp/products/'+base.group;
  };
+ if(original.active)return '열려 있는 상품은 백그라운드 발주 탭에서만 비교합니다.';
  if(!sameProduct(original))return '상품 변경으로 비교 중지';
  async function snapshot(id,units,limit){
   let refreshed=false;
@@ -80,29 +81,29 @@ async function scanPacks(tabId,expected,guard,adapter){
  for(const candidate of candidates){
   if(Date.now()>=deadline){skipped++;failures.add('시간 초과');continue;}
   await guard();
-  let temp,verified=false;
-  stage='비교 탭 열기';
+  const before=await tabs.get(tabId);
+  if(before.active||before.pendingUrl||before.url!==original.url||before.status!=='complete')
+   throw Error('상품 탭 사용 중 · 비교 중지');
+  let verified=false;
+  stage='수량 선택';
   try{
-   temp=await tabs.create({url:original.url,active:false,windowId:original.windowId});
-   stage='기준 옵션 로딩';
-   const source=await snapshot(temp.id,base.units,18);
-   if(!source||source.item!==base.item||source.vendor!==base.vendor){skipped++;continue;}
-   stage='수량 선택';
-   if(!(await execute(temp.id,selectPack,base.group,base.item,base.vendor,candidate.units,candidate.price))){
+   if(!await execute(tabId,selectPack,base.group,base.item,base.vendor,candidate.units,candidate.price)){
     skipped++;continue;
    }
    stage='상세 검증';
-   const other=await snapshot(temp.id,candidate.units,36);
+   const other=await snapshot(tabId,candidate.units,36);
    if(other&&other.item!==base.item&&other.vendor!==base.vendor){
     inspected.push(other);verified=true;
    }else skipped++;
-  }catch{skipped++;}
-  finally{
+  }finally{
    if(!verified)failures.add(candidate.units+'개 '+stage);
-   if(temp){
-    const t=await tabs.get(temp.id).catch(()=>null);
-    if(t&&!t.active&&(sameProduct(t)||t.pendingUrl===original.url))await tabs.remove(temp.id).catch(()=>{});
-   }
+   const t=await tabs.get(tabId);
+   if(t.active||t.pendingUrl||!sameProduct(t))throw Error('비교 중 화면 변경 · 발주 중지');
+   await tabs.update(tabId,{url:original.url});
+   const restored=await snapshot(tabId,base.units,18);
+   if(!restored||restored.item!==base.item||restored.vendor!==base.vendor||
+      JSON.stringify(rules.parse(restored))!==JSON.stringify(base))
+    throw Error('기존 상품 복구 실패 · 발주 중지');
   }
  }
  await guard();

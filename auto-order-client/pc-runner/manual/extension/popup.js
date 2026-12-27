@@ -188,7 +188,8 @@ async function init(){
    await fresh();
    if(p.mall==='CPKR')requireOk(await remembered(p),'쿠팡 상품 탭에서 먼저 계정을 확인하세요.');
    const spec=productSpec(p.mall,item);
-   const tab=await chrome.tabs.create({url:spec.url,active:false});
+   const tab={id:await chrome.runtime.sendMessage({openProduct:{profile:p,item}})};
+   requireOk(Number.isInteger(tab.id),'기존 발주 탭과 주문서를 확인하세요.');
    for(let i=0;i<75;i++){
     await new Promise(resolve=>setTimeout(resolve,200));
     const state=await chrome.tabs.get(tab.id);

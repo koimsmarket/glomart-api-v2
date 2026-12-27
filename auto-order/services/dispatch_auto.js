@@ -192,6 +192,7 @@ function start(pool){
   try{if(await tick(pool))again=true;}catch(e){console.error('[dispatch] scheduling',e.code||'failed');}
   finally{running=false;if(again){again=false;setImmediate(wake);}}
  }
+ setImmediate(wake);
  setInterval(wake,15000).unref();
  return wake;
 }

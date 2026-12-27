@@ -276,17 +276,18 @@ $('refresh').onclick=()=>refresh();
 window.addEventListener('pagehide',reset);
 window.addEventListener('pageshow',()=>refresh());
 
-window.addEventListener('gm-live-auth',()=>{armed=null;clearTimeout(liveTimer);$('auth').hidden=false;$('work').replaceChildren();});
+window.addEventListener('gm-live-auth',()=>{armed=null;clearTimeout(liveTimer);liveTimer=null;$('auth').hidden=false;$('work').replaceChildren();});
 window.addEventListener('gm-dispatch-live',()=>{
- clearTimeout(liveTimer);
+ if(liveTimer)return;
  function update(){
-  if(busy||checking){liveTimer=setTimeout(update,300);return;}
-  $('work').querySelector('.liveOrders')?.liveReload();
+  if(busy||checking){liveTimer=setTimeout(update,100);return;}
+  liveTimer=null;
   $('work').querySelector('.liveControls')?.livePoll();
+  $('work').querySelector('.liveOrders')?.liveReload();
  }
  liveTimer=setTimeout(update,100);
 });
-window.addEventListener('pagehide',()=>clearTimeout(liveTimer));
+window.addEventListener('pagehide',()=>{clearTimeout(liveTimer);liveTimer=null;});
 let armed=null,checking=false,runningJob=null,liveTimer;
 function autoControls(root,p,shopRunner){
  const key=JSON.stringify([p.id,p.login,p.mall]);

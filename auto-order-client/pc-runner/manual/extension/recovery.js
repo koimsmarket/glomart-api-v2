@@ -77,7 +77,44 @@ async function startupSession(p){
   if(['matched','signed','mismatch'].includes(state))return accountState(p,state);
   if(state==='expired')await chrome.storage.session.remove(proofKey);
  }
- const tab=existing||await chrome.tabs.create({active:false,url:home});
+ const tab=existing||await orderTab(p,home);
  if(!existing)await loaded(tab.id);
  return accountState(p,await recoverLogin(tab.id,p.login));
+}
+
+// Only the worker's serial queue allocates tabs. Never adopt an unrelated user tab.
+async function orderTab(p,url){
+ const session=chrome.storage.session;
+ const key='dispatch-work:'+p.mall;
+ const profile=p.mall==='CPKR'?profileKey(p):JSON.stringify([p.id,p.login,p.pc,p.profile]);
+ const slot=(await session.get(key))[key];
+ const history='https://mc.coupang.com/ssr/desktop/order/list';
+ const home='https://www.coupang.com/';
+ const eligible=value=>{
+  if(!value)return false;
+  const u=new URL(value);
+  if(u.username||u.password)return false;
+  if(p.mall==='CPKR')return value===home||value===history||
+   (u.origin==='https://www.coupang.com'&&/^\/vp\/products\/\d+\/?$/.test(u.pathname));
+  return p.mall==='ALKR'&&/^https:\/\/(www|ko)\.aliexpress\.com\/item\/\d+\.html$/.test(u.origin+u.pathname);
+ };
+ if(!eligible(url))throw Error('발주 링크 확인 필요');
+ if(p.mall==='CPKR'&&(await chrome.tabs.query({url:['https://checkout.coupang.com/*','https://order.coupang.com/checkout/*']})).length)
+  throw Error('미완료 주문서 확인 필요');
+ let tab;
+ if(slot){
+  try{tab=await chrome.tabs.get(slot.id);}
+  catch(error){if(!/No tab with id/i.test(error.message))throw error;}
+ }
+ if(tab){
+  const receipt='receipt:'+tab.id;
+  const completed=slot.paidUrl&&slot.paidUrl===tab.url;
+  if(slot.profile!==profile||tab.active||tab.pendingUrl||tab.status!=='complete'||tab.pinned||
+     (!eligible(tab.url)&&!completed)||(await session.get(receipt))[receipt])throw Error('발주 탭 확인 필요');
+  await session.set({[key]:{profile,id:tab.id}});
+  return chrome.tabs.update(tab.id,{url});
+ }
+ tab=await chrome.tabs.create({url,active:false});
+ await session.set({[key]:{profile,id:tab.id}});
+ return tab;
 }

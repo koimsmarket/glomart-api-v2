@@ -81,3 +81,18 @@ test('slow authorization cannot reverse paid, assigned and cancelled signals',as
  await new Promise(setImmediate);
  assert.deepEqual(shown,['ready','probe:paid:12345678','probe:assign:12345678','probe:cancel:12345678']);
 });
+
+test('HQ displays a paid signal immediately and catches up once after editing',()=>{
+ const vm=require('node:vm'),source=require('node:fs').readFileSync('public/dispatch/live.js','utf8');
+ const timers=[],events=[],nodes={};let editing=true;
+ const ctx={location:{pathname:'/auto-order/',search:''},URLSearchParams,Event,
+  document:{createElement:()=>({style:{},setAttribute(){}}),body:{prepend:n=>{nodes[n.id]=n;}},
+   getElementById:id=>nodes[id],querySelector:()=>null,activeElement:{matches:()=>editing}},
+  window:{addEventListener(){},dispatchEvent:e=>events.push(e.type)},
+  setTimeout:(fn,ms)=>{if(ms!==120)timers.push(fn);return timers.length;},clearTimeout(){}};
+ vm.runInNewContext(source.replace('function stop(){','window.notify=notify;function stop(){'),ctx);
+ ctx.window.notify('paid');assert.match(nodes['dispatch-live-status'].textContent,/새 결제 주문/);
+ ctx.window.notify('assign');assert.equal(timers.length,1);
+ timers.shift()();assert.deepEqual(events,[]);
+ editing=false;timers.shift()();assert.deepEqual(events,['gm-hq-refresh']);
+});

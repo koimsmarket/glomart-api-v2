@@ -33,7 +33,7 @@ async function simulate(scenario,n){
   return [];
  }};
  const chrome={runtime:{onMessage:{addListener:fn=>listener=fn}},storage:{local:store(local),session:store(session)},
- tabs:{create:async t=>{created++;url=t.url;return {id:2}},get:async()=>({url,status:'complete'})},
+ tabs:{query:async()=>[],create:async t=>{created++;url=t.url;return {id:2}},get:async()=>({url,status:'complete'})},
  scripting:{executeScript:async({func,args})=>{
   const out=result=>[{result}];
   if(func.name==='request'){

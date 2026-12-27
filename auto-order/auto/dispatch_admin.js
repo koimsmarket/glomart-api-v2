@@ -144,7 +144,7 @@ function management(data){
 }
 $('approval').onsubmit=e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.target));if(confirm(b.member+' / '+b.shop+' / '+b.kind+' 권한을 승인할까요?'))refresh('grant',{...b,enabled:true});};
 $('refresh').onclick=()=>refresh();
-window.addEventListener('gm-hq-refresh',()=>{if(!document.querySelector('details[open]'))refresh();});
+window.addEventListener('gm-hq-refresh',()=>{if(!document.querySelector('main details[open]'))refresh();});
 window.addEventListener('pagehide',()=>{$('work').replaceChildren();$('management').replaceChildren();});
 window.addEventListener('pageshow',()=>refresh());
 

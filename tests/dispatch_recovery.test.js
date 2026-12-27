@@ -34,7 +34,7 @@ test('Chrome login navigation only once on expiry, no submit, no password handli
 test('restart never repeats an uncertain checkout, manual order, missing marker or verify',async()=>{
  for(const [phase,jobState,auto] of [['checkout','CHECKING',true],['review','CHECKING',true],[undefined,'CHECKING',true],['login','VERIFY',true],['login','CHECKING',false],['login','CHECKING',true]]){
   let attempts=0;
-  const c=vm.createContext({URL,chrome:{runtime:{onMessage:{addListener(){}}},tabs:{query:async()=>[],create:async()=>({id:2})},storage:{session:{set:async()=>{}},local:{get:async()=>({'prepared-7':phase})}}}});
+  const c=vm.createContext({URL,chrome:{runtime:{onMessage:{addListener(){}}},tabs:{query:async()=>[],create:async()=>({id:2})},storage:{session:{get:async()=>({}),set:async()=>{}},local:{get:async()=>({'prepared-7':phase})}}}});
   c.importScripts=(...names)=>names.forEach(n=>vm.runInContext(fs.readFileSync(root+n,'utf8'),c));
   vm.runInContext(source('worker'),c);
   c.inject=async()=>({profile:{id:1,mall:'CPKR',login:'shop'},job:{id:7,state:jobState},automation:auto});

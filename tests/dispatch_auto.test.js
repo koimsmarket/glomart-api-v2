@@ -169,7 +169,7 @@ test('PC worker only prepares once and stops before payment, cancellation interr
  for(const cancel of [false,true]){
   const steps=[],cache={};let listener;
   const data={profile:{id:3,mall:'CPKR',login:'test'},job:{id:7,state:'CHECKING'},automation:{},delivery:{receiver_name:'테스트'},items:[{product_name:'신라면 120g, 30개',quantity:1,pi_ii_vi:'100_200_300'}]};
-  const chrome={runtime:{onMessage:{addListener:fn=>listener=fn}},tabs:{update:async()=>{},create:async()=>({id:2}),get:async()=>({status:'complete',url:'https://www.coupang.com/'})},
+  const chrome={runtime:{onMessage:{addListener:fn=>listener=fn}},tabs:{query:async()=>[],update:async()=>{},create:async()=>({id:2}),get:async()=>({status:'complete',url:'https://www.coupang.com/'})},
    storage:{session:{set:async v=>Object.assign(cache,v),get:async()=>cache},local:{get:async()=>cache,set:async v=>Object.assign(cache,v)}},
    scripting:{executeScript:async({func,args})=>{
     let result;
