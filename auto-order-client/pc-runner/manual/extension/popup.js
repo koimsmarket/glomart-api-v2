@@ -69,6 +69,15 @@ async function init(){
   }
   document.querySelector('#info').textContent=[data.shop,p.pc,p.profile,p.login].join(' · ');
   statusLine.textContent=known?'이 프로필의 로그인 확인 유지 중':'쿠팡 로그인 ID가 위 계정과 일치할 때만 확인하세요.';
+  if(data.shopRunner&&currentTab?.url?.startsWith('https://www.coupang.com/')){
+   const args={multiList:true,profile:String(p.id)};
+   const found=await chrome.runtime.sendMessage(args);
+   for(const o of found?.list||[])for(const clearTest of [false,true])button(o.order+' · '+o.n+(clearTest?'품목 · 이 주문 시험 상품 비우고 다시 담기 (결제 금지)':'품목 일괄 주문서 시험 (결제 금지)'),async()=>{
+    await recheck();
+    const r=await chrome.runtime.sendMessage({...args,order:o.order,clearTest});
+    statusLine.textContent=r?.note||'실행센터 확인';
+   });
+  }
   if(j?.state==='CHECKING'&&currentTab?.url?.startsWith('https://www.coupang.com/')){
    button('현재 주문과 대기 1건 · 배송지 및 지출증빙 시험 (결제 금지)',async()=>{
     await recheck();

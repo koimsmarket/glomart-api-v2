@@ -1,5 +1,5 @@
 'use strict';
-importScripts('expense.js','direct.js','prepare.js','checkout.js','recovery.js','offer_rules.js','offer_scan.js');
+importScripts('multi.js','expense.js','direct.js','prepare.js','checkout.js','recovery.js','offer_rules.js','offer_scan.js');
 const site='https://biz.glomart.kr';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 let pending=Promise.resolve();
@@ -95,6 +95,28 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
  }
  if(msg.signedOut&&sender.tab&&['https://www.coupang.com','https://order.coupang.com','https://mc.coupang.com'].includes(sender.origin)){
   chrome.storage.session.remove(proofKey).then(()=>respond(true));return true;
+ }
+ if(msg.multiList===true&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
+  serial(async()=>{
+   const pages=await chrome.tabs.query({url:site+'/dispatch/*'});
+   if(pages.length!==1)throw Error();
+   const center=pages[0].id;
+   const pending=async()=> (await inject(center,request,'orders',{filter:'PENDING',query:msg.order||''})).orders.filter(o=>o.mall_code==='CPKR'&&o.products?.length>1);
+   const view=await inject(center,request,'view',{}),p=view.profile;
+   if(!view.shopRunner||p?.mall!=='CPKR'||String(p.id)!==msg.profile)throw Error();
+   const list=await pending();
+   if(!msg.order)return {list:list.map(o=>({order:o.order_no,n:o.products.length}))};
+   const order=list.find(o=>o.order_no===msg.order);
+   if(!order||order.assigned_shop!==view.shop||order.operator_id!==view.id)throw Error();
+   const progress=note=>inject(center,displayReview,order.order_no+' · '+note);
+   const guard=async()=>{
+    const now=await inject(center,request,'view',{});
+    if(profileKey(now.profile)!==profileKey(p)||!now.shopRunner||now.shop!==view.shop||
+     JSON.stringify((await pending()).find(o=>o.order_no===msg.order))!==JSON.stringify(order))throw Error('배정 또는 주문 변경');
+   };
+   await multiRun(center,p,order,guard,progress,msg.clearTest===true);
+   return {note:'일괄 주문서 확인 · 결제 금지'};
+  }).then(respond,e=>respond({note:'중지 · '+e.message}));return true;
  }
  if(msg.moneyReview===true&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
   serial(async()=>{
@@ -743,6 +765,14 @@ async function handle(center,job){
  const mark=phase=>store.set({[key]:phase});
  let reason='공급처 화면 확인 필요';
  try{
+  if(p.mall==='CPKR'&&first.items.length>1&&first.shopRunner){
+   reason='다품목 장바구니 또는 주문서 확인 필요';
+   await fresh();await mark('multi');
+   const order=(await api('orders',{filter:'ACTIVE',query:first.job.order_no})).orders.find(o=>o.order_no===first.job.order_no&&o.mall_code==='CPKR');
+   if(order?.products?.length!==first.items.length||+order.total_payment_price!==+first.saleAmount)throw Error();
+   await multiRun(center,p,order,fresh,note=>inject(center,displayReview,order.order_no+' · '+note));
+   return;
+  }
   if(first.items.length!==1){reason='여러 품목 합배송은 직접 확인하세요.';throw Error();}
   const spec=productSpec(p.mall,first.items[0]);
   await fresh();
