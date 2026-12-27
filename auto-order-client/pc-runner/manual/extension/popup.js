@@ -69,10 +69,10 @@ async function init(){
   }
   document.querySelector('#info').textContent=[data.shop,p.pc,p.profile,p.login].join(' · ');
   statusLine.textContent=known?'이 프로필의 로그인 확인 유지 중':'쿠팡 로그인 ID가 위 계정과 일치할 때만 확인하세요.';
-  if(j?.state==='CHECKING'&&currentTab?.url?.startsWith('https://www.coupang.com/vp/products/')){
+  if(j?.state==='CHECKING'&&currentTab?.url?.startsWith('https://www.coupang.com/')){
    button('현재 주문과 대기 1건 · 쿠페이머니 준비만 (저장·결제 안 함)',async()=>{
     await recheck();
-    requireOk(await checkAccount(p)==='matched','현재 로그인 ID를 먼저 확인하세요.');
+    requireOk(['matched','signed'].includes(await checkAccount(p)),'쿠팡 로그인 상태 확인 필요');
     const res=await chrome.runtime.sendMessage({moneyReview:true,job:String(j.id),profile:String(p.id)});
     statusLine.textContent=res?.note||'실행센터를 확인하세요.';
    });
@@ -81,6 +81,7 @@ async function init(){
    await recheck();await checkAccount(p,true);
   });
   button('현재 쿠팡 탭 로그인 상태 확인',async()=>{await recheck();await checkAccount(p);});
+  if(data.shopRunner)document.querySelector('#info').append(' · 지출증빙 등록은 발주 실행센터 → 사업자등록번호');
   if(known){
    const slot=await deliverySlot(p);
    if(currentTab?.url?.startsWith('https://checkout.coupang.com/direct/checkout/')&&!slot){

@@ -59,7 +59,7 @@ function editSlot(index){
  if(rows[index.i]?.phone!==index.phone)return {};
  rows[index.i].b.click();return {opened:true};
 }
-function moneyOnly(){
+async function moneyOnly(){
  if(location.origin!=='https://checkout.coupang.com'||!/^\/direct\/checkout\/\d+\/?$/.test(location.pathname))return {};
  const radios=[...document.querySelectorAll('input[type=radio]')].filter(el=>{
   const labels=[...(el.labels||[])].map(l=>l.innerText);
@@ -77,7 +77,34 @@ function moneyOnly(){
     if(el.querySelector('button,a,form')||el.closest('[aria-disabled=true]'))break;
     const inputs=el.querySelectorAll('input[type=radio]');
     if(inputs.length===1){radios.push(inputs[0]);break;}
-    if(/^쿠페이머니:0원/.test(el.innerText.replace(/\s/g,'')))return {note:'쿠페이머니 잔액 0원 · 충전 및 결제 안 함'};
+    if(el.closest('button,a,form,[role=button],[aria-disabled=true],[inert]')||el.querySelector('input,select,[role=button]'))break;
+    const summary=()=>document.body.innerText.split('결제수단')[1]?.split('최종 결제 금액')[0]?.replace(/\s/g,'')||'';
+    const selected=()=>el.isConnected&&(el.matches('[aria-checked=true],[aria-selected=true]')||
+     !!el.querySelector('[aria-checked=true],[aria-selected=true]')||
+     (/쿠페이머니/.test(summary())&&!/일시불결제만가능/.test(summary())&&/부족한금액|부족금액|충전수단|충전계좌|결제후잔액|충전하기|자동충전|충전금액/.test(summary())));
+    if(selected())return {note:'쿠페이머니 선택됨'};
+    const before=summary();
+    const label=targets[0];
+    label.scrollIntoView({block:'center',behavior:'instant'});
+    const rect=label.getBoundingClientRect();
+    // Coupang uses a separate sibling circle. Limit clicks to its small, aligned box.
+    const circle=document.elementFromPoint(rect.left-17,rect.top+rect.height/2);
+    let parent=el;
+    for(let i=0;i<4&&!parent.contains(circle);i++)parent=parent.parentElement||parent;
+    const safe=parent.contains(circle)&&/^쿠페이머니:[\d,]+원(최대캐시적립)?$/.test(parent.innerText.replace(/\s/g,''))&&
+     !parent.querySelector('a,button,input,select,form')&&!parent.closest('button,form,a,[aria-disabled=true],[inert]');
+    let icon=circle;
+    while(safe&&icon&&icon!==parent&&icon.getBoundingClientRect().width<14)icon=icon.parentElement;
+    const box=icon?.getBoundingClientRect();
+    if(!safe||!box||box.width<14||box.width>30||box.height<14||box.height>30||
+      box.right>rect.left+1||icon.innerText?.trim()||!icon.click||icon.closest('a,button,[aria-disabled=true],[role=button]'))
+     return {note:'쿠페이머니 선택 표시 확인 필요'};
+    icon.click();
+    await new Promise(resolve=>setTimeout(resolve,900));
+    if(selected()||(/일시불결제만가능/.test(before)&&!summary().includes('일시불결제만가능')&&
+      summary().includes('쿠페이머니')&&summary().includes('법인카드')&&!document.querySelector('#react-select-2-input')))return {note:'쿠페이머니 선택됨'};
+    if(before===summary()&&/^쿠페이머니:0원/.test(el.innerText.replace(/\s/g,'')))return {note:'쿠페이머니 잔액 0원 · 충전 및 결제 안 함'};
+    return {note:'쿠페이머니 선택 상태 확인 필요'};
     return {note:'쿠페이머니 선택란 확인 필요'};
    }
   }
@@ -103,10 +130,27 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   };
   await check();
   if(approve&&!await approve(spec.cost))throw Error();
+  const money=!!first.moneyReview||first.payment?.preferred==='MONEY';
+  const shop=first.shop||j.shop;
+  let number='';
+  const certificate=async()=> (await inject(center,request,'expenseNumber',{shop,profile:p.id,job:j.id,order:j.order_no})).certificate;
+  let registered;
+  if(money&&shop&&!first.pairPreview){
+   step='발주 사업자등록번호';
+   registered=await certificate().catch(()=>null);
+   number=businessId(registered?.registration);
+  }
+  if(shop){
+   step='결제 전 배송지·증빙 보호';
+   if(!(await inject(id,installPurchaseCheck,j.order_no,first.delivery,money,number,!!first.pairPreview)).ok)throw Error();
+  }
+  if(money&&!number&&!first.pairPreview)return show('사업자등록번호 미등록 또는 조회 실패 · 결제 준비 중지');
   let funding='';
-  if(first.moneyReview){
+  if(money){
    step='쿠페이머니 확인';
    funding=(await inject(id,moneyOnly)).note||'쿠페이머니 확인 필요';
+   step=funding;
+   if(funding!=='쿠페이머니 선택됨')throw Error();
    await show(funding+' · 배송지 준비 중');
    await delay(600);await check();
   }
@@ -129,10 +173,9 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    throw Error();
   };
   let sub=await frame();
-  const filled=first.moneyReview&&sub?.result==='/addressbook/new';
-  if(reviewOnly&&sub&&!filled){step='이미 열린 배송지 양식 검토';throw Error();}
+  if(sub){step='이미 열린 배송지 양식 검토';throw Error();}
   step='전용 배송지 설정';
-  const slot=first.preview||filled?null:await deliverySlot(p);
+  const slot=first.preview?null:await deliverySlot(p);
   if(slot&&(!/^[0-9]+$/.test(slot.id)||!slot.tags?.length))throw Error();
   const path=slot?'/addressbook/'+slot.id+'/edit':'/addressbook/new';
   let priorTag,nextTag;
@@ -174,29 +217,20 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    await delay(250);
   }
   await check();
-  if(!filled&&!first.preview&&JSON.stringify(await deliverySlot(p))!==JSON.stringify(slot)||slot&&!priorTag)throw Error();
+  if(!first.preview&&JSON.stringify(await deliverySlot(p))!==JSON.stringify(slot)||slot&&!priorTag)throw Error();
   const {entry,...delivery}=first.delivery;
   const road=String(delivery.receiver_address1||'').replace(/^경기\s+/,'경기도 ').match(/^(.+(?:대로|로|길)\s+\d+(?:-\d+)?)\s+(\S+아파트)$/);
-  if(road&&first.moneyReview){
+  if(road){
    delivery.receiver_address1=road[1];
    if(!delivery.receiver_address2?.includes(road[2]))delivery.receiver_address2=road[2]+' '+(delivery.receiver_address2||'');
   }
-  const existingData=filled&&(await run(sub,()=>({any:!!document.querySelector('#addressbookRecipient')?.value}))).any;
-  const done=existingData?await run(sub,d=>{
-   const same=(a,b)=>String(a||'').replace(/[\s-]/g,'')===String(b||'').replace(/[\s-]/g,'');
-   const val=q=>document.querySelector(q)?.value;
-   return {ok:same(val('#addressBookRecipient,#addressbookRecipient,input[name="recipientName"]'),d.receiver_name)&&
-    same(val('#addressBookCellphone,#addressbookCellphone,input[name="recipientCellphone"]'),d.phone)&&
-    same(val('#addressBookAddressDetail,#addressbookAddressDetail,input[name="addressDetail"]'),d.receiver_address2)&&
-    document.body.innerText.includes(d.receiver_address1)&&document.body.innerText.includes(d.receiver_zipcode)&&
-    !document.querySelector('input[type=checkbox]:checked,[aria-checked=true]'),message:'기존 양식 배송지 불일치'};
-  },delivery):await run(sub,prepare,{mall:p.mall,delivery,slotId:slot?.id});
+  const done=await run(sub,prepare,{mall:p.mall,delivery,slotId:slot?.id});
   if(!done.ok){step=done.message||step;throw Error();}
   await check();
-  if(slot)await chrome.storage.local.set({[slotKey(p)]:{id:slot.id,tags:[...new Set([priorTag,nextTag])]}});
-  await chrome.storage.local.set({[key]:'review'});
+  if(slot&&!first.pairPreview)await chrome.storage.local.set({[slotKey(p)]:{id:slot.id,tags:[...new Set([priorTag,nextTag])]}});
+  if(!first.pairPreview)await chrome.storage.local.set({[key]:'review'});
   let memoNote='';
-  if(first.moneyReview||entry){
+  if(first.moneyReview||entry||money||first.delivery.delivery_memo||shop){
    const door=/^(?:문앞|infrontofthedoor|atthedoor|leav(e|eit)atthedoor)$/i.test(String(first.delivery.delivery_memo||'').replace(/\s/g,''));
    let memo='배송메모 확인 필요';
    if(door){
@@ -244,9 +278,39 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
     if(result.ok)memo=result.access?'문 앞 · 공동현관 입력 확인':'문 앞 선택 확인 · 공동현관 확인 필요';
    }
    memoNote=' · '+memo;
-   if(first.moneyReview||memo.includes('필요'))return show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · 저장 및 결제 안 함');
+   if(shop){
+    await check();
+    if(!door||!memo.startsWith('문 앞')||entry&&!memo.includes('입력 확인')){
+     await show('배송 요청사항 직접 확인 필요 · 결제 금지');return {ready:false};
+    }
+    const result=await inject(id,function(order){
+     const g=globalThis.glomartOrderCheck;
+     if(!g||g.order!==order||location.href!==g.url)return {};
+     g.filled=true;
+     return {ok:true};
+    },j.order_no);
+    if(!result.ok)throw Error();
+   }
+   if(first.pairPreview){
+    await check();
+    await show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · 지출증빙 미신청 · 시험 결제 금지');
+    return {ready:funding==='쿠페이머니 선택됨',spec};
+   }
+   if(money){
+    step='배송지 저장 후 현금영수증 신청';
+    await show('이번 배송지를 저장하고 선택하세요. 현금영수증 지출증빙 확인 전 결제 금지');
+    for(let n=0;n<90&&await frame();n++)await delay(1000);
+    if(await frame())return {ready:false};
+    await check();
+    if(JSON.stringify(await certificate())!==JSON.stringify(registered))throw Error();
+    if(!(await inject(id,openExpenseForm,j.order_no)).ok||!(await inject(id,fillExpenseForm,j.order_no)).ok)throw Error();
+    await show('지출증빙 입력 완료 · 쿠팡에서 동의 내용을 확인하고 선택완료를 눌러 주세요. 신청 확인 전 결제 금지');
+    if(first.moneyReview)return {ready:false};
+   }
+   if(!money&&(first.moneyReview||memo.includes('필요')))return show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · 저장 및 결제 안 함');
   }
   if(!first.preview)await bindPaidTab(center,id,p,j,spec.cost);
+  if(money)return show('현금영수증 지출증빙 신청 결과 및 배송지 확인 필요 · 결제 보류');
   return show(spec.option+' · '+spec.cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료'+memoNote+' · 저장 및 결제 안 함');
  }catch{return show('중지 · '+step+' 확인 필요 · 저장 및 결제 안 함');}
 }

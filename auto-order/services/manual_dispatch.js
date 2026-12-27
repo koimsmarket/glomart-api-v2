@@ -257,6 +257,21 @@ async function run(db,actor,action,b={}){
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
  const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);
  if(j&&!recovery)check(j.member_id===id&&j.shop===shop&&j.mall===p.mall);
+ if(['shopCertificate','certificateStatus','expenseNumber'].includes(action)){
+  check(!actor.hq&&(g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')));
+  return require('./dispatch_certificate')(db,{action,b,shop,id,check,log,p,j});
+ }
+ if(p?.mall==='CPKR'&&((action==='poll'&&!b.stop)||['verify','bindCheckout','claim','prepareNext'].includes(action))){
+  const money=await one("SELECT money_profile FROM gm_dispatch_payment WHERE shop=$1 AND preferred='MONEY' FOR SHARE",[shop]);
+  if(money&&(String(p.id)!==String(money.money_profile)||!await one("SELECT 1 FROM gm_dispatch_certificate WHERE shop=$1 AND owner_id=$2 FOR SHARE",[shop,id]))){
+   const reason='쿠페이머니 발주 중지 · 샵 사업자등록번호와 결제 프로필을 확인하세요.';
+   if(action==='poll'){
+    await rows('DELETE FROM gm_dispatch_presence WHERE profile_id=$1',[p.id]);
+    return {registrationRequired:true,note:reason};
+   }
+   check(false,reason,409);
+  }
+ }
  if(action==='prepareNext'){
   // Read-only second address form while the current checkout remains locked.
   check(!actor.hq&&p?.mall==='CPKR'&&String(p.id)===String(b.profile)&&p.login===b.login&&j?.state==='CHECKING'&&

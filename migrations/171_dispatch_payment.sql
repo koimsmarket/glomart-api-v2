@@ -14,4 +14,9 @@ CREATE TABLE IF NOT EXISTS gm_dispatch_card_tax (
  vat bigint NOT NULL CHECK(vat>=0),total bigint NOT NULL CHECK(total>0 AND total=taxable+non_taxable+vat),
  recorded_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE TABLE IF NOT EXISTS gm_dispatch_certificate (
+ shop text NOT NULL, owner_id text NOT NULL, registration text NOT NULL CHECK(registration ~ '^[0-9]{10}$'),
+ revision bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY (shop,owner_id)
+);
 COMMIT;

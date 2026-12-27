@@ -1,0 +1,100 @@
+'use strict';
+function businessId(value){
+ const id=String(value||'').replace(/[\s-]/g,'');
+ if(!/^\d{10}$/.test(id)||/^0+$/.test(id))return '';
+ const sum=[1,3,7,1,3,7,1,3,5,1].reduce((s,k,i)=>s+k*Number(id[i]),Math.floor(Number(id[8])*5/10));
+ return sum%10?'':id;
+}
+// Runs only in this checkout document. No saving addresses, consenting or submitting payment.
+function installPurchaseCheck(order,delivery,money,number,preview){
+ if(location.origin!=='https://checkout.coupang.com'||!/^\/direct\/checkout\/\d+\/?$/.test(location.pathname))return {};
+ const url=location.href;
+ const tidy=x=>String(x||'').replace(/[\s,()-]/g,'');
+ const digits=x=>String(x||'').replace(/\D/g,'');
+ const state=globalThis.glomartOrderCheck;
+ if(state)return {ok:state.order===order&&state.url===url&&state.number===number&&state.money===money&&state.preview===preview&&state.snapshot===JSON.stringify(delivery)};
+ const note=document.createElement('div');
+ note.setAttribute('role','status');
+ note.style.cssText='position:sticky;top:0;z-index:990;background:#fff3ce;color:#513700;padding:10px;text-align:center;font-weight:bold';
+ document.body.prepend(note);
+ const guard={url,order,number,money,preview,snapshot:JSON.stringify(delivery),filled:false,submitted:false};
+ globalThis.glomartOrderCheck=guard;
+ const reason=()=>{
+  if(preview)return '시험 주문서 · 결제 금지';
+  if(location.href!==url||!guard.filled)return '이번 주문의 새 배송지 입력 필요';
+  const text=document.body.innerText;
+  const address=tidy(text.split(/배송\s*요청사항/)[0].split(/배송지\s*변경/)[1]);
+  const normalize=v=>tidy(v).replace(/^경기(?!도)/,'경기도');
+  const expected=normalize(delivery.receiver_address1)+tidy(delivery.receiver_address2);
+  const actual=normalize(address.split(/휴대폰|연락처/)[0].replace(/^(최근배송지|기본배송지)/,''));
+  const recipient=tidy(text.split(/배송지\s*변경/)[0]).split('배송지').pop();
+  const phone=digits(delivery.phone);
+  const name=tidy(delivery.receiver_name);
+  if(!address||!name||phone.length<9||!address.endsWith(phone.slice(-4))||
+     (recipient!==name&&recipient!==name[0]+'*'.repeat(Math.max(0,name.length-2))+name.at(-1))||
+     !expected||actual!==expected)return '이번 주문 배송지 저장·선택 및 대조 필요';
+  const memo=tidy(text.split('배송 요청사항')[1]?.split('배송 1건')[0]);
+  if(!delivery.delivery_memo||memo.replace(/^변경/,'')!==tidy(/^(infrontofthedoor|atthedoor|leaveitatthedoor|leaveatthedoor)$/i.test(tidy(delivery.delivery_memo))?'문 앞':delivery.delivery_memo))return '배송 메모 확인 필요';
+  if(money||/잔액이 부족할 경우/.test(text)){
+   if(!number)return '발주 도우미에 사업자등록번호 등록 필요';
+   const section=tidy(text.split('\n현금영수증\n').at(1)?.slice(0,110));
+   if(!/잔액이 부족할 경우/.test(text)||!guard.submitted||!section.includes('지출증빙')||!section.includes(number.slice(-4))||section.includes('입력해주세요'))return '사업자 지출증빙 신청 확인 필요';
+  }
+  return '';
+ };
+ const render=()=>{const msg=reason();const value=order+' · '+(msg||'배송지와 증빙 대조 완료 · 결제 전 최종 확인');if(note.textContent!==value)note.textContent=value;return msg;};
+ const block=e=>{
+  const btn=e.target.closest?.('button,a,[role=button],input[type=submit]');
+  if(e.type!=='submit'&&(!btn||!tidy(btn.innerText||btn.value).endsWith('결제하기')))return;
+  if(render()){e.preventDefault();e.stopImmediatePropagation();note.scrollIntoView({block:'center'});}
+ };
+ window.addEventListener('click',block,true);
+ window.addEventListener('submit',block,true);
+ render();
+ const timer=setInterval(()=>{if(!note.isConnected||location.href!==url)clearInterval(timer);else render();},1000);
+ return {ok:true};
+}
+function openExpenseForm(order){
+ const guard=globalThis.glomartOrderCheck;
+ if(!guard||guard.order!==order||guard.url!==location.href||!guard.money)return {};
+ const frame=()=>[...document.querySelectorAll('iframe')].find(el=>el.contentDocument?.location.origin===location.origin&&el.contentDocument.location.pathname==='/api/v1/cashReceipt');
+ if(frame())return {ok:true};
+ const buttons=[...document.querySelectorAll('button')].filter(b=>b.getClientRects().length&&!b.disabled&&!b.form&&/^(입력|변경|수정)$/.test(b.innerText.trim())&&
+  /^현금영수증(입력|변경|수정)$/.test(b.parentElement.innerText.replace(/\s/g,'')));
+ if(buttons.length!==1)return {};
+ buttons[0].click();return {ok:true};
+}
+async function fillExpenseForm(order){
+ const guard=globalThis.glomartOrderCheck;
+ if(!guard||guard.order!==order||guard.url!==location.href||!guard.money||!guard.number)return {};
+ const wait=()=>new Promise(r=>setTimeout(r,180));
+ let doc;
+ for(let n=0;n<20;n++){
+  doc=[...document.querySelectorAll('iframe')].map(e=>e.contentDocument).find(d=>d?.location.origin===location.origin&&d.location.pathname==='/api/v1/cashReceipt');
+  if(doc?.getElementById('cash-receipt__checkbox'))break;
+  await wait();
+ }
+ const apply=doc?.getElementById('cash-receipt__checkbox');
+ if(!apply||apply.disabled)return {};
+ if(!apply.checked){apply.click();await wait();}
+ const exp=doc.querySelector('input[type=radio][id^="cash-receipt__type-of-EXPENS"]');
+ if(!exp||exp.disabled)return {};
+ if(!exp.checked){exp.click();await wait();}
+ const sels=[...doc.querySelectorAll('select')].filter(x=>!x.disabled&&[...x.options].some(o=>o.text.trim()==='사업자등록번호'));
+ if(sels.length!==1)return {};
+ const sel=sels[0],win=doc.defaultView;
+ const option=[...sel.options].find(o=>o.text.trim()==='사업자등록번호');
+ sel.value=option.value;sel.dispatchEvent(new win.Event('change',{bubbles:true}));await wait();
+ const input=doc.getElementById('cash-receipt__number-input');
+ if(!input||input.disabled||input.readOnly)return {};
+ Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set.call(input,guard.number);
+ for(const type of ['input','change'])input.dispatchEvent(new win.Event(type,{bubbles:true}));
+ await wait();
+ const valid=()=>apply.isConnected&&apply.checked&&exp.isConnected&&exp.checked&&sel.isConnected&&sel.value===option.value&&
+  input.isConnected&&input.value.replace(/\D/g,'')===guard.number&&input.validity.valid;
+ if(!valid())return {};
+ doc.addEventListener('click',e=>{
+  if(e.isTrusted&&e.target.closest('button')?.innerText.trim()==='선택완료')guard.submitted=valid();
+ },true);
+ return {ok:true};
+}

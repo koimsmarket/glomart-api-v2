@@ -50,6 +50,7 @@ async function refresh(action,body){
   else add(launcher,'h2','선택한 주문 · '+order+' · '+mall(vendor));
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
   render(view,profiles.length,selected?order:null);
+  if(!selected&&view.shopRunner)shopCertificatePanel(launcher,view);
   if(!selected&&view.shopRunner&&view.profile?.mall==='CPKR'){
    window.delegationPanel?.(launcher,view);
    const panel=add(launcher,'details','');
@@ -320,6 +321,7 @@ function autoControls(root,p,shopRunner){
   checking=true;
   try{
    const data=await api('poll',args);
+   if(data.registrationRequired){line.textContent=data.note;return;}
    if(data.retryWait){
     if(controls.isConnected&&armed===key)line.textContent='연결 대기 중 · 15초마다 주문 대기 상태를 다시 확인합니다.';
     return;
@@ -346,3 +348,35 @@ window.addEventListener('gm-prepared',async e=>{
  if(window.Notification&&Notification.permission==='granted')new Notification('글로마트 발주 준비 결과를 확인하세요.',{tag:'gm-dispatch-'+e.detail});
 });
 window.addEventListener('pagehide',()=>{armed=null;});
+
+function shopCertificatePanel(root,view){
+ const panel=add(root,'details','');
+ panel.open=location.hash==='#business';
+ const title=add(panel,'summary','사업자등록번호 · 지출증빙 설정');
+ const status=add(panel,'p','등록 정보 확인 중…');status.setAttribute('role','status');
+ const f=add(panel,'form','');f.hidden=true;
+ const field=add(add(f,'label',shop(view.shop)+' 사업자등록번호'),'input','');
+ field.required=true;field.type='text';field.maxLength=12;field.inputMode='numeric';
+ field.placeholder='000-00-00000';field.autocomplete='off';
+ add(f,'small','이 샵이 대금을 부담하는 쿠페이머니 발주의 지출증빙 신청에 사용합니다. 하이픈은 생략할 수 있습니다.');
+ const save=add(f,'button','등록');save.type='submit';
+ let revision;
+ function render(c){
+  revision=String(c?.revision||0);
+  title.textContent='사업자등록번호 · '+(c?'등록됨 (끝 '+c.ending+')':'미등록');
+  status.textContent=c?'변경하려면 새 번호 전체를 입력하세요.':'쿠페이머니 발주 전 사업자등록번호를 입력하세요.';
+  save.textContent=c?'사업자등록번호 변경':'사업자등록번호 등록';f.hidden=false;
+ }
+ f.onsubmit=async e=>{
+  e.preventDefault();if(save.disabled)return;
+  const digits=field.value.trim().replace(/-/g,'');
+  if(!/^\d{10}$/.test(digits)){status.textContent='사업자등록번호 10자리를 입력하세요.';return;}
+  save.disabled=true;
+  try{
+   const data=await api('shopCertificate',{shop:view.shop,number:digits,revision});
+   field.value='';render(data.certificate);status.textContent='저장했습니다. 다음 발주부터 적용됩니다.';
+   $('work').querySelector('.liveControls')?.livePoll();
+  }catch(err){status.textContent=err.message;}finally{save.disabled=false;}
+ };
+ api('certificateStatus').then(r=>render(r.certificate)).catch(e=>status.textContent=e.message);
+}
