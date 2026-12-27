@@ -314,7 +314,8 @@
       detailCard('자동주문 예정 합계',won(autoExpected),diffClass)+
       detailCard('금액 차이',(diff>0?'+':'')+won(diff),diffClass)+
       detailCard('회원 / 수령인',text(o.member_id)+' / '+text(o.receiver_name))+
-      detailCard('주문상태',text(o.order_status)+' / '+text(o.payment_status))+
+      detailCard('주문상태',text(o.display_status||o.order_status)+' / '+text(o.payment_status))+
+      detailCard('고객 취소 메뉴',text(o.cancel_label||'—'))+
       detailCard('주문일',detailDate(o.ordered_at))+
     '</div>';
 

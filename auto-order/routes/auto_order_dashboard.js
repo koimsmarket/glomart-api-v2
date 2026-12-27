@@ -516,7 +516,7 @@ async function buildOrderList(pool, opts){
   const countParams = params.slice();
   const countSql=`SELECT COUNT(*)::int AS total FROM ${qIdent(orderTable)} o ${whereSql}`;
   const limitParam=addParam(opts.limit), offsetParam=addParam(opts.offset);
-  const listSql=`SELECT ${orderNo}::text AS order_no, ${orderedAt} AS ordered_at, ${memberId} AS member_id, ${guestKey} AS guest_key, ${orderMode} AS order_mode, ${paymentStatus} AS payment_status, ${orderStatus} AS order_status, ${shippingStatus} AS shipping_status, ${paymentMethod} AS payment_method, ${totalProduct}::numeric AS total_product_price, ${totalDelivery}::numeric AS total_delivery_fee, ${extraDelivery}::numeric AS extra_area_delivery_fee, ${totalPayment}::numeric AS total_payment_price, ${receiverName} AS receiver_name, ${receiverZip} AS receiver_zipcode, ${receiverAddress} AS receiver_address1, ${itemSelect} FROM ${qIdent(orderTable)} o ${itemJoin} ${whereSql} ORDER BY ${orderedAt} DESC NULLS LAST, ${orderNo}::text DESC LIMIT ${limitParam} OFFSET ${offsetParam}`;
+  const listSql=`SELECT ${orderNo}::text AS order_no, ${orderedAt} AS ordered_at, ${memberId} AS member_id, ${guestKey} AS guest_key, ${orderMode} AS order_mode, ${paymentStatus} AS payment_status, ${orderStatus} AS order_status, ${shippingStatus} AS shipping_status, ${textExpr('o',oc,['seller_status'])} AS seller_status, ${paymentMethod} AS payment_method, ${totalProduct}::numeric AS total_product_price, ${totalDelivery}::numeric AS total_delivery_fee, ${extraDelivery}::numeric AS extra_area_delivery_fee, ${totalPayment}::numeric AS total_payment_price, ${receiverName} AS receiver_name, ${receiverZip} AS receiver_zipcode, ${receiverAddress} AS receiver_address1, ${itemSelect} FROM ${qIdent(orderTable)} o ${itemJoin} ${whereSql} ORDER BY ${orderedAt} DESC NULLS LAST, ${orderNo}::text DESC LIMIT ${limitParam} OFFSET ${offsetParam}`;
   const [countResult,listResult]=await Promise.all([pool.query(countSql,countParams),pool.query(listSql,params)]);
   return {rows:listResult.rows||[],total:Number(countResult.rows?.[0]?.total||0),limit:opts.limit,offset:opts.offset};
 }
@@ -743,6 +743,11 @@ router.get('/api/auto-order/control-tower/order/:order_no/detail', async (req,re
       'ordered_at','payment_completed_at','created_at','updated_at'
     ]);
 
+    // Use the customer history policy for the read-only HQ preview.
+    const preview=require('../../services/order_history_service').normalizeOrder(orderR.rows[0], itemRows);
+    order.display_status=preview.display_status;
+    order.cancel_label=preview.actions.direct_cancel?'주문취소':preview.actions.cancel_request?
+      (preview.cancellation.blocked?'부분 취소 신청':'취소신청'):'';
     const items=itemRows.map(x=>pick(x,[
       'pi_ii_vi','product_name','option_name','option_value','quantity','mall_sale_price','customer_order_price','final_supply_price',
       'product_amount','delivery_type','delivery_fee','extra_area_delivery_fee','mall_code','source_mall','source_uid','supplier_name',
