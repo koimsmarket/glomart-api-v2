@@ -37,8 +37,8 @@ function installPurchaseCheck(order,delivery,money,number,preview){
   if(!delivery.delivery_memo||memo.replace(/^변경/,'')!==tidy(/^(infrontofthedoor|atthedoor|leaveitatthedoor|leaveatthedoor)$/i.test(tidy(delivery.delivery_memo))?'문 앞':delivery.delivery_memo))return '배송 메모 확인 필요';
   if(money||/잔액이 부족할 경우/.test(text)){
    if(!number)return '발주 도우미에 사업자등록번호 등록 필요';
-   const section=tidy(text.split('\n현금영수증\n').at(1)?.slice(0,110));
-   if(!/잔액이 부족할 경우/.test(text)||!guard.submitted||!section.includes('지출증빙')||!section.includes(number.slice(-4))||section.includes('입력해주세요'))return '사업자 지출증빙 신청 확인 필요';
+   const section=tidy(text.split(/\n\s*현금영수증\s*\n/).at(1)?.slice(0,110));
+   if(!/잔액이 부족할 경우/.test(text)||!guard.submitted||!section.includes('지출증빙')||!(section.includes(number.slice(-4))||section.includes(number.slice(0,2)+'******'+number.slice(-2)))||section.includes('입력해주세요'))return '사업자 지출증빙 신청 확인 필요';
   }
   return '';
  };
@@ -62,7 +62,7 @@ function openExpenseForm(order){
  const buttons=[...document.querySelectorAll('button')].filter(b=>b.getClientRects().length&&!b.disabled&&!b.form&&/^(입력|변경|수정)$/.test(b.innerText.trim())&&
   /^현금영수증(입력|변경|수정)$/.test(b.parentElement.innerText.replace(/\s/g,'')));
  if(buttons.length!==1)return {};
- buttons[0].click();return {ok:true};
+ buttons[0].focus();buttons[0].click();return {ok:true};
 }
 async function fillExpenseForm(order){
  const guard=globalThis.glomartOrderCheck;
@@ -87,8 +87,17 @@ async function fillExpenseForm(order){
  sel.value=option.value;sel.dispatchEvent(new win.Event('change',{bubbles:true}));await wait();
  const input=doc.getElementById('cash-receipt__number-input');
  if(!input||input.disabled||input.readOnly)return {};
- Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set.call(input,guard.number);
- for(const type of ['input','change'])input.dispatchEvent(new win.Event(type,{bubbles:true}));
+ input.focus();
+ const set=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;
+ set.call(input,'');
+ input.dispatchEvent(new win.Event('input',{bubbles:true}));
+ for(const digit of guard.number){
+  set.call(input,input.value+digit);
+  input.dispatchEvent(new win.InputEvent('input',{bubbles:true,inputType:'insertText',data:digit}));
+  input.dispatchEvent(new win.KeyboardEvent('keyup',{key:digit,code:'Digit'+digit,bubbles:true}));
+ }
+ input.dispatchEvent(new win.Event('change',{bubbles:true}));
+ input.blur();
  await wait();
  const valid=()=>apply.isConnected&&apply.checked&&exp.isConnected&&exp.checked&&sel.isConnected&&sel.value===option.value&&
   input.isConnected&&input.value.replace(/\D/g,'')===guard.number&&input.validity.valid;
@@ -97,4 +106,39 @@ async function fillExpenseForm(order){
   if(e.isTrusted&&e.target.closest('button')?.innerText.trim()==='선택완료')guard.submitted=valid();
  },true);
  return {ok:true};
+}
+
+async function applyPreviewExpense(order,consent){
+ const g=globalThis.glomartOrderCheck;
+ if(!g?.preview||!g.money||g.order!==order||g.url!==location.href||!g.number)return {};
+ const find=()=>[...document.querySelectorAll('iframe')].map(x=>x.contentDocument).find(d=>d?.location.origin===location.origin&&d.location.pathname==='/api/v1/cashReceipt');
+ const doc=find();
+ if(!doc)return {};
+ const wait=()=>new Promise(resolve=>setTimeout(resolve,250));
+ const ready=()=>doc===find()&&location.href===g.url&&doc.getElementById('cash-receipt__checkbox')?.checked&&
+  doc.querySelector('input[id^="cash-receipt__type-of-EXPENS"]:checked')&&
+  doc.querySelector('select')?.selectedOptions[0]?.text.trim()==='사업자등록번호'&&
+  doc.getElementById('cash-receipt__number-input')?.value.replace(/\D/g,'')===g.number;
+ if(!ready())return {note:'지출증빙 번호 대조'};
+ const checks=[...doc.querySelectorAll('input[type=checkbox]')].filter(e=>e.id!=='cash-receipt__checkbox'&&!e.checked);
+ if(checks.length){
+  const label=Array.from(checks[0].labels||[],x=>x.innerText).join('').replace(/\s/g,'');
+  if(!consent||checks.length!==1||checks[0].disabled||!/^현금영수증발급을위하여.{0,80}5년간처리에동의합니다\.?$/.test(label))return {note:'현금영수증 발급 정보 처리 동의'};
+  checks[0].click();await wait();
+  if(!checks[0].checked)return {note:'동의 상태'};
+ }
+ const buttons=[...doc.querySelectorAll('button')].filter(b=>b.innerText.trim()==='선택완료'&&!b.disabled&&b.getClientRects().length);
+ if(!ready()||buttons.length!==1)return {note:'지출증빙 선택완료 버튼'};
+ buttons[0].click();
+ for(let n=0;n<16;n++){
+  await wait();
+  if(g.url!==location.href)return {};
+  if(!find()||!doc.body?.getClientRects().length){
+   const text=document.body.innerText.split(/\n\s*현금영수증\s*\n/)[1]?.slice(0,100).replace(/[\s-]/g,'')||'';
+   if(text.includes('지출증빙')&&!text.includes('입력해주세요')&&(text.includes(g.number.slice(-4))||text.includes(g.number.slice(0,2)+'******'+g.number.slice(-2)))){
+    g.submitted=true;return {ok:true,note:'지출증빙 신청 선택 확인'};
+   }
+  }
+ }
+ return {note:find()?'지출증빙 양식 미완료':'지출증빙 신청 결과 대조'};
 }

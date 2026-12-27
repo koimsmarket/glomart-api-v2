@@ -70,10 +70,14 @@ async function init(){
   document.querySelector('#info').textContent=[data.shop,p.pc,p.profile,p.login].join(' · ');
   statusLine.textContent=known?'이 프로필의 로그인 확인 유지 중':'쿠팡 로그인 ID가 위 계정과 일치할 때만 확인하세요.';
   if(j?.state==='CHECKING'&&currentTab?.url?.startsWith('https://www.coupang.com/')){
-   button('현재 주문과 대기 1건 · 쿠페이머니 준비만 (저장·결제 안 함)',async()=>{
+   const consent=document.createElement('input'),description=document.createElement('label');
+   consent.type='checkbox';
+   description.append(consent,' 이번 두 주문의 현금영수증 발급 정보 수집 및 5년간 처리 동의');
+   actions.append(description);
+   button('현재 주문과 대기 1건 · 배송지 및 지출증빙 시험 (결제 금지)',async()=>{
     await recheck();
     requireOk(['matched','signed'].includes(await checkAccount(p)),'쿠팡 로그인 상태 확인 필요');
-    const res=await chrome.runtime.sendMessage({moneyReview:true,job:String(j.id),profile:String(p.id)});
+    const res=await chrome.runtime.sendMessage({moneyReview:true,consent:consent.checked,job:String(j.id),profile:String(p.id)});
     statusLine.textContent=res?.note||'실행센터를 확인하세요.';
    });
   }

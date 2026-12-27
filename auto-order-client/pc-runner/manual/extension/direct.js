@@ -124,7 +124,12 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   const check=async()=>{
    await fresh();
    if(!await remembered(p))throw Error();
-   const r=await inject(id,directPage,spec,'verify');
+   let r;
+   for(let n=0;n<(first.pairPreview?10:1);n++){
+    r=await inject(id,directPage,spec,'verify');
+    if(r.cost)break;
+    await delay(300);
+   }
    if(!r.cost){step=r.error;throw Error();}
    spec.cost=r.cost;
   };
@@ -134,7 +139,8 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   const shop=first.shop||j.shop;
   let number='';
   const certificate=async()=> (await inject(center,request,'expenseNumber',{shop,profile:p.id,job:j.id,order:j.order_no})).certificate;
-  let registered;
+  let registered=first.registered;
+  if(first.pairPreview)number=businessId(registered?.registration);
   if(money&&shop&&!first.pairPreview){
    step='발주 사업자등록번호';
    registered=await certificate().catch(()=>null);
@@ -144,7 +150,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    step='결제 전 배송지·증빙 보호';
    if(!(await inject(id,installPurchaseCheck,j.order_no,first.delivery,money,number,!!first.pairPreview)).ok)throw Error();
   }
-  if(money&&!number&&!first.pairPreview)return show('사업자등록번호 미등록 또는 조회 실패 · 결제 준비 중지');
+  if(money&&!number)return show('사업자등록번호 미등록 또는 조회 실패 · 결제 준비 중지');
   let funding='';
   if(money){
    step='쿠페이머니 확인';
@@ -153,6 +159,20 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    if(funding!=='쿠페이머니 선택됨')throw Error();
    await show(funding+' · 배송지 준비 중');
    await delay(600);await check();
+  }
+  let expenseStatus='';
+  if(first.pairPreview){
+   step='현금영수증 입력 창';
+   if(!(await inject(id,openExpenseForm,j.order_no)).ok)throw Error();
+   step='사업자 지출증빙 정보';
+   const prepared=await inject(id,fillExpenseForm,j.order_no);
+   if(!prepared.ok){step=prepared.note||step;throw Error();}
+   await check();
+   const expenseResult=await inject(id,applyPreviewExpense,j.order_no,!!first.consent);
+   if(!expenseResult.ok){step=expenseResult.note||step;throw Error();}
+   expenseStatus=expenseResult.note;
+   await show(expenseStatus+' · 배송지 준비 중');
+   await check();
   }
   if(!reviewOnly)await chrome.storage.local.set({[key]:'checkout'});
   const frame=async()=>{
@@ -175,7 +195,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   let sub=await frame();
   if(sub){step='이미 열린 배송지 양식 검토';throw Error();}
   step='전용 배송지 설정';
-  const slot=first.preview?null:await deliverySlot(p);
+  const slot=first.preview||first.pairPreview?null:await deliverySlot(p);
   if(slot&&(!/^[0-9]+$/.test(slot.id)||!slot.tags?.length))throw Error();
   const path=slot?'/addressbook/'+slot.id+'/edit':'/addressbook/new';
   let priorTag,nextTag;
@@ -217,7 +237,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    await delay(250);
   }
   await check();
-  if(!first.preview&&JSON.stringify(await deliverySlot(p))!==JSON.stringify(slot)||slot&&!priorTag)throw Error();
+  if(!first.preview&&!first.pairPreview&&JSON.stringify(await deliverySlot(p))!==JSON.stringify(slot)||slot&&!priorTag)throw Error();
   const {entry,...delivery}=first.delivery;
   const road=String(delivery.receiver_address1||'').replace(/^경기\s+/,'경기도 ').match(/^(.+(?:대로|로|길)\s+\d+(?:-\d+)?)\s+(\S+아파트)$/);
   if(road){
@@ -293,7 +313,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    }
    if(first.pairPreview){
     await check();
-    await show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · 지출증빙 미신청 · 시험 결제 금지');
+    await show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · '+expenseStatus+' · 시험 결제 금지');
     return {ready:funding==='쿠페이머니 선택됨',spec};
    }
    if(money){

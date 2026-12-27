@@ -29,3 +29,26 @@ test('unregistered recipient business or test page never passes',()=>{
  }
 });
 
+test('receipt masked by Coupang must match both visible ends after full input comparison',async()=>{
+ for(const [display,ok] of [['12******15',true],['42******15',false],['12******99',false],['12*****15',false]]){
+  for(const preview of [true,false]){
+   const {start,c,denied,body}=fixture();start('1234569015',preview);
+   const g=c.glomartOrderCheck;
+   body.innerText=page.replace('지출증빙 123-**-**9015',display+' (지출증빙)');
+   g.filled=true;
+   if(preview){
+    let open=true;
+    const doc={location:new URL('/api/v1/cashReceipt',c.location),getElementById:()=>({checked:true,value:g.number}),
+     querySelector:()=>({selectedOptions:[{text:'사업자등록번호'}]}),
+     querySelectorAll:q=>q==='button'?[{innerText:'선택완료',getClientRects:()=>[1],click(){open=false}}]:[]};
+    c.document.querySelectorAll=()=>open?[{contentDocument:doc}]:[];
+    c.setTimeout=f=>f();
+    assert.equal(!!(await c.applyPreviewExpense('a',false)).ok,ok);
+    assert.equal(g.submitted,ok);
+    assert.ok(denied());
+   }else{
+    g.submitted=true;assert.equal(denied(),!ok);
+   }
+  }
+ }
+});
