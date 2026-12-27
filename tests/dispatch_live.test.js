@@ -26,7 +26,7 @@ test('only the responsible shop and HQ get hints; no order data or work is sent 
 test('only committed checkout, assignment and cancellation changes notify',async t=>{
  const {PGlite}=require(process.env.SHOP_TEST_PGLITE||'@electric-sql/pglite');
  const db=new PGlite();t.after(()=>db.close());
- await db.exec('CREATE TABLE gm_order(customer_status text,order_no text,payment_status text);CREATE TABLE gm_dispatch_assignment(work_id bigint,member_id text,shop text);CREATE TABLE gm_dispatch_inbox(order_no text);');
+ await db.exec('CREATE TABLE gm_order(customer_status text,order_no text,payment_status text);CREATE TABLE gm_dispatch_assignment(work_id bigint,member_id text,shop text);CREATE TABLE gm_dispatch_auto(work_id bigint,held boolean,note text);CREATE TABLE gm_dispatch_inbox(order_no text);');
  await db.exec(require('fs').readFileSync('migrations/173_dispatch_live.sql','utf8'));
  const seen=[];
  await db.listen('gm_dispatch_live',m=>seen.push(m));

@@ -171,6 +171,7 @@ async function tick(pool){
    for(const mall of ['CPKR','ALKR'])await route(db,mall);
   }
   await db.query('COMMIT');
+  return pending.length===10;
  }catch(e){await db.query('ROLLBACK');throw e;}finally{db.release();}
 }
 function start(pool){
@@ -179,7 +180,7 @@ function start(pool){
  async function wake(){
   if(running){again=true;return;}
   running=true;
-  try{await tick(pool);}catch(e){console.error('[dispatch] scheduling',e.code||'failed');}
+  try{if(await tick(pool))again=true;}catch(e){console.error('[dispatch] scheduling',e.code||'failed');}
   finally{running=false;if(again){again=false;setImmediate(wake);}}
  }
  setInterval(wake,15000).unref();

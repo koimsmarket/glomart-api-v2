@@ -25,7 +25,7 @@ async function deliver(pool,payload,wake){
   for(const c of clients)if(c.probe)void c.notify(payload);
   return;
  }
- const m=/^(paid|cancel|assign):(.+)$/.exec(payload);
+ const m=/^(paid|cancel|assign|attention):(.+)$/.exec(payload);
  if(!m)return;
  const [,kind,id]=m;
  if(kind==='paid')wake();
@@ -35,7 +35,7 @@ async function deliver(pool,payload,wake){
  coalesce(j.shop,d.shop) shop FROM gm_auto_order_work w JOIN gm_auto_order a USING(auto_order_no)
  LEFT JOIN gm_dispatch_assignment d ON d.work_id=w.work_id
  LEFT JOIN gm_dispatch_job j ON j.work_id=w.work_id AND j.state<>'RELEASED'
- WHERE w.work_type='ORDER' AND ${kind==='assign'?'w.work_id=$1':'a.order_no=$1'}`,[id]);
+ WHERE w.work_type='ORDER' AND ${kind!=='cancel'?'w.work_id=$1':'a.order_no=$1'}`,[id]);
  for(const c of clients)if(c.member&&rows.some(r=>r.member_id===c.member.id&&r.shop===c.member.shop))void c.notify(kind);
 }
 async function listen(pool,wake){

@@ -21,6 +21,10 @@ router.post('/:action',async(req,res)=>{
  const tokenCookie=cookie(req,'session'),browserCookie=cookie(req,'browser');
  let db;
  try{
+  if(action==='hqAttention'){
+   check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
+   return res.json(await require('../services/dispatch_attention')(pool));
+  }
   if(action==='liveProbe'){
    check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
    const tag=crypto.randomBytes(4).toString('hex');
@@ -94,8 +98,13 @@ router.post('/:action',async(req,res)=>{
    set(res,'session',tokenCookie,cookieSeconds);
   }
   const actor={id:s.id,version:String(s.changed_at),hq:false,browser:browserHash,recentLogin:s.recent};
+  if(action==='liveAttention'){
+   const g=await grant(pool,s.id);
+   return res.json(await require('../services/dispatch_attention')(pool,{id:s.id,shop:g.shop}));
+  }
   if(action==='live'){
    const member=await grant(pool,s.id);
+   if(b.standby===true&&b.probe!==true)req.app.locals.wakeDispatch?.();
    const digest=hash(tokenCookie),shop=member.shop;
    return require('../services/dispatch_live').subscribe(res,{id:s.id,shop},async()=>{
     const ok=await pool.query(`SELECT 1 FROM gm_dispatch_session s JOIN gm_dispatch_grant g USING(member_id)

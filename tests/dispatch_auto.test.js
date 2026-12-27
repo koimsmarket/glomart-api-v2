@@ -180,6 +180,7 @@ test('PC worker only prepares once and stops before payment, cancellation interr
 });
 test('committed sale wakes real scheduler, shop claims once, customer request blocks worker without purchasing', {timeout:30000},async t=>{
  const {db,pool,a,call}=await setupDispatch(t);
+ await db.exec('ALTER TABLE gm_order ADD COLUMN cancel_requested_at timestamptz');
  const {subscribe,deliver}=require('../auto-order/services/dispatch_live');
  const {EventEmitter,once}=require('node:events');
  const events=new EventEmitter(),pa={profile:'1',login:a.id},hq=[],shop=[];
@@ -211,8 +212,12 @@ test('committed sale wakes real scheduler, shop claims once, customer request bl
  await db.exec("UPDATE gm_order SET customer_status='CANCEL_REQUESTED' WHERE order_no='sim'");
  await stopped;
  await assert.rejects(check());
- assert.deepEqual(hq,['ready','paid','assign','cancel']);
- assert.deepEqual(shop,['ready','assign','cancel']);
+ const alerts=require('../auto-order/services/dispatch_attention');
+ assert.equal((await alerts(pool)).issues[0].order_no,'sim');
+ assert.equal((await alerts(pool,{id:'derzon',shop:'AG000001'})).total,1);
+ assert.equal((await alerts(pool,{id:'owner',shop:'AG000002'})).total,0);
+ assert.deepEqual(hq.filter(x=>x!=='attention'),['ready','paid','assign','cancel']);
+ assert.deepEqual(shop.filter(x=>x!=='attention'),['ready','assign','cancel']);
  assert.equal((await db.query("SELECT * FROM gm_dispatch_job")).rows.length,1);
  assert.equal((await db.query("SELECT * FROM gm_auto_order WHERE mall_order_no IS NOT NULL")).rows.length,0);
 });
