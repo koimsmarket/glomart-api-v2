@@ -101,18 +101,28 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
    const pages=await chrome.tabs.query({url:site+'/dispatch/*'});
    if(pages.length!==1)throw Error();
    const center=pages[0].id;
-   const pending=async()=> (await inject(center,request,'orders',{filter:'PENDING',query:msg.order||''})).orders.filter(o=>o.mall_code==='CPKR'&&o.products?.length>1);
+   const pending=async(runnerLinks=false)=> (await inject(center,request,'orders',{filter:'PENDING',query:msg.order||'',runnerLinks})).orders.filter(o=>o.mall_code==='CPKR'&&o.products?.length>1);
    const view=await inject(center,request,'view',{}),p=view.profile;
    if(!view.shopRunner||p?.mall!=='CPKR'||String(p.id)!==msg.profile)throw Error();
-   const list=await pending();
+   const list=await pending(!!msg.order);
    if(!msg.order)return {list:list.map(o=>({order:o.order_no,n:o.products.length}))};
    const order=list.find(o=>o.order_no===msg.order);
    if(!order||order.assigned_shop!==view.shop||order.operator_id!==view.id)throw Error();
+   if(msg.inspectLinks===true){
+    const specs=multiSpecs(order);
+    const sources={order:'주문 원본',recovered:'저장본 복원',fallback:'번호 조립'};
+    return {note:'링크 점검 · '+specs.map((s,i)=>{
+     const u=new URL(s.url);
+     const context=['q','rank','searchRank','searchId','sourceType'].some(k=>u.searchParams.get(k));
+     return (i+1)+'번 '+sources[order.products[i].link_source]+(context?'(검색 정보 포함)':'')+(s.entryOnly?' → 옵션 대조':'');
+    }).join(' / ')};
+   }
    const progress=note=>inject(center,displayReview,order.order_no+' · '+note);
+   const original=JSON.stringify(order,(k,v)=>['product_url','entry_only','link_source'].includes(k)?undefined:v);
    const guard=async()=>{
     const now=await inject(center,request,'view',{});
     if(profileKey(now.profile)!==profileKey(p)||!now.shopRunner||now.shop!==view.shop||
-     JSON.stringify((await pending()).find(o=>o.order_no===msg.order))!==JSON.stringify(order))throw Error('배정 또는 주문 변경');
+     JSON.stringify((await pending()).find(o=>o.order_no===msg.order))!==original)throw Error('배정 또는 주문 변경');
    };
    await multiRun(center,p,order,guard,progress,msg.clearTest===true);
    return {note:'일괄 주문서 확인 · 결제 금지'};
@@ -768,7 +778,7 @@ async function handle(center,job){
   if(p.mall==='CPKR'&&first.items.length>1&&first.shopRunner){
    reason='다품목 장바구니 또는 주문서 확인 필요';
    await fresh();await mark('multi');
-   const order=(await api('orders',{filter:'ACTIVE',query:first.job.order_no})).orders.find(o=>o.order_no===first.job.order_no&&o.mall_code==='CPKR');
+   const order=(await api('orders',{filter:'ACTIVE',query:first.job.order_no,runnerLinks:true})).orders.find(o=>o.order_no===first.job.order_no&&o.mall_code==='CPKR');
    if(order?.products?.length!==first.items.length||+order.total_payment_price!==+first.saleAmount)throw Error();
    await multiRun(center,p,order,fresh,note=>inject(center,displayReview,order.order_no+' · '+note));
    return;

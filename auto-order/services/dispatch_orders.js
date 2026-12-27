@@ -1,6 +1,6 @@
 'use strict';
 // Scope before searching, counting or paging. Never expose other suppliers' items.
-module.exports=async function listOrders(rows,shop,id,b){
+module.exports=async function listOrders(rows,shop,id,b,db){
  const page=b.page??1,filter=b.filter||'ALL',query=String(b.query||'').trim();
  if(!Number.isInteger(page)||page<1||page>1000000||query.length>100||
     !['ALL','WAIT','PENDING','ACTIVE','DONE','CS','OTHER'].includes(filter))
@@ -42,5 +42,9 @@ module.exports=async function listOrders(rows,shop,id,b){
  SELECT p.*, (SELECT json_agg(json_build_object('mall',i.mall_code,'name',i.product_name,'option',i.option_value,'quantity',i.quantity,'pi_ii_vi',i.pi_ii_vi) ORDER BY i.pi_ii_vi)
  FROM gm_auto_order_item i WHERE i.auto_order_no=p.auto_order_no) AS products
  FROM page p ORDER BY p.ordered_at DESC,p.auto_order_no DESC`,[shop,id,query,filter,(page-1)*25]);
+ if(b.runnerLinks===true&&query&&['PENDING','ACTIVE'].includes(filter)){
+  for(const order of orders)if(order.order_no===query&&order.mall_code==='CPKR'&&order.products?.length>1)
+   await require('./dispatch_multi_links')(db,order);
+ }
  return {orders,total:Number(orders[0]?.total||0),page};
 };

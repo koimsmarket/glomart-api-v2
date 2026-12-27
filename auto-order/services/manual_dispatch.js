@@ -214,7 +214,7 @@ async function run(db,actor,action,b={}){
   check(!actor.hq&&(g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')));
   return require('./cancel_delegation').owner(db,actor,g,action,b,check);
  }
- if(action==='orders')return require('./dispatch_orders')(rows,shop,id,b);
+ if(action==='orders')return require('./dispatch_orders')(rows,shop,id,b,db);
  if(action==='bind'){
   check(['CPKR','ALKR'].includes(b.mall) && actor.browser && b.confirmed===true,'현재 Chrome 프로필과 쇼핑몰 로그인을 확인하세요.',400);
   const p=await one(`INSERT INTO gm_dispatch_profile(shop,member_id,mall,login,pc,profile,browser_hash)

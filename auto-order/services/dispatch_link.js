@@ -14,9 +14,9 @@ module.exports=async function dispatchLink(db,order,item){
  }
  const options=(await db.query(`SELECT product_url,active_yn,soldout_yn,sale_status
    FROM gm_product_option WHERE mall_code='CPKR' AND product_id=$1 AND item_id=$2 AND vendor_item_id=$3 LIMIT 2`,[pid,iid,vid])).rows;
- if(options.length>1)return;
+ if(options.length>1)return false;
  const option=options[0];
- if(option&&((option.active_yn??'Y')!=='Y'||option.soldout_yn==='Y'||String(option.sale_status).toLowerCase()!=='active'))return;
+ if(option&&((option.active_yn??'Y')!=='Y'||option.soldout_yn==='Y'||String(option.sale_status).toLowerCase()!=='active'))return false;
  const snapshots=(await db.query(`SELECT e.details->'payload'->'items' AS items
    FROM gm_purchase_saga s JOIN gm_order g ON g.order_no=s.order_no AND g.member_id=s.member_id
    JOIN gm_purchase_saga_event e ON e.tx_id=s.tx_id

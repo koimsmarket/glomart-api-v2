@@ -1,11 +1,11 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 function setup(){
- const ctx=vm.createContext({window:{},document:{body:{innerText:'장바구니에 담은 상품이 없습니다.'}},location:new URL('https://cart.coupang.com/cartView.pang')});
+ const ctx=vm.createContext({URL,window:{},document:{body:{innerText:'장바구니에 담은 상품이 없습니다.'}},location:new URL('https://cart.coupang.com/cartView.pang')});
  for(const file of ['CPKR_CART.js','prepare.js','multi.js'])vm.runInContext(fs.readFileSync('auto-order-client/pc-runner/manual/extension/'+file,'utf8'),ctx);
  return ctx;
 }
-const order={stage:'PENDING',total_payment_price:121100,mall_code:'CPKR',products:[1,2,3,4].map(i=>({pi_ii_vi:'10000_20000_3000'+i,name:'test',mall:'CPKR',quantity:i}))};
+const order={stage:'PENDING',total_payment_price:121100,mall_code:'CPKR',products:[1,2,3,4].map(i=>({pi_ii_vi:'10000_20000_3000'+i,name:'test',link_source:'fallback',mall:'CPKR',quantity:i}))};
 test('multi requires unique assigned supplier lines before any cart action',()=>{
  const ctx=setup();
  assert.equal(ctx.multiSpecs(order).length,4);
@@ -60,3 +60,16 @@ test('full batch verification requires correct quantities, checked items and in-
  assert.equal((await c.multiCartPage('checkout',ls,121100)).total,91190);assert.equal(clicks,1);
 });
 
+
+test('multi uses exact search parameters, resolves sibling entry separately, never silently downgrades',()=>{
+ const c=setup(),copy=structuredClone(order),item=copy.products[0];
+ const url='https://www.coupang.com/vp/products/10000?itemId=20000&vendorItemId=30001&q=%ED%95%9C%26a&rank=5&searchId=ab%2Bcd';
+ Object.assign(item,{product_url:url,link_source:'order'});
+ assert.equal(c.multiSpecs(copy)[0].url,url);
+ item.entry_only=true;item.product_url=url.replace('30001','90000');
+ const spec=c.multiSpecs(copy)[0];
+ assert.equal(spec.url,item.product_url);assert.equal(spec.entryOnly,true);assert.equal(spec.vendor,'30001');
+ assert.equal(c.multiSpecs(copy)[1].url,'https://www.coupang.com/vp/products/10000?itemId=20000&vendorItemId=30002');
+ item.product_url='';assert.throws(()=>c.multiSpecs(copy));
+ item.product_url=url.replace('10000','10001');assert.throws(()=>c.multiSpecs(copy));
+});

@@ -72,6 +72,11 @@ async function init(){
   if(data.shopRunner&&currentTab?.url?.startsWith('https://www.coupang.com/')){
    const args={multiList:true,profile:String(p.id)};
    const found=await chrome.runtime.sendMessage(args);
+   for(const o of found?.list||[])button(o.order+' · 상세 링크 점검 (조회만)',async()=>{
+    await recheck();
+    const r=await chrome.runtime.sendMessage({...args,order:o.order,inspectLinks:true});
+    statusLine.textContent=r?.note||'링크 확인 필요';
+   });
    for(const o of found?.list||[])for(const clearTest of [false,true])button(o.order+' · '+o.n+(clearTest?'품목 · 이 주문 시험 상품 비우고 다시 담기 (결제 금지)':'품목 일괄 주문서 시험 (결제 금지)'),async()=>{
     await recheck();
     const r=await chrome.runtime.sendMessage({...args,order:o.order,clearTest});

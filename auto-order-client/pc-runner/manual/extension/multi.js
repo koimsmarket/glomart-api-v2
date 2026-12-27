@@ -5,7 +5,11 @@ function multiSpecs(order){
     !Array.isArray(order.products)||order.products.length<2||!Number.isSafeInteger(+order.total_payment_price)||+order.total_payment_price<1)throw Error('주문 상태');
  const lines=order.products.map(row=>{
   if(row.mall!=='CPKR'||!row.name||!/^(CPKR_)?\d{5,}_\d{5,}_\d{5,}$/.test(row.pi_ii_vi))throw Error('상품 식별번호');
-  return {...productSpec('CPKR',{...row,option_value:row.option}),name:row.name,pi_ii_vi:row.pi_ii_vi};
+  if(!['order','recovered','fallback'].includes(row.link_source)||(!row.product_url)!==(row.link_source==='fallback'))throw Error('원본 링크 조회 필요');
+  const spec=productSpec('CPKR',{...row,option_value:row.option});
+  const link=new URL(spec.url);
+  if(link.searchParams.getAll('itemId').length!==1||link.searchParams.getAll('vendorItemId').length!==1)throw Error('상품 링크 식별값 확인');
+  return {...spec,name:row.name,pi_ii_vi:row.pi_ii_vi};
  });
  if(new Set(lines.map(l=>l.vendor)).size!==lines.length)throw Error('중복 판매 옵션');
  return lines;
@@ -169,9 +173,18 @@ async function multiRun(center,p,order,guard,progress,clearTest=false){
    await step('장바구니 대조 · '+(done.length+1)+'/'+lines.length+' '+l.name.slice(0,14)+' 준비');
    await go(l.url);
    must(await accountState(p,await run(coupangSession,p.login))==='matched','로그인 확인');
-   const prep=await run(prepare,l);must(prep.ok,prep.message||'옵션 확인');
+   let prep=await run(prepare,l);
+   if(l.entryOnly&&prep.optionUrl){
+    const exact=productSpec('CPKR',{pi_ii_vi:l.pi_ii_vi,quantity:l.quantity,product_url:prep.optionUrl});
+    const opt=new URL(exact.url);
+    must(opt.searchParams.get('vendorItemId')===l.vendor&&opt.searchParams.get('itemId')===l.id,'주문 옵션 링크 확인');
+    await go(exact.url);
+    must(await accountState(p,await run(coupangSession,p.login))==='matched','로그인 확인');
+    prep=await run(prepare,{...l,entryOnly:false});
+   }
+   must(prep.ok,prep.message||'옵션 확인');
    await owned();await lib('CPKR_PRODUCT.js');
-   const next=[...done,l];
+   const next=[...done,l].map(({pi_ii_vi,quantity,product,vendor,option,name})=>({pi_ii_vi,quantity,product,vendor,option,name}));
    await chrome.storage.local.set({[key]:{order:order.order_no,lines:next}});
    const added=await run(multiAdd,l);must(added.ok,added.error);
    await step(next.length+'/'+lines.length+' 담기 대조');
