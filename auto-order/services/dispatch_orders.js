@@ -10,7 +10,12 @@ module.exports=async function listOrders(rows,shop,id,b){
  SELECT g.order_no,g.ordered_at,g.payment_status,a.actual_payment_amount AS total_payment_price,
  coalesce(j.member_id,d.member_id) operator_id,coalesce(j.shop,d.shop) assigned_shop,
  r.payer_shop,r.confirmed_at,coalesce(r.sales_shop,t.shop) sales_shop,
- g.order_status,a.mall_code,a.auto_order_no,
+ g.order_status,a.mall_code,a.auto_order_no,a.mall_order_no,
+ CASE WHEN j.state='DONE' AND j.mall='CPKR' THEN (
+  SELECT l.details->>'arrival' FROM gm_dispatch_log l WHERE l.action='receipt'
+   AND l.details->>'job'=j.id::text AND l.details->>'vendor'=j.vendor_no
+   AND l.details->>'order'=g.order_no ORDER BY l.id DESC LIMIT 1
+ ) END AS expected_arrival,
  CASE WHEN upper(concat_ws(' ',g.customer_status,g.seller_status,g.order_status,g.payment_status)) ~ 'CANCEL|RETURN|REFUND|EXCHANGE'
    OR a.cancel_status<>'NONE' OR a.return_status<>'NONE' OR a.exchange_status<>'NONE' THEN 'CS'
  WHEN j.state IN ('CHECKING','VERIFY') THEN 'ACTIVE'

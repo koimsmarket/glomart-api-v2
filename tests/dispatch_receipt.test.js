@@ -28,3 +28,16 @@ test('a mismatched total or an unrelated tab cannot submit a receipt',async()=>{
   assert.equal(calls.length,expected);
  }
 });
+test('receipt associates an unambiguous arrival date only with the completed purchase',()=>{
+ const dated=text.replace('총 결제금액','수요일 12/30 도착 예정\n총 결제금액');
+ assert.equal(read(href,dated).receiptArrival,'12/30');
+ assert.equal(read(href,'12/31 도착 예정\n'+dated).receiptArrival,undefined);
+ assert.equal(read(href,text+' 12/31 도착 예정').receiptArrival,undefined);
+});
+test('Korean arrival date handles year boundary, expired and invalid dates',()=>{
+ const parse=require('../auto-order/services/dispatch_arrival');
+ const now=Date.parse('2026-12-27T15:01:00Z');
+ assert.equal(parse('12/31',now),'2026-12-31');
+ assert.equal(parse('1/2',now),'2027-01-02');
+ for(const value of ['12/27','2/30','12/32',null,''])assert.equal(parse(value,now),null);
+});

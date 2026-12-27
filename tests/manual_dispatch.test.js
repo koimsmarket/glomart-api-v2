@@ -187,10 +187,15 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  const active=(await view()).job;
  const body={job:active.id,order:nextOrder,profile:prof.id,login:prof.login,cost:21100,checkout:'1234567890123',vendor:'12345678900002'};
  await assert.rejects(call(operator,'receipt',body));
+ const eta=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
+ body.arrival=eta.slice(5).replace('-','/');
  await call(operator,'bindCheckout',body);
  for(const bad of [{cost:22000},{vendor:paid.vendor},{order:paidOrder},{checkout:'1234567890124'}])
   await assert.rejects(call(operator,'receipt',{...body,...bad}));
  await call(operator,'receipt',body);
+ const tracked=(await call(operator,'orders',{filter:'DONE',query:nextOrder})).orders[0];
+ assert.equal(tracked.mall_order_no,body.vendor);
+ assert.equal(tracked.expected_arrival,eta);
  await assert.rejects(call(operator,'receipt',body));
  const linked=await db.query(`SELECT j.cost,j.vendor_no,r.payer_shop FROM gm_dispatch_job j JOIN gm_dispatch_result r ON r.job_id=j.id
  JOIN gm_auto_order_work w USING(work_id) JOIN gm_auto_order a USING(auto_order_no) JOIN gm_auto_order_item i USING(auto_order_no)

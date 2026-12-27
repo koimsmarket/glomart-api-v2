@@ -381,7 +381,7 @@ async function run(db,actor,action,b={}){
    conflict(!await one("SELECT 1 FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'checkout'=$1 AND details->>'job'<>$2",[b.checkout,String(j.id)]));
    const payment=await one('SELECT preferred,card_profile,money_profile,issuer,last4 FROM gm_dispatch_payment WHERE shop=$1 AND preferred IS NOT NULL FOR SHARE',[shop]);
    if(payment)conflict(String(payment.preferred==='CARD'?payment.card_profile:payment.money_profile)===String(p.id));
-   await log({job:String(j.id),checkout:b.checkout,cost:b.cost,preferred:payment?.preferred});
+   await log({job:String(j.id),checkout:b.checkout,cost:b.cost,preferred:payment?.preferred,arrival:require('./dispatch_arrival')(b.arrival)});
    return {payment};
   }
   const binding=await one(`SELECT details FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'job'=$1 ORDER BY id DESC LIMIT 1`,[String(j.id)]);
@@ -391,7 +391,10 @@ async function run(db,actor,action,b={}){
   conflict((await payers()).some(x=>x.shop===shop));
   conflict(!await one("SELECT 1 FROM gm_auto_order WHERE mall_code=$1 AND lower(mall_order_no)=lower($2)",[p.mall,b.vendor]));
   await finish(j,w,b.vendor,shop,g.kind==='BUSINESS','쿠팡 주문완료 화면 대조 '+b.checkout);
-  await log({job:j.id,order:j.order_no,vendor:b.vendor,cost:b.cost,checkout:b.checkout});
+  const receiptArrival=require('./dispatch_arrival')(b.receiptArrival);
+  const arrival=receiptArrival||binding.details.arrival||null;
+  await log({job:j.id,order:j.order_no,vendor:b.vendor,cost:b.cost,checkout:b.checkout,arrival,
+   arrivalSource:receiptArrival?'receipt':arrival?'checkout':null});
   return {order:j.order_no,vendor:b.vendor};
  }
  if(action==='verify'){

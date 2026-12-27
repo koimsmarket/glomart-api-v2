@@ -8,11 +8,11 @@ function directPage(order,action){
  const amounts=lines.filter((v,i)=>lines[i-1]==='총결제금액'&&/^\d[\d,]*원$/.test(v));
  const cost=Number(amounts[0]?.replace(/[^\d]/g,''));
  const name=tidy(order.name).replace(/,1개,\d+(?:\.\d+)?(?:kg|g)$/,'');
- const opt=tidy(order.option).match(/^(\d+(?:\.\d+)?(?:kg|g))[×x*]1개$/);
- const titles=lines.filter(l=>opt?[name+',1개,'+opt[1],name+','+opt[1]+',1개'].includes(l):
+ const opt=tidy(order.option).match(/^(\d+(?:\.\d+)?(?:kg|g))[×x*]([1-9]\d*개)$/);
+ const titles=lines.filter(l=>opt?[name+','+opt[2]+','+opt[1],name+','+opt[1]+','+opt[2]].includes(l):
   !!order.option&&l===name+','+tidy(order.option).replace('×',','));
  if(!Number.isSafeInteger(order.amount)||!name||titles.length!==1||lines.filter(v=>/^수량\d+개/.test(v)).length!==1||
-  !lines[lines.indexOf(titles[0])+1]?.startsWith('수량'+count+'개/배송비')||!lines.includes('주문/결제')||
+  !['배송비','무료배송'].some(label=>lines[lines.indexOf(titles[0])+1]?.startsWith('수량'+count+'개/'+label))||!lines.includes('주문/결제')||
   amounts.length!==1||!Number.isSafeInteger(cost)||cost<1||cost>order.amount||
   (order.cost&&cost!==order.cost))return {error:'주문서 상품·수량·총액'};
  if(action==='verify')return {cost};

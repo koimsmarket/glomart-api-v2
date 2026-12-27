@@ -403,7 +403,7 @@ async function stageFollowing(center,p,first,priceOnly=false){
  if(waiting.length!==1||list.total!==1)return;
  const row=waiting[0],order=row.order_no,amount=Number(row.total_payment_price),line=row.products?.[0];
  const show=note=>inject(center,displayFollowing,order+' · '+note);
- if(row.products?.length!==1||!Number.isSafeInteger(amount)||amount<1||!line?.option||!/kg/i.test(line.option))return;
+ if(row.products?.length!==1||!Number.isSafeInteger(amount)||amount<1||!line?.option||!/(?:kg|\d\s*g\s*[×x*]\s*[1-9]\d*개$)/i.test(line.option))return;
  const req={profile:p.id,current:first.job.id,login:p.login,order,amount};
  let step='다음 배정 주문 대조';
  try{
@@ -472,7 +472,7 @@ async function stageFollowing(center,p,first,priceOnly=false){
    await fresh();
   };
   await verify();
-  await finishDirect(center,id,p,{job:{order_no:order,id:'preview-'+v.work},items:[item],delivery:v.delivery,preview:true},amount,verify,true,undefined,
+  await finishDirect(center,id,p,{job:{order_no:order,id:'preview-'+v.work},items:[item],delivery:v.delivery,preview:true},amount,verify,true,estimate.cost,
    async cost=>cost<=amount&&cost*10000<=amount*(10000-v.margin));
  }catch{return show('중지 · '+step+' 확인 필요');}
 }
@@ -488,6 +488,17 @@ function weightQuote(spec,line){
   const section=pos<0?'':body.slice(pos,pos+1500).split('장바구니담기')[0];
   const price=section.match(/와우가입.{0,160}?일반판매가[^\d]{0,10}([1-9]\d{0,2}(?:,\d{3})+)원/);
   const inputs=[...document.querySelectorAll('input[name="quantity"],input.prod-quantity__input,input[class*="quantity"],[class*="quantity"] input,[class*="number-picker"] input')].filter(visible);
+  // Separate pack label: only the ordinary price immediately before the unit price.
+  if(/^\d+g×[1-9]\d*개$/.test(norm(line.option))&&spec.quantity===1){
+   const headings=[...document.querySelectorAll('h1,h2,[role=heading]')].filter(e=>visible(e)&&norm(e.innerText)===norm(line.name));
+   const offers=section.split('일반판매가');
+   const match=offers.length===2&&offers[1].match(/^(?:\d{1,3}%[1-9]\d{0,2}(?:,\d{3})+원)?([1-9]\d{0,2}(?:,\d{3})+)원\(100g당[\d,]+원\)무료배송/);
+   const choices=section.split('개당중량×수량:');
+   const selected=choices.length===2&&choices[1].startsWith(norm(line.option))&&/^(?:1)?수량빼기/.test(choices[1].slice(norm(line.option).length));
+   if(match&&selected&&headings.length===1&&inputs.length===1&&Number(inputs[0].value)===1&&!inputs[0].disabled&&!/품절|판매중단|원터치|배송비|유료배송/.test(section))
+    return {cost:Number(match[1].replaceAll(',',''))};
+   return {reason:'팩 구성·일반판매가 확인 필요 '+[!!match,selected,headings.length===1,inputs.length===1].map(Number).join('')};
+  }
   const suffix=section.split('중량×수량:'+norm(line.option))[1];
   const checks=[inputs.filter(e=>!e.disabled).length===1&&Number(inputs.find(e=>!e.disabled).value)===spec.quantity,
    [...document.querySelectorAll('h1,h2,[role=heading]')].filter(e=>visible(e)&&norm(e.innerText)===norm(line.name)).length===1,
@@ -563,9 +574,15 @@ async function restart(center,profile){
     const t=pending[0],line=view.items[0],spec={name:line.product_name,option:line.option_value,vendor:line.pi_ii_vi.split('_').pop(),quantity:1,amount};
     if(pending.length!==1||t.active||t.pendingUrl||!t.url?.startsWith('https://checkout.coupang.com/direct/checkout/')||!await remembered(p))
      return {note:'열린 주문서 확인 필요 · 새 주문서 중복 생성 방지'};
-    if(!(await inject(t.id,directPage,spec,'verify').catch(()=>null))?.cost){
+    let verified;
+    for(let n=0;n<4;n++){
+     verified=await inject(t.id,directPage,spec,'verify').catch(()=>null);
+     if(verified?.cost)break;
+     await delay(550);
+    }
+    if(!verified?.cost){
      await stageFollowing(center,p,view,true);
-     return {note:order+' · 기존 주문서 확인 필요 · 다음 주문은 가격만 확인'};
+     return {note:order+' · 기존 주문서 확인 필요 · '+(verified?.error||'페이지 연결')+' · 다음 주문은 가격만 확인'};
     }
     await stageFollowing(center,p,view);
     return {note:order+' · 기존 주문서 유지 · 자동 결제 없음'};
@@ -720,6 +737,13 @@ async function bindPaidTab(center,id,p,j,cost){
  const checkout=checkoutNumber(u);
  if(!checkout)return inject(center,displayWatch,j.order_no+' · 주문서 번호 확인 불가 · 결제 결과 직접 대조 필요');
  const body={profile:p.id,login:p.login,order:j.order_no,job:j.id,checkout,cost};
+ const schedule=await inject(id,function(checkout){
+  if(location.origin!=='https://checkout.coupang.com'||location.pathname!=='/direct/checkout/'+checkout)return {};
+  const text=document.body.innerText.split('결제수단')[0];
+  const dates=[...text.matchAll(/(?:^|\s)(\d{1,2}\/\d{1,2})\s*도착\s*예정/g)];
+  return dates.length===1?{arrival:dates[0][1]}:{};
+ },checkout).catch(()=>({}));
+ if(schedule.arrival)body.arrival=schedule.arrival;
  const bound=await inject(center,request,'bindCheckout',body);
  await chrome.storage.session.set({['receipt:'+id]:{body,center,expires:Date.now()+7200000}});
  if(bound.payment){
@@ -757,7 +781,8 @@ function readPaidReceipt(checkout){
  if(!/주문이\s*완료/.test(text)||/결제\s*(실패|대기)|입금\s*대기|미결제|취소된 주문/.test(text))return;
  const totals=[...text.matchAll(/총\s*결제\s*금액[^\d원]{0,70}([\d,]+)\s*원/g)];
  if(totals.length!==1||!/(카드|일시불|쿠페이\s*머니)/.test(totals[0][0]))return;
- return {vendor,cost:Number(totals[0][1].replaceAll(',',''))};
+ const dates=[...text.matchAll(/(?:^|\s)(\d{1,2}\/\d{1,2})\s*도착\s*예정/g)];
+ return {vendor,cost:Number(totals[0][1].replaceAll(',','')),...(dates.length===1?{receiptArrival:dates[0][1]}:{})};
 }
 async function capturePaidTab(id){
  const key='receipt:'+id;
@@ -775,7 +800,7 @@ async function capturePaidTab(id){
   }
   if(!receipt||receipt.cost!==body.cost)throw Error();
   if(!(await chrome.tabs.get(center)).url?.startsWith(site+'/dispatch/'))return;
-  const saved=await inject(center,request,'receipt',{...body,vendor:receipt.vendor});
+  const saved=await inject(center,request,'receipt',{...body,...receipt});
   if(saved.vendor!==receipt.vendor||saved.order!==body.order)throw Error();
   await chrome.storage.session.remove(key);
   await show('본사 발주 완료 · 쿠팡 '+saved.vendor+' · '+receipt.cost+'원');

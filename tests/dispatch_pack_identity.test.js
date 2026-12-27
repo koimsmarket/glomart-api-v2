@@ -165,3 +165,26 @@ test('address edit requires the exact pinned path and never selects a default or
  vm.runInContext(fs.readFileSync(dir+'prepare.js','utf8'),c);
  assert.match((await c.prepare({mall:'CPKR',delivery:{},slotId:'13'})).message,/번호 불일치/);
 });
+test('separate gram pack requires selected count, ordinary price, quantity and free shipping',()=>{
+ const src=fs.readFileSync(dir+'worker.js','utf8');
+ const name='닭조림 2kg (500*4팩)',option='500g × 4개';
+ const body=name+' 와우 가입 쿠폰할인가 0원 일반판매가 34% 22,900원 14,900원 (100g당 745원) 무료배송 개당 중량 × 수량: '+option+' 1 수량빼기 수량더하기 장바구니 담기';
+ const ctx=vm.createContext({URL,location:{href:'https://www.coupang.com/vp/products/11?itemId=22&vendorItemId=33'},getComputedStyle:()=>({visibility:'visible'}),document:{body:{innerText:body},querySelectorAll:()=>[{innerText:name,value:'1',getClientRects:()=>[1]}]}});
+ vm.runInContext(src.slice(src.indexOf('function weightQuote('),src.indexOf('async function absentFromOrders')),ctx);
+ const cost=()=>ctx.weightQuote({product:'11',id:'22',vendor:'33',quantity:1},{name,option}).cost;
+ assert.equal(cost(),14900);
+ for(const text of [body.replace('4개','3개'),body.replace('무료배송','유료배송'),body.replace('일반판매가','쿠폰가'),body.replace('무료배송','무료배송 품절')]){
+  ctx.document.body.innerText=text;assert.equal(cost(),undefined);
+ }
+});
+test('checkout accepts reversed pack label only with identical weight and count',()=>{
+ const ctx=vm.createContext({URL,location:{href:'https://checkout.coupang.com/direct/checkout/123?item%5B%5D=33%3A1'},document:{body:{}}});
+ vm.runInContext(fs.readFileSync(dir+'direct.js','utf8'),ctx);
+ const p={vendor:'33',name:'닭조림',option:'500g × 4개',quantity:1,amount:17880,cost:14900};
+ const check=label=>{
+  ctx.document.body.innerText='주문/결제\n닭조림, '+label+'\n수량 1개 / 무료배송\n총 결제 금액\n14,900원';
+  return ctx.directPage(p,'verify');
+ };
+ assert.equal(check('4개, 500g').cost,14900);
+ for(const label of ['2kg, 1개','3개, 500g','4개, 400g'])assert.ok(check(label).error);
+});

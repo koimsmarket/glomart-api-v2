@@ -192,6 +192,7 @@ function orderList(code){
     add(row,'strong',o.order_no+' · '+labels[o.stage]);
     add(row,'small','판매 '+(o.sales_shop?shop(o.sales_shop):'미지정')+' · 배정 '+shop(o.assigned_shop)+' · 담당 '+o.operator_id+' · 대금 부담 '+(o.payer_shop?shop(o.payer_shop)+(o.confirmed_at?' (확정)':' (본사 확인 중)'):'미확정'));
     add(row,'small',[new Date(o.ordered_at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),Number(o.total_payment_price).toLocaleString('ko-KR')+'원',o.payment_status,o.order_status].filter(Boolean).join(' · '));
+    if(o.mall_code==='CPKR'&&o.mall_order_no)add(row,'small','쿠팡 주문번호 '+o.mall_order_no+' · 도착 예정 '+(o.expected_arrival||'미확인'));
     for(const i of o.products||[])add(row,'div',[['CPKR','ALKR'].includes(i.mall)?mall(i.mall):i.mall,i.name,i.option,'수량 '+i.quantity].filter(Boolean).join(' · '));
    }
    if(page>1)btn(pager,'이전',()=>load(page-1));
