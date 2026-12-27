@@ -329,7 +329,7 @@ async function settle(pool, body) {
   finally{client.release();}
 }
 
-module.exports={keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
+module.exports={waitForWork,keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
   claimCatalog:(pool,workerId)=>claimOnce(pool,{workerId,count:1},true),
   heartbeat:(pool,body)=>maintainWorker(pool,body),
   release:(pool,body)=>maintainWorker(pool,body,true)};

@@ -63,7 +63,7 @@ router.post('/:action',async(req,res)=>{
    res.cookie(cookie,token,persistent);
   }
   const mark=async state=>pool.query('UPDATE gm_shop_translator SET seen=now(),state=$2 WHERE worker=$1',[w.worker,state]);
-  if(action==='info')return res.json({shop:w.shop,device:w.device,roles:w.roles});
+  if(action==='info')return res.json({shop:w.shop,device:w.device,roles:w.roles,paused:w.state==='paused'});
   if(['paused','error'].includes(action)){await mark(action);return res.json({});}
   if(action==='next'){
    const lock=await pool.query("UPDATE gm_shop_translator SET next_poll=now()+interval '2 seconds' WHERE worker=$1 AND (next_poll IS NULL OR next_poll<=now())",[w.worker]);
@@ -80,6 +80,15 @@ router.post('/:action',async(req,res)=>{
     last_dynamic_poll=CASE WHEN $3 THEN now() ELSE last_dynamic_poll END,
     last_fill_poll=CASE WHEN $4 THEN now() ELSE last_fill_poll END WHERE worker=$1`,
     [w.worker,task?.kind||'idle',w.roles.includes('dynamic'),checkedFill]);
+   if(changed.rowCount&&!task&&b.wait===true&&w.roles.includes('dynamic')){
+    // No DB connection or task lease held while the shop is idle.
+    const controller=new AbortController();
+    res.once('close',()=>controller.abort());
+    await dynamic.waitForWork(10000,controller.signal);
+    if(controller.signal.aborted)return;
+    // The next request revalidates the device and current business owner.
+    return res.json({waited:true});
+   }
    return res.json(changed.rowCount?{task}:{});
   }
   if(action==='save'&&w.roles.includes(b.kind)&&typeof b.text==='string'&&b.text.trim()&&b.text.length<=10000){

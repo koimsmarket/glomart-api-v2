@@ -79,6 +79,10 @@ test('isolated PostgreSQL business and translation flow',{skip:!process.env.SHOP
  await pg.exec("INSERT INTO gm_product VALUES('CPKR','11','우유'); INSERT INTO gm_dynamic_translation_job(type,mall_code,code,source_text,lang,priority) VALUES('PRODUCT','CPKR','11','우유','vi',1);UPDATE gm_shop_translator SET next_poll=NULL");
  const live=(await call('next',{},mobile.key)).task;
  assert.equal(live.kind,'dynamic');assert.equal(live.text,'우유');
+ const dynamic=require('../services/product/dynamic_translation');
+ const workerId=crypto.randomUUID();
+ // HQ cannot claim the shop's live lease.
+ assert.equal((await dynamic.claimCatalog(pool,workerId)).tasks.length,0);
  assert.equal((await call('save',{...live,text:'sữa'},pc.key)).code,409);
  assert.equal((await call('save',{...live,text:'sữa'},mobile.key)).saved,1);
  assert.equal((await pg.query("SELECT vi FROM gm_product_translation WHERE product_id='11'")).rows[0].vi,'sữa');
@@ -91,4 +95,10 @@ test('isolated PostgreSQL business and translation flow',{skip:!process.env.SHOP
  await call('configure',{...config,roles:[],devices:[]},'',true);
  assert.equal((await call('info',{},mobile.key)).code,401);
  assert.equal((await login('mobile')).code,401);
+ // No shop devices connected. Exercise the actual HQ claim and completion path.
+ await pg.exec("INSERT INTO gm_product VALUES('CPKR','12','염색약'); INSERT INTO gm_dynamic_translation_job(type,mall_code,code,source_text,lang,priority) VALUES('PRODUCT','CPKR','12','염색약','vi',1)");
+ const hq=(await dynamic.claim(pool,{workerId,count:10})).tasks[0];
+ assert.equal(hq.text,'염색약');
+ assert.equal((await dynamic.settle(pool,{workerId,id:hq.id,token:hq.token,text:'thuốc nhuộm tóc'})).completed,true);
+ assert.equal((await pg.query("SELECT vi FROM gm_product_translation WHERE product_id='12'")).rows[0].vi,'thuốc nhuộm tóc');
 });

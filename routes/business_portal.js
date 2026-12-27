@@ -23,6 +23,10 @@ module.exports = function businessPortal(req,res,next){
     if(req.path==='/' && ['GET','HEAD'].includes(req.method))return res.redirect('/gm_data_builder.html');
     if(req.path==='/gm-admin-auth/login' && ['GET','POST'].includes(req.method))return next();
     const gate=require('./admin_session_gate');
+    // Continuations use only the scoped ticket validated by runs.step.
+    // Starting a job and every management operation still require the admin cookie.
+    if(req.method==='POST'&&/^\/api\/gm\/work-run\/(claim|heartbeat|settle|release|finish|next|save|status)$/.test(req.path)
+       &&gate.sameOrigin(req)&&req.is('application/json')&&/^[a-f0-9]{64}$/.test(req.get('x-gm-run')||''))return next();
     if(!gate.valid(req)){
       if(req.method==='GET' && !req.path.startsWith('/api/') && req.accepts('html'))return res.redirect('/gm-admin-auth/login');
       return res.status(401).json({error:'ADMIN_LOGIN_REQUIRED'});

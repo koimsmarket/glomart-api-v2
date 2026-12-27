@@ -317,7 +317,7 @@ function parseProductTags(data, count) {
     return error;
   }
   function haltAllGoogleRuns(){
-    pcGoogleTranslationHalted=true;
+    pcGoogleTranslationHalted=true;pcGoogleResumeAt=Date.now()+300000;
     for(const item of pcProductLanguageRuns.values()){
       item.stopping=true;
       item.cancelRetryWait?.();
@@ -449,7 +449,7 @@ async function retrySinglePcOperation(operation,run,status){
       // A confirmed 429 is shared across language workers: do not let other
       // languages continue hammering the same Google endpoint.
       if(error.status===429){
-        pcGoogleTranslationHalted=true;
+        pcGoogleTranslationHalted=true;pcGoogleResumeAt=Date.now()+300000;
         for(const activeRun of pcProductLanguageRuns.values()){
           activeRun.stopping=true;
           activeRun.cancelRetryWait?.();
@@ -643,7 +643,7 @@ async function translatePcProductBatch(batch,run,status,cursor,retrying=false){
   }
 }
 
-let pcGoogleTranslationHalted=false;
+let pcGoogleTranslationHalted=false,pcGoogleResumeAt=0;
 const pcProductLanguageRuns=new Map();
 function stopPcProductRun(run,stop,message){
   if(!run||run.stopping)return;
@@ -1648,6 +1648,11 @@ window.addEventListener('DOMContentLoaded',()=>{
   const stop=document.getElementById('gmDynamicStop');
   const slots=document.getElementById('gmDynamicSlots');
   const status=document.getElementById('gmDynamicStatus');
+  const summary=document.getElementById('gmDynamicSummary');
+  if(summary&&typeof MutationObserver==='function'){
+    new MutationObserver(()=>{summary.textContent=status.textContent||'자동 연결 중';})
+      .observe(status,{childList:true,characterData:true,subtree:true});
+  }
   let stopRequested=false;
   let run=null;
   let wakeRetry=null;
@@ -1705,16 +1710,31 @@ window.addEventListener('DOMContentLoaded',()=>{
     }
     return (await Promise.all(work)).flat();
   }
-  stop.addEventListener('click',()=>{
+  function pauseDynamic(){
     if(wakeRetry){stopRequested=true;wakeRetry();return;}
     if(!run){stopRequested=true;stop.disabled=true;return;}
     stopRequested=true;stop.disabled=true;
     run.claim.abort();
     void call('release',{workerId:run.workerId}).catch(()=>{});
+  }
+  const pauseKey='gmDynamicPaused';
+  function paused(){try{return window.localStorage?.getItem(pauseKey)==='yes';}catch{return false;}}
+  stop.addEventListener('click',()=>{
+    try{window.localStorage?.setItem(pauseKey,'yes');}catch{}
+    pauseDynamic();
   });
+  window.addEventListener('storage',event=>{
+    if(event.key!==pauseKey)return;
+    if(event.newValue==='yes')pauseDynamic();
+    else if(!event.newValue){stopRequested=false;void startDynamic();}
+  });
+  let retryDelay=2000,connecting=false;
   async function receive(){
     if(!slots.reportValidity()||start.disabled)return;
-    if(pcGoogleTranslationHalted){status.textContent='PC Google 429 · 제한 해제 후 빌더 새로고침 필요';return;}
+    if(pcGoogleTranslationHalted){
+      if(Date.now()<pcGoogleResumeAt){status.textContent='Google 요청 제한 · 자동 재시도 대기';return;}
+      pcGoogleTranslationHalted=false;
+    }
     const count=Number(slots.value);
     if(!Number.isInteger(count)||count<1||count>30)return;
     const workerId=ticket?.workerId||crypto.randomUUID();
@@ -1723,7 +1743,13 @@ window.addEventListener('DOMContentLoaded',()=>{
     if(!ticket){
       status.textContent='작업 요청 중';
       try{ticket={workerId,token:await beginBuilderRun({type:'dynamic',workerId,count})};}
-      catch(error){status.textContent=error.message;start.disabled=false;slots.disabled=false;stop.disabled=true;return;}
+      catch(error){
+        if(stopRequested||[400,401,403,409].includes(error.status)){
+          status.textContent=stopRequested?'중지':error.message;stopRequested=true;
+          start.disabled=false;slots.disabled=false;stop.disabled=true;return;
+        }
+        return waitRetry(error);
+      }
       if(stopRequested){
         finishBuilderRun(ticket);ticket=null;start.disabled=false;slots.disabled=false;status.textContent='중지';return;
       }
@@ -1747,6 +1773,7 @@ window.addEventListener('DOMContentLoaded',()=>{
         if(active>=count){await Promise.race(batches);continue;}
         const {tasks}=await call('claim',{workerId,count},controller.signal);
         if(stopRequested||failure)break;
+        retryDelay=2000;
         if(!tasks.length)continue;
         active+=tasks.length;
         paint();
@@ -1757,7 +1784,7 @@ window.addEventListener('DOMContentLoaded',()=>{
             else{missed++;lastError=r.value.error;}
           }
           if(pcGoogleTranslationHalted){
-            failure=Object.assign(new Error('PC Google 429 · 제한 해제 후 빌더 새로고침 필요'),{status:429,noRetry:true});
+            failure=Object.assign(new Error('PC Google 429 · 자동 재시도 대기'),{status:429,noRetry:true});
             controller.abort();
           }
           const rejected=results.find(r=>r.status==='rejected');
@@ -1778,27 +1805,37 @@ window.addEventListener('DOMContentLoaded',()=>{
       await call('release',{workerId},AbortSignal.timeout(2000)).catch(()=>{});
       run=null;
     }
-    if(failure&&!failure.noRetry&&!stopRequested&&(!failure.status||failure.status===408||
-        failure.status===429||failure.status>=500)){
-      status.textContent='연결 복구 대기 · '+failure.message;
+    if(!stopRequested&&failure?.message==='RUN_ENDED'){ticket=null;return waitRetry(failure);}
+    const transient=failure&&(!failure.status||failure.status===408||failure.status===429||failure.status>=500);
+    if(!stopRequested&&transient&&(!failure.noRetry||pcGoogleTranslationHalted))return waitRetry(failure);
+    if(failure)stopRequested=true;
+    finishBuilderRun(ticket);ticket=null;
+    status.textContent=failure?'연결 중단 · '+failure.message:`중지 · 완료 ${saved}건`;
+    start.disabled=false;slots.disabled=false;stop.disabled=true;
+  }
+  async function waitRetry(failure){
+      const delay=Math.max(retryDelay,pcGoogleResumeAt-Date.now(),failure.status===429?300000:0);
+      retryDelay=Math.min(60000,retryDelay*2);
+      status.textContent=(failure.status===429?'요청 제한':'연결 복구 대기')+' · '+Math.ceil(delay/1000)+'초 후 자동 재시도';
       stop.disabled=false;
       await new Promise(resolve=>{
-        const timer=setTimeout(resolve,2000);
+        const timer=setTimeout(resolve,delay);
         wakeRetry=()=>{clearTimeout(timer);resolve();};
       });
       wakeRetry=null;
       if(!stopRequested){start.disabled=false;return true;}
-    }
-    finishBuilderRun(ticket);ticket=null;
-    status.textContent=failure&&!stopRequested?'연결 중단 · '+failure.message:`중지 · 완료 ${saved}건`;
-    start.disabled=false;slots.disabled=false;stop.disabled=true;
+      finishBuilderRun(ticket);ticket=null;
+      status.textContent='중지';
+      start.disabled=false;slots.disabled=false;stop.disabled=true;
   }
   async function receiveUntilStopped(){
     while(await receive()){ /* retain the worker ticket and tab lock on retry */ }
   }
   let ownsLock=false;
   async function startDynamic(){
-    if(start.disabled)return;
+    if(start.disabled||connecting||stopRequested)return;
+    if(paused()){status.textContent='일시정지 · 다시 시작을 눌러 주세요.';return;}
+    connecting=true;
     try{
       if(!navigator.locks?.request)return await receiveUntilStopped();
       await navigator.locks.request('gm.dynamic-translation.run',{ifAvailable:true},lock=>{
@@ -1809,10 +1846,19 @@ window.addEventListener('DOMContentLoaded',()=>{
         }
         if(!start.disabled)status.textContent='다른 빌더 탭에서 작업을 받고 있습니다.';
       });
-    }catch(error){status.textContent='작업 시작 실패 · '+error.message;}
+    }catch(error){status.textContent='작업 시작 실패 · '+error.message;}finally{connecting=false;}
   }
   const refreshLocks=watchOtherBuilderTabs(start,status,()=>ownsLock);
-  start.addEventListener('click',startDynamic);
+  start.addEventListener('click',()=>{
+    try{window.localStorage?.removeItem(pauseKey);}catch{}
+    stopRequested=false;void startDynamic();
+  });
+  // Reclaim a closed tab's lock. A live owner or an explicit pause always wins.
+  setInterval(async function refresh(){
+    if(connecting||stopRequested)return;
+    await refreshLocks?.();
+    if(!stopRequested)void startDynamic();
+  },2000);
   void startDynamic();
   refreshLocks?.();
 },{once:true});
