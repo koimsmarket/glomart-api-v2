@@ -459,10 +459,11 @@ function weightQuote(spec,line){
  const titles=[...document.querySelectorAll('h1,h2,[role=heading]')].filter(e=>visible(e)&&clean(e.innerText).startsWith(clean(line.name))&&clean(e.innerText).includes(clean(line.option).replace('×',',')));
  if(!titles.length&&clean(line.name)&&clean(line.option)){
   // A separate option row and membership offer do not prove a payable total. Stop only.
-  const heading=[...document.querySelectorAll('h1,h2,[role=heading]')].filter(e=>visible(e)&&clean(e.innerText)===clean(line.name));
-  const section=heading.length===1?clean(document.body.innerText.split(heading[0].innerText)[1]).replace(/\uFFFC/g,'').split('장바구니담기')[0].slice(0,900):'';
-  const price=section.match(/와우가입쿠폰할인가.*?일반판매가([1-9]\d{0,2}(?:,\d{3})+)원무료배송/);
-  if(price&&section.includes('중량×수량:'+clean(line.option)+'적립'))
+  const norm=v=>clean(v).replace(/[\u200b-\u200f\ufffc]/g,'').replace(/[x*]/g,'×');
+  const body=norm(document.body.innerText),pos=body.indexOf(norm(line.name));
+  const section=pos<0?'':body.slice(pos,pos+1500).split('장바구니담기')[0];
+  const price=section.match(/와우가입.{0,160}?일반판매가[^\d]{0,10}([1-9]\d{0,2}(?:,\d{3})+)원/);
+  if(price&&section.includes(norm(line.option)))
    return {regular:Number(price[1].replaceAll(',','')),reason:'가입 쿠폰 제외 · 일반판매가 합계 확인 필요'};
  }
  if(titles.length!==1)return {reason:'상품명·규격 불일치'};
