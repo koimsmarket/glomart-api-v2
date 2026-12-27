@@ -59,6 +59,35 @@ function editSlot(index){
  if(rows[index.i]?.phone!==index.phone)return {};
  rows[index.i].b.click();return {opened:true};
 }
+function moneyOnly(){
+ if(location.origin!=='https://checkout.coupang.com'||!/^\/direct\/checkout\/\d+\/?$/.test(location.pathname))return {};
+ const radios=[...document.querySelectorAll('input[type=radio]')].filter(el=>{
+  const labels=[...(el.labels||[])].map(l=>l.innerText);
+  labels.push(el.parentElement?.innerText);
+  return labels.some(t=>/^쿠페이머니(:?[\d,]+원)?$/.test((t||'').replace(/\s/g,'')));
+ });
+ if(!radios.length){
+  const targets=[...document.querySelectorAll('span,div,label')].filter(e=>e.getClientRects().length&&
+   /^쿠페이머니$/.test(e.innerText.replace(/\s/g,''))&&!e.closest('button,a,form,[role=button]')&&
+   ![...e.children].some(c=>c.innerText?.replace(/\s/g,'')==='쿠페이머니'));
+  if(targets.length===1&&!/원터치\s*결제/.test(document.body.innerText)){
+   let el=targets[0];
+   for(let n=0;el&&n<6;n++,el=el.parentElement){
+    if(!/^쿠페이머니:[\d,]+원(최대캐시적립)?$/.test(el.innerText.replace(/\s/g,'')))continue;
+    if(el.querySelector('button,a,form')||el.closest('[aria-disabled=true]'))break;
+    const inputs=el.querySelectorAll('input[type=radio]');
+    if(inputs.length===1){radios.push(inputs[0]);break;}
+    if(/^쿠페이머니:0원/.test(el.innerText.replace(/\s/g,'')))return {note:'쿠페이머니 잔액 0원 · 충전 및 결제 안 함'};
+    return {note:'쿠페이머니 선택란 확인 필요'};
+   }
+  }
+ }
+ if(radios.length!==1)return {note:'쿠페이머니 선택란 확인 필요'};
+ const r=radios[0];
+ if(!r.checked&&!r.disabled&&r.getAttribute('aria-disabled')!=='true'&&
+   !r.closest('button,a,[role=button]')&&!/원터치\s*결제/.test(document.body.innerText))r.click();
+ return {note:r.checked?'쿠페이머니 선택됨':r.disabled?'쿠페이머니 비활성':'쿠페이머니 미선택'};
+}
 async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expectedCost,approve){
  const j=first.job,line=first.items[0],key='prepared-'+j.id;
  const show=note=>inject(center,first.preview?displayFollowing:displayWatch,j.order_no+' · '+note);
@@ -74,6 +103,13 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   };
   await check();
   if(approve&&!await approve(spec.cost))throw Error();
+  let funding='';
+  if(first.moneyReview){
+   step='쿠페이머니 확인';
+   funding=(await inject(id,moneyOnly)).note||'쿠페이머니 확인 필요';
+   await show(funding+' · 배송지 준비 중');
+   await delay(600);await check();
+  }
   if(!reviewOnly)await chrome.storage.local.set({[key]:'checkout'});
   const frame=async()=>{
    const rows=await chrome.scripting.executeScript({target:{tabId:id,allFrames:true},func:()=>{
@@ -93,9 +129,10 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    throw Error();
   };
   let sub=await frame();
-  if(reviewOnly&&sub){step='이미 열린 배송지 양식 검토';throw Error();}
+  const filled=first.moneyReview&&sub?.result==='/addressbook/new';
+  if(reviewOnly&&sub&&!filled){step='이미 열린 배송지 양식 검토';throw Error();}
   step='전용 배송지 설정';
-  const slot=first.preview?null:await deliverySlot(p);
+  const slot=first.preview||filled?null:await deliverySlot(p);
   if(slot&&(!/^[0-9]+$/.test(slot.id)||!slot.tags?.length))throw Error();
   const path=slot?'/addressbook/'+slot.id+'/edit':'/addressbook/new';
   let priorTag,nextTag;
@@ -137,14 +174,80 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    await delay(250);
   }
   await check();
-  if(!first.preview&&JSON.stringify(await deliverySlot(p))!==JSON.stringify(slot)||slot&&!priorTag)throw Error();
-  const done=await run(sub,prepare,{mall:p.mall,delivery:first.delivery,slotId:slot?.id});
+  if(!filled&&!first.preview&&JSON.stringify(await deliverySlot(p))!==JSON.stringify(slot)||slot&&!priorTag)throw Error();
+  const {entry,...delivery}=first.delivery;
+  const road=String(delivery.receiver_address1||'').replace(/^경기\s+/,'경기도 ').match(/^(.+(?:대로|로|길)\s+\d+(?:-\d+)?)\s+(\S+아파트)$/);
+  if(road&&first.moneyReview){
+   delivery.receiver_address1=road[1];
+   if(!delivery.receiver_address2?.includes(road[2]))delivery.receiver_address2=road[2]+' '+(delivery.receiver_address2||'');
+  }
+  const existingData=filled&&(await run(sub,()=>({any:!!document.querySelector('#addressbookRecipient')?.value}))).any;
+  const done=existingData?await run(sub,d=>{
+   const same=(a,b)=>String(a||'').replace(/[\s-]/g,'')===String(b||'').replace(/[\s-]/g,'');
+   const val=q=>document.querySelector(q)?.value;
+   return {ok:same(val('#addressBookRecipient,#addressbookRecipient,input[name="recipientName"]'),d.receiver_name)&&
+    same(val('#addressBookCellphone,#addressbookCellphone,input[name="recipientCellphone"]'),d.phone)&&
+    same(val('#addressBookAddressDetail,#addressbookAddressDetail,input[name="addressDetail"]'),d.receiver_address2)&&
+    document.body.innerText.includes(d.receiver_address1)&&document.body.innerText.includes(d.receiver_zipcode)&&
+    !document.querySelector('input[type=checkbox]:checked,[aria-checked=true]'),message:'기존 양식 배송지 불일치'};
+  },delivery):await run(sub,prepare,{mall:p.mall,delivery,slotId:slot?.id});
   if(!done.ok){step=done.message||step;throw Error();}
   await check();
   if(slot)await chrome.storage.local.set({[slotKey(p)]:{id:slot.id,tags:[...new Set([priorTag,nextTag])]}});
   await chrome.storage.local.set({[key]:'review'});
+  let memoNote='';
+  if(first.moneyReview||entry){
+   const door=/^(?:문앞|infrontofthedoor|atthedoor|leav(e|eit)atthedoor)$/i.test(String(first.delivery.delivery_memo||'').replace(/\s/g,''));
+   let memo='배송메모 확인 필요';
+   if(door){
+    const result=await run(sub,async entry=>{
+     const picker=()=>[...document.querySelectorAll('iframe')].find(f=>f.getClientRects().length&&f.contentDocument?.location.pathname==='/deliverypreferences/picker')?.contentDocument;
+     if(!picker()){
+      const all=[...document.querySelectorAll('a[role=button]')].filter(e=>e.getClientRects().length&&[e.title,e.innerText,e.textContent,e.getAttribute('aria-label')].some(v=>v?.replace(/\s/g,'')==='배송요청사항'));
+      const el=all[0];
+      if(all.length!==1||!el.getAttribute('href')?.startsWith('#')||el.origin!==location.origin||el.pathname!==location.pathname)return {};
+      el.click();
+     }
+     for(let i=0;i<30;i++){
+      const doc=picker();
+      const labels=[...(doc?.querySelectorAll('label,[role=radio]')||[])].filter(e=>e.getClientRects().length&&e.textContent.replace(/\s/g,'')==='문앞');
+      if(labels.length===1){
+       const el=labels[0], chosen=()=>el.matches('[aria-checked=true]')||el.querySelector('input[type=radio]:checked')||el.control?.checked;
+       if(!chosen()&&!el.control?.disabled&&el.getAttribute('aria-disabled')!=='true')el.click();
+       await new Promise(r=>setTimeout(r,300));
+       if(!chosen()||picker()!==doc)return {};
+       if(!entry)return {ok:true};
+       const title=doc.getElementById('lobby-title');
+       const area=title?.closest('section,[role=region]')||title?.parentElement;
+       if(!area)return {ok:true};
+       const expected=entry.mode==='open'?'비밀번호없이출입가능해요':entry.mode==='code'?'공동현관번호':'';
+       const choices=[...area.querySelectorAll('label,[role=radio]')].filter(x=>x.getClientRects().length&&x.textContent.replace(/\s/g,'')===expected);
+       if(!expected||choices.length!==1)return {ok:true};
+       const choice=choices[0], selected=()=>choice.matches('[aria-checked=true]')||choice.querySelector('input[type=radio]:checked')||choice.control?.checked;
+       if(!selected())choice.click();
+       await new Promise(r=>setTimeout(r,350));
+       if(!selected()||picker()!==doc||!chosen())return {ok:true};
+       if(entry.mode==='open')return {ok:true,access:true};
+       const inputs=[...area.querySelectorAll('input')].filter(x=>/^(text|password|tel)$/.test(x.type)&&x.getClientRects().length&&!x.disabled&&!x.readOnly);
+       if(inputs.length!==1||!entry.code)return {ok:true};
+       const input=inputs[0],win=doc.defaultView;
+       if(input.maxLength>0&&entry.code.length>input.maxLength)return {ok:true};
+       Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set.call(input,entry.code);
+       for(const type of ['input','change'])input.dispatchEvent(new win.Event(type,{bubbles:true}));
+       await new Promise(r=>setTimeout(r,300));
+       return {ok:true,access:!!(input.isConnected&&input.value===entry.code&&input.validity.valid&&selected()&&chosen()&&picker()===doc)};
+      }
+      await new Promise(r=>setTimeout(r,150));
+     }
+     return {};
+    },entry||null);
+    if(result.ok)memo=result.access?'문 앞 · 공동현관 입력 확인':'문 앞 선택 확인 · 공동현관 확인 필요';
+   }
+   memoNote=' · '+memo;
+   if(first.moneyReview||memo.includes('필요'))return show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · 저장 및 결제 안 함');
+  }
   if(!first.preview)await bindPaidTab(center,id,p,j,spec.cost);
-  return show(spec.option+' · '+spec.cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료 · 저장 및 결제 안 함');
+  return show(spec.option+' · '+spec.cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료'+memoNote+' · 저장 및 결제 안 함');
  }catch{return show('중지 · '+step+' 확인 필요 · 저장 및 결제 안 함');}
 }
 function addressPickerCheck(path){

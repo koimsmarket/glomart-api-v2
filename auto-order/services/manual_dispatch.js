@@ -283,6 +283,7 @@ async function run(db,actor,action,b={}){
    await log({work:w.work_id,order:w.order_no,profile:p.id,cost:b.cost,revision:w.revision});
   }
   if(hold?.note)conflict(b.revision===w.revision&&String(hold.owner_id)===id&&b.reserved===true);
+  if(b.entryForRunner===true)await require('../../services/order_entry').read(db,w.order_no,delivery);
   return {delivery,item,revision:w.revision,margin:policy.margin_bp,work:w.work_id};
  }
  if(action==='cardJobs'){
@@ -333,6 +334,8 @@ async function run(db,actor,action,b={}){
    result.automation=await one('SELECT note,quote,held FROM gm_dispatch_auto WHERE job_id=$1',[j.id]);
    result.delivery=await one(`SELECT g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
     g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+'WHERE w.work_id=$1 AND w.work_status=\'RUNNING\' AND '+eligible,[j.work_id]);
+   if(b.entryForRunner===true&&!actor.hq&&j.mall==='CPKR'&&j.state==='CHECKING'&&!j.vendor_no&&result.delivery)
+    await require('../../services/order_entry').read(db,j.order_no,result.delivery);
    result.items=await rows(`SELECT product_name,option_name,option_value,quantity,mall_sale_price,source_uid,pi_ii_vi,
     COALESCE(NULLIF(to_jsonb(i)->>'product_url',''),(
       SELECT CASE WHEN count(*)=1 THEN min(o.product_url) END

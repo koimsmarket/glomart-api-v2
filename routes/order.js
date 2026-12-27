@@ -910,6 +910,12 @@ router.post('/api/gm/order/gpay/prepare',async(req,res)=>{
         return res.status(409).json({ok:false,code:'GPAY_ORDER_ALREADY_FINALIZED',ready_for_payment:false});
       }
     }
+    if(b.entry!==undefined){
+      if(b.entry===null&&existing.rowCount){
+        if((await client.query("SELECT to_regclass('public.gm_delivery_entry') AS present")).rows[0]?.present)
+          await client.query('DELETE FROM public.gm_delivery_entry WHERE order_no=$1',[orderNo]);
+      }else await require('../services/order_entry').save(client,orderNo,snapshot,b.entry);
+    }
     prepareStage='DB_COMMIT';await client.query('COMMIT');
     console.info('[GM_GPAY_V080] ORDER_PREPARED',{order_no:orderNo,replay:!!existing.rowCount,payment_committed:false});
     return res.json({ok:true,order_no:orderNo,tx_id:txId,idempotency_key:txId,
@@ -1169,6 +1175,7 @@ async function gmOrderCreateHandler(req, res) {
     }
 
     const orderAction = await upsertOrder(client, orderRow);
+    if(!gmGpayVerification.applicable && raw.entry)await require('../services/order_entry').save(client,orderRow.order_no,orderRow,raw.entry);
     const itemResult = await replaceOrderItems(client, orderRow, inputItems);
     const taxTotals = await updateOrderTaxTotals(client, orderRow.order_no);
     // V124: Preserve the orderform's locked-in reward for purchase confirmation.
