@@ -15,7 +15,7 @@ async function setupDispatch(t){
  CREATE TABLE gm_order_item(order_no text,pi_ii_vi text,mall_code text,product_url text,created_at timestamp,product_name text default 'test',quantity int default 1,product_amount int default 10000);
  CREATE TABLE gm_order(order_no text primary key,member_id text,payment_status text,order_status text,customer_status text,seller_status text,shipping_status text default 'pending',updated_at timestamp,cs_status text,cancel_status text,refund_status text,refund_amount int,refund_completed_at timestamp,purchase_confirmed_at timestamp,purchase_confirmed_yn text,
  receiver_name text,receiver_mobile text,receiver_phone text,receiver_safe_phone text,receiver_zipcode text,receiver_address1 text,receiver_address2 text,delivery_memo text,ordered_at timestamp default now(),total_payment_price int default 10000);`);
- for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','167_dispatch_assignment','171_dispatch_payment','168_dispatch_auto','173_dispatch_live','115_gm_order_tax_amount'])
+ for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','167_dispatch_assignment','171_dispatch_payment','168_dispatch_auto','173_dispatch_live','174_cancel_delegation','174_cancel_delegation','115_gm_order_tax_amount'])
   await db.exec(fs.readFileSync('migrations/'+f+'.sql','utf8').replace(/^\uFEFF/,''));
  await call(h,'grant',{member:b.id,kind:'BUSINESS',shop:'AG000002',enabled:true});
  for(const u of [a,b])await call(u,'bind',{confirmed:true,pc:'PC',profile:u.id,mall:'CPKR',login:u.id});
@@ -71,7 +71,16 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   const product_url='https://www.coupang.com/vp/products/7958974?itemId=1084656771&vendorItemId=72742507245';
   await c.query('UPDATE gm_auto_order SET actual_payment_amount=8400 WHERE order_no=$1',[order]);
   await c.query('UPDATE gm_order_item SET product_url=$2 WHERE order_no=$1',[order,product_url]);
+  const next={...pb,current:j.jobId,order,amount:8400};
+  const stage=await run(c,b,'prepareNext',next);
+  assert.equal(stage.item.product_url,product_url);
+  await assert.rejects(run(c,a,'prepareNext',next));
+  await assert.rejects(run(c,b,'prepareNext',{...next,reserve:true,cost:8401,revision:stage.revision}));
+  await run(c,b,'prepareNext',{...next,reserve:true,cost:7000,revision:stage.revision});
+  await assert.rejects(run(c,b,'prepareNext',next));
+  assert.equal((await run(c,b,'prepareNext',{...next,reserved:true,revision:stage.revision})).work,stage.work);
   await c.query('UPDATE gm_dispatch_policy SET enabled=false');
+  await assert.rejects(run(c,b,'prepareNext',next));
   const req={...pb,order,amount:8400,confirmed:true};
   const initial=await run(c,b,'preflight',req);
   assert.equal(initial.item.product_url,product_url);
@@ -119,6 +128,7 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
  const fin={...pa,job:second.jobId,confirmed:true,cost:8500,payer:'AG000002',vendor:'vendor2'};
  await call(a,'verify',fin);await call(a,'done',fin);
  const report=await call(h,'admin');
+ assert.ok(report.profiles.length && report.profiles.every(p=>!('login' in p||'profile' in p||'pc' in p)));
  assert.equal(report.pending.length,1);assert.equal(report.stats.length,1);
  const proof={...fin,order:report.pending[0].order_no,evidence:'invoice'};
  await call(h,'payerConfirm',proof);
@@ -221,3 +231,4 @@ test('committed sale wakes real scheduler, shop claims once, customer request bl
  assert.equal((await db.query("SELECT * FROM gm_dispatch_job")).rows.length,1);
  assert.equal((await db.query("SELECT * FROM gm_auto_order WHERE mall_order_no IS NOT NULL")).rows.length,0);
 });
+require('./delegate_cases.cjs')(setupDispatch);

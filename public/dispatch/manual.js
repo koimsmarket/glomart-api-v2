@@ -51,6 +51,7 @@ async function refresh(action,body){
   if(expected && expected!==String(view.profile?.id))throw Error('지정한 Chrome 프로필과 연결 정보가 다릅니다. 작업을 중단했습니다.');
   render(view,profiles.length,selected?order:null);
   if(!selected&&view.shopRunner&&view.profile?.mall==='CPKR'){
+   window.delegationPanel?.(launcher,view);
    const panel=add(launcher,'details','');
    add(panel,'summary','샵 결제수단 설정');
    paymentEditor(panel,{payers:[{shop:view.shop}],payments:view.payment?[{...view.payment,shop:view.shop}]:[],profiles:profiles.map(x=>({...x,shop:view.shop,member_id:view.id}))},'shopPayment');

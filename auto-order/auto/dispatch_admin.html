@@ -23,12 +23,12 @@ small{display:block;color:#54657a;margin:8px 0}label{display:grid;font-size:14px
 <small>기본 발주처는 더존샵 AG000001입니다. 본사 지정 담당자는 등록사업자 여부와 관계없이 해당 샵의 발주를 처리할 수 있습니다.</small>
 <div id="management"></div></details>
 <a href="/builder/shop_translation.html" target="_blank" rel="noopener">사업자 역할 등록 · 번역 기기 가동 현황</a>
-<section id="policy"><h2>자동발주 · 결제는 직접</h2>
-<form id="settings"><label><span><input type="checkbox" name="enabled"> 신규 결제 주문 자동 배정 · 샵 우선</span></label>
+<section id="policy"><h2>자동발주 <span id="autoState">조회 중</span> · 결제는 직접</h2>
+<form id="settings"><label><span><input type="checkbox" name="enabled"> 자동발주 ON / OFF · 결제된 주문을 샵에 우선 배정</span></label>
 <label>미접속 인계 시간(분)<input type="number" name="minutes" min="1" max="1440" required></label>
 <label>최소 매출총이익률(%)<input name="margin" type="number" min="0" max="99.99" step=".01" required></label>
 <label>하위 샵 → 상위 등록샵 (한 줄에 한 쌍)<textarea name="parents" rows="3" placeholder="AG000003 AG000002"></textarea></label>
 <button disabled>설정 저장</button></form>
 <small>승인된 샵이 먼저 처리합니다. 본사 지정 담당자는 평소 모니터링하고 인계 시에만 처리합니다. 판매금액에서 배송비 포함 공급처 총액을 뺀 비율입니다. 수수료와 세금은 포함하지 않습니다. 중지하면 새 작업을 멈추며 기존 작업은 유지합니다. 재개하면 대기 건도 처리합니다.</small>
 <div id="alerts"></div></section>
-</main><script src="/dispatch/payments.js?v=172"></script><script src="./dispatch_admin.js?v=171"></script><script src="/dispatch/live.js?v=173"></script></html>
+</main><script src="/dispatch/payments.js?v=174"></script><script src="./dispatch_admin.js?v=175"></script><script src="/dispatch/live.js?v=173"></script></html>

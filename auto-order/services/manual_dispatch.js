@@ -137,7 +137,7 @@ async function run(db,actor,action,b={}){
     (SELECT count(*) FROM gm_dispatch_profile p WHERE p.enabled AND p.shop=g.shop AND p.member_id=g.member_id AND p.mall=$1) AS profiles
     FROM gm_dispatch_grant g WHERE g.enabled ORDER BY (g.shop=$2) DESC,g.member_id`,[mall,w.sales_shop]);
    const profiles=mall==='CPKR'&&!w.assignee&&Number(w.received_item_count)===1
-    ?await rows('SELECT id,member_id,pc,profile FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall=$2',[w.sales_shop,mall]):[];
+    ?await rows('SELECT id,member_id FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall=$2',[w.sales_shop,mall]):[];
    return {work:w.work_id,shop:w.sales_shop,order,mall,people,profiles,assignee:w.assignee,revision:w.revision};
   }
   conflict(String(w.work_id)===String(b.work) && b.revision===w.revision);
@@ -152,7 +152,12 @@ async function run(db,actor,action,b={}){
    await rows('DELETE FROM gm_dispatch_assignment WHERE work_id=$1',[w.work_id]);
   }
   await rows('UPDATE gm_auto_order_work SET admin_id=$2,updated_at=now() WHERE work_id=$1',[w.work_id,member]);
-  if(actor.id!=='AUTO')await auto.hold(db,w.work_id);
+  if(actor.id!=='AUTO'){
+   if(!member||!await one('SELECT 1 FROM gm_dispatch_policy WHERE enabled'))await auto.hold(db,w.work_id);
+   else await rows(`INSERT INTO gm_dispatch_auto(work_id,owner_id,held) VALUES($1,$2,false)
+     ON CONFLICT(work_id) DO UPDATE SET owner_id=$2,offline_since=NULL,held=false
+     WHERE gm_dispatch_auto.job_id IS NULL AND gm_dispatch_auto.quote IS NULL AND gm_dispatch_auto.note IS NULL`,[w.work_id,member]);
+  }
   await log({work:w.work_id,order,mall,salesShop:w.sales_shop,from:w.assignee,to:member,shop:member?b.shop:null});
   return {};
  }
@@ -166,7 +171,7 @@ async function run(db,actor,action,b={}){
     FROM gm_dispatch_result r JOIN gm_dispatch_job j ON j.id=r.job_id WHERE j.state='DONE' AND confirmed_at IS NOT NULL
     GROUP BY 1,2,3 ORDER BY 1 DESC,2,3 LIMIT 100`),
    grants:await rows('SELECT member_id,shop,kind,enabled FROM gm_dispatch_grant ORDER BY shop,member_id'),
-   profiles:await rows('SELECT id,shop,member_id,mall,login,pc,profile FROM gm_dispatch_profile WHERE enabled ORDER BY shop,id'),
+   profiles:await rows('SELECT id,shop,member_id,mall FROM gm_dispatch_profile WHERE enabled ORDER BY shop,id'),
    jobs:await rows("SELECT id,order_no,shop,member_id,profile_id,mall,state FROM gm_dispatch_job WHERE state IN ('CHECKING','VERIFY') ORDER BY id")
   };
   if(action==='grant'){
@@ -205,6 +210,10 @@ async function run(db,actor,action,b={}){
  const g=recovery?{}:await grant(db,actor.id);
  if(!recovery && actor.version!==undefined)check(String(g.changed_at)===actor.version,'발주 권한이 변경됐습니다. 다시 로그인하세요.',401);
  const id=g.member_id,shop=g.shop;
+ if(['delegateStatus','delegateCancel','delegateRevoke'].includes(action)){
+  check(!actor.hq&&(g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')));
+  return require('./cancel_delegation').owner(db,actor,g,action,b,check);
+ }
  if(action==='orders')return require('./dispatch_orders')(rows,shop,id,b);
  if(action==='bind'){
   check(['CPKR','ALKR'].includes(b.mall) && actor.browser && b.confirmed===true,'현재 Chrome 프로필과 쇼핑몰 로그인을 확인하세요.',400);
@@ -227,7 +236,7 @@ async function run(db,actor,action,b={}){
   if(action==='profileEdit'){
    after=await one('UPDATE gm_dispatch_profile SET pc=$2,profile=$3,login=$4 WHERE id=$1 RETURNING id,mall,pc,profile,login',[before.id,field(b.pc),field(b.profile),field(b.login,160)]);
   }else await rows('UPDATE gm_dispatch_profile SET enabled=false WHERE id=$1',[before.id]);
-  await log({shop,profile:before.id,before,after,job:active?.id,noPurchase:!!active});
+  await log({shop,profile:before.id,loginChanged:!!after&&after.login!==before.login,job:active?.id,noPurchase:!!active});
   return {};
  }
  if(action==='profileReconnect'){
@@ -248,6 +257,34 @@ async function run(db,actor,action,b={}){
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
  const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);
  if(j&&!recovery)check(j.member_id===id&&j.shop===shop&&j.mall===p.mall);
+ if(action==='prepareNext'){
+  // Read-only second address form while the current checkout remains locked.
+  check(!actor.hq&&p?.mall==='CPKR'&&String(p.id)===String(b.profile)&&p.login===b.login&&j?.state==='CHECKING'&&
+   !j.vendor_no&&String(j.id)===String(b.current)&&j.order_no!==b.order);
+  const policy=await one('SELECT margin_bp FROM gm_dispatch_policy WHERE enabled FOR SHARE');
+  conflict(policy);
+  const w=await one(ready+' AND a.order_no=$4 FOR UPDATE OF g,w,a',[p.mall,shop,id,field(b.order)]);
+  conflict(w&&Number(w.received_item_count)===1);
+  const hold=await one('SELECT * FROM gm_dispatch_auto WHERE work_id=$1 FOR UPDATE',[w.work_id]);
+  conflict(!hold?.job_id&&!hold?.quote&&(!hold?.note||hold.note==='주문서 준비 중 · 결제 금지'));
+  const result=await one(`SELECT a.actual_payment_amount AS amount,g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
+    g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+' WHERE w.work_id=$1',[w.work_id]);
+  const {amount,...delivery}=result;
+  conflict(Number.isSafeInteger(b.amount)&&Number(amount)>0&&Number(amount)===b.amount);
+  const item=await one(`SELECT product_name,option_name,option_value,quantity,source_uid,pi_ii_vi,COALESCE(NULLIF(to_jsonb(i)->>'product_url',''),
+   (SELECT CASE WHEN count(*)=1 THEN min(o.product_url) END FROM gm_order_item o WHERE o.order_no=i.order_no AND o.pi_ii_vi=i.pi_ii_vi AND o.mall_code=i.mall_code)) AS product_url
+    FROM gm_auto_order_item i WHERE auto_order_no=$1`,[w.auto_order_no]);
+  await require('./dispatch_link')(db,w.order_no,item);
+  conflict(item&&Number(item.quantity)>0);
+  if(b.reserve===true){
+   conflict(!hold?.note&&b.revision===w.revision&&Number.isSafeInteger(b.cost)&&b.cost>0&&BigInt(b.cost)*10000n<=BigInt(Number(amount))*BigInt(10000-policy.margin_bp));
+   await rows(`INSERT INTO gm_dispatch_auto(work_id,held,owner_id,note) VALUES($1,true,$2,'주문서 준비 중 · 결제 금지')
+    ON CONFLICT(work_id) DO UPDATE SET held=true,owner_id=$2,note=EXCLUDED.note`,[w.work_id,id]);
+   await log({work:w.work_id,order:w.order_no,profile:p.id,cost:b.cost,revision:w.revision});
+  }
+  if(hold?.note)conflict(b.revision===w.revision&&String(hold.owner_id)===id&&b.reserved===true);
+  return {delivery,item,revision:w.revision,margin:policy.margin_bp,work:w.work_id};
+ }
  if(action==='cardJobs'){
   check(!actor.hq&&p?.mall==='CPKR');
   const jobs=await rows("SELECT j.vendor_no FROM gm_dispatch_job j JOIN gm_dispatch_result r ON r.job_id=j.id WHERE j.state='DONE' AND j.mall='CPKR' AND j.profile_id=$1 AND j.shop=$2 AND j.member_id=$3 AND r.payer_shop=$2 AND r.confirmed_at IS NOT NULL ORDER BY j.id DESC LIMIT 1000",[p.id,shop,id]);
@@ -322,7 +359,7 @@ async function run(db,actor,action,b={}){
   await rows("UPDATE gm_auto_order_work SET work_status='RUNNING',admin_id=$2,mall_account_id=$3,started_at=now(),updated_at=now() WHERE work_id=$1",[w.work_id,id,'profile:'+p.id]);
   await rows("UPDATE gm_auto_order SET process_status='RUNNING',admin_id=$2,mall_account_id=$3,updated_at=now() WHERE auto_order_no=$1",[w.auto_order_no,id,'profile:'+p.id]);
   await rows("UPDATE gm_dispatch_auto SET job_id=$2,note='상품 준비 중' WHERE work_id=$1 AND NOT held",[w.work_id,job.id]);
-  await log({job:job.id,work:w.work_id,account:p,operator:id,kind:g.kind,assignedShop:shop,salesShop:w.sales_shop});
+  await log({job:job.id,work:w.work_id,profile:p.id,operator:id,kind:g.kind,assignedShop:shop,salesShop:w.sales_shop});
   return {};
  }
  conflict(j && String(b.job)===String(j.id));

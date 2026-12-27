@@ -1,0 +1,10 @@
+<!doctype html><html lang="ko"><meta charset="utf-8">
+<title>위임 취소 진단 · 글로마트</title>
+<style>body{background:#f1f5f9;color:#18344b;font:16px/1.65 system-ui}main{margin:8vh auto;max-width:640px;background:white;border-radius:18px;padding:32px}h1{font-size:24px}h2{font-size:18px;margin-top:28px}button{font:inherit;padding:9px 18px;background:#056478;color:white;border:none;border-radius:6px;cursor:pointer}button:disabled{opacity:.5}#arm{background:#a13622}output{display:block;white-space:pre-line;padding:14px;background:#eff7fa;margin-top:16px}</style>
+<main><h1>쿠팡 취소 위임 진단</h1>
+<p>현재 Chrome 프로필에서 주문 목록과 취소 내역을 읽기만 합니다. 주문·결제·취소·환불 요청은 보내지 않습니다.</p>
+<button id="run">화면 확인</button><output id="result" role="status">진단 전</output>
+<h2>수동 개입 차단 시험</h2>
+<p>새로 열리는 쿠팡 탭에서 입력하면 해당 프로필의 쿠팡이 로그아웃됩니다. 글로마트 발주 로그인은 유지됩니다. 60초 동안 입력하지 않으면 시험을 종료합니다.</p>
+<button id="arm" disabled>로그아웃 시험 탭 열기</button><output id="status" role="status">대기 중</output></main>
+<script src="cancel-input.js"></script><script src="cancel-check.js"></script></html>

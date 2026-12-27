@@ -54,7 +54,7 @@ async function refresh(action,body){
     add(paid,'p','미배정 단일 상품만 등록합니다. 쿠팡 주문 상세에서 옵션과 수량을 확인하세요. 추가 주문이나 결제 없이 선택한 샵의 발주 완료로 기록됩니다.');
     const who=add(paid,'select','');
     add(who,'option','실제 결제 프로필 선택').value='';
-    for(const p of x.profiles)add(who,'option',[shop(x.shop),p.member_id,p.pc,p.profile].join(' · ')).value=p.id;
+    for(const p of x.profiles)add(who,'option',[shop(x.shop),p.member_id,"프로필 #"+p.id].join(' · ')).value=p.id;
     const input=label=>{
      const el=add(paid,'input','');el.inputMode='numeric';el.placeholder=label;el.setAttribute('aria-label',label);return el;
     };
@@ -111,9 +111,15 @@ function management(data){
   const row=add(root,'div',[shop(g.shop),g.member_id,g.kind==='HQ'?'본사 지정':'등록사업자',g.enabled?'승인':'중지'].join(' · '),'row');
   if(g.enabled)btn(row,'권한 중지',()=>confirm(g.member_id+' 발주 권한을 중지할까요?')&&refresh('grant',{member:g.member_id,shop:g.shop,kind:g.kind,enabled:false}),true);
  }
+ add(root,'h2','쿠팡 취소 전용 위임');
+ const grants=add(root,'div','조회 중…');
+ api('hqDelegations').then(({shops})=>{
+  grants.textContent=shops.length?'':'위임 내역 없음';
+  for(const x of shops)add(grants,'div',shop(x.shop)+' · '+({PENDING:'인증 대기',ACTIVE:'취소만 위임',STOPPED:'긴급 중지'})[x.state]);
+ }).catch(()=>{grants.textContent='위임 상태 확인 불가';});
  add(root,'h2','연결된 Chrome 프로필');
  for(const p of data.profiles){
-  const row=add(root,'div',['#'+p.id,shop(p.shop),p.member_id,mall(p.mall),p.login,p.pc,p.profile].join(' · '),'row');
+  const row=add(root,'div',['#'+p.id,shop(p.shop),p.member_id,mall(p.mall)].join(' · '),'row');
 
   btn(row,'연결 해제',()=>confirm('진행 중인 건이 없으면 연결을 해제합니다.')&&refresh('disable',{id:p.id}),true);
  }
@@ -144,6 +150,7 @@ window.addEventListener('pageshow',()=>refresh());
 
 function showPolicy({policy:p,alerts,failed}){
  const f=$('settings'),e=f.elements,out=$('alerts');
+ $('autoState').textContent=p.enabled?'ON':'OFF';
  e.enabled.checked=p.enabled;e.minutes.value=p.minutes;e.margin.value=(p.margin_bp/100).toFixed(2);
  e.parents.value=Object.entries(p.parents).map(x=>x.join(' ')).join('\n');
  f.querySelector('button').disabled=false;

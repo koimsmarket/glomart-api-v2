@@ -336,6 +336,8 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
   try{
    await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/173_dispatch_live.sql'),'utf8'));
    void require('./auto-order/services/dispatch_live').listen(pool,wakeDispatch);
+   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/174_cancel_delegation.sql'),'utf8'));
+   require('./auto-order/services/cancel_delegation').start(pool);
   }catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('[dispatch] live setup failed',e.code);}
   console.log('[dispatch] 172 ready');
   try {

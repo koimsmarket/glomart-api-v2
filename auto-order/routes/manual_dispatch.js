@@ -21,6 +21,11 @@ router.post('/:action',async(req,res)=>{
  const tokenCookie=cookie(req,'session'),browserCookie=cookie(req,'browser');
  let db;
  try{
+  if(action==='hqDelegations'){
+   check(valid(req));
+   const {rows}=await pool.query("SELECT shop,state FROM gm_cancel_delegation ORDER BY shop");
+   return res.json({ok:true,shops:rows});
+  }
   if(action==='hqAttention'){
    check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
    return res.json(await require('../services/dispatch_attention')(pool));

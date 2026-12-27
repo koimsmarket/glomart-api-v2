@@ -13,7 +13,7 @@ function paymentEditor(root,data,saveAction){
    for(const [k,v] of opts)add(el,'option',v).value=k;
    el.value=val||'';return el;
   }
-  const opts=[['','미등록'],...profiles.map(x=>[x.id,x.member_id+' · '+x.pc+' · '+x.profile])];
+  const opts=[['','미등록'],...profiles.map(x=>[x.id,x.member_id+' · 프로필 #'+x.id])];
   for(const k of [old.card_profile,old.money_profile])if(k&&!opts.some(o=>String(o[0])===String(k)))opts.push([k,'연결 해제됨 · 다시 지정']);
   const card=select('법인카드 계정',opts,old.card_profile);
   const issuer=select('카드사',[['','선택'],...['하나','우리','신한','KB국민','BC','삼성','롯데','현대','NH농협','기업','기타'].map(x=>[x,x])],old.issuer);

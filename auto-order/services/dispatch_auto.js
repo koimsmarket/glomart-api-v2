@@ -81,6 +81,15 @@ async function poll(db,actor,p,j,b){
  await db.query(`INSERT INTO gm_dispatch_presence SELECT $1,now(),changed_at FROM gm_dispatch_grant WHERE member_id=$2
   ON CONFLICT(profile_id) DO UPDATE SET seen=now(),grant_version=excluded.grant_version`,[p.id,actor.id]);
  if(j)return {busy:true};
+ // Legacy explicit assignments carried a blank hold. Only restore clean ones,
+ // never price, verification, cancellation or released-work holds.
+ await db.query(`UPDATE gm_dispatch_auto x SET held=false,owner_id=$1
+  FROM gm_dispatch_assignment d JOIN gm_auto_order_work w USING(work_id)
+  JOIN gm_auto_order a USING(auto_order_no)
+  WHERE x.work_id=d.work_id AND d.member_id=$1 AND d.shop=$2 AND w.admin_id=$1 AND d.assigned_by<>'AUTO'
+   AND a.mall_code=$3 AND a.order_status='NOT_ORDERED' AND a.cancel_status='NONE' AND w.work_status='READY'
+   AND x.held AND x.quote IS NULL AND x.note IS NULL AND x.job_id IS NULL
+   AND NOT EXISTS(SELECT FROM gm_dispatch_job z WHERE z.work_id=w.work_id)`,[actor.id,b.shop,p.mall]);
  const w=await get(db,ready+` AND EXISTS(SELECT FROM gm_dispatch_auto x WHERE x.work_id=w.work_id AND owner_id=d.member_id AND NOT held AND job_id IS NULL)
   ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 1 FOR UPDATE OF w,a,g SKIP LOCKED`,[p.mall,b.shop,actor.id]);
  if(!w)return {};
