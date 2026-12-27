@@ -428,7 +428,9 @@ async function stageFollowing(center,p,first){
   if(!selected.ok)return show('중지 · '+selected.message);
   step='선택 수량과 판매가 검증';
   const estimate=await inject(id,weightQuote,spec,line);
-  if(!estimate.cost||estimate.cost>amount)return show('중지 · '+(estimate.reason||'주문 금액 초과')+' · '+(estimate.cost||0)+'원');
+  if(estimate.regular>amount)return show('중지 · 일반판매가 표시액 '+estimate.regular.toLocaleString('ko-KR')+'원 > 주문금액 '+amount.toLocaleString('ko-KR')+'원 · 가입 쿠폰 제외');
+  if(!estimate.cost)return show('중지 · '+(estimate.reason||'판매가 확인 필요'));
+  if(estimate.cost>amount)return show('중지 · 주문 금액 초과 · '+estimate.cost+'원');
   await fresh();await account();
   step='주문서 전환 전 중복 검사';
   const tabs=await chrome.tabs.query({url:'https://checkout.coupang.com/*'});
@@ -455,6 +457,14 @@ function weightQuote(spec,line){
  if(u.origin!=='https://www.coupang.com'||u.pathname!=='/vp/products/'+spec.product||u.searchParams.getAll('itemId').join(',')!==spec.id||u.searchParams.getAll('vendorItemId').join(',')!==spec.vendor)return {};
  const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
  const titles=[...document.querySelectorAll('h1,h2,[role=heading]')].filter(e=>visible(e)&&clean(e.innerText).startsWith(clean(line.name))&&clean(e.innerText).includes(clean(line.option).replace('×',',')));
+ if(!titles.length&&clean(line.name)&&clean(line.option)){
+  // A separate option row and membership offer do not prove a payable total. Stop only.
+  const heading=[...document.querySelectorAll('h1,h2,[role=heading]')].filter(e=>visible(e)&&clean(e.innerText)===clean(line.name));
+  const section=heading.length===1?clean(document.body.innerText.split(heading[0].innerText)[1]).replace(/\uFFFC/g,'').split('장바구니담기')[0].slice(0,900):'';
+  const price=section.match(/와우가입쿠폰할인가.*?일반판매가([1-9]\d{0,2}(?:,\d{3})+)원무료배송/);
+  if(price&&section.includes('중량×수량:'+clean(line.option)+'적립'))
+   return {regular:Number(price[1].replaceAll(',','')),reason:'가입 쿠폰 제외 · 일반판매가 합계 확인 필요'};
+ }
  if(titles.length!==1)return {reason:'상품명·규격 불일치'};
  const text=clean(document.body.innerText.split(titles[0].innerText)[1]).replace(/\uFFFC/g,'').split('일반할인가').at(-1);
  const top=text.split(/배송비포함|총수량|도착예정|판매자:|개당중량|장바구니담기/)[0].slice(0,450);
