@@ -392,15 +392,27 @@ async function loaded(id){
 }
 async function restart(center,profile){
  const views=await chrome.tabs.query({url:site+'/dispatch/*'});
- if(views.some(t=>t.id!==center&&new URL(t.url).searchParams.get('profile')===profile))
-  return {note:'이미 열린 발주센터가 있습니다. 중복 창을 닫아 주세요.'};
+ if(!/^[1-9]\d*$/.test(profile))throw Error();
+ const peers=views.filter(t=>t.id!==center&&new URL(t.url).searchParams.get('profile')===profile);
+ if(peers.length){
+  const other=peers[0],base=site+'/dispatch/?profile='+profile;
+  if(peers.length!==1||![base,base+'#recover'].includes(other.url))
+   return {note:'기존 주문 창 확인 필요 · 중복 실행 중지'};
+  const current=await inject(other.id,request,'view').catch(()=>null);
+  if(String(current?.profile?.id)!==profile||current.profile.mall!=='CPKR')
+   return {note:'기존 발주센터의 로그인과 프로필을 확인하세요.'};
+  await chrome.tabs.update(other.id,{active:true});
+  if(other.windowId!=null)await chrome.windows.update(other.windowId,{focused:true});
+  if((await chrome.tabs.get(center)).url!==base+'#recover')throw Error();
+  await chrome.tabs.remove(center);
+  center=other.id;
+ }
  const view=await inject(center,request,'view').catch(()=>null);
  if(!view)return {note:'발주센터 로그인 후 복구를 계속합니다.',login:true};
  const p=view.profile;
  if(!p||String(p.id)!==profile||p.mall!=='CPKR')return {note:'등록된 쿠팡 프로필을 확인하세요.'};
- const tab=await chrome.tabs.create({active:false,url:'https://www.coupang.com/'});
- await loaded(tab.id);
- const state=await accountState(p,await recoverLogin(tab.id,p.login));
+ const state=await startupSession(p);
+ if(state!=='matched')await inject(center,displayWatch,sessionText[state]).catch(()=>{});
  const note=sessionText[state];
  if(view.job){
   const job=String(view.job.id),key='prepared-'+job;

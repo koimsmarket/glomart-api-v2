@@ -21,6 +21,19 @@ router.post('/:action',async(req,res)=>{
  const tokenCookie=cookie(req,'session'),browserCookie=cookie(req,'browser');
  let db;
  try{
+  if(action==='liveProbe'){
+   check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
+   const tag=crypto.randomBytes(4).toString('hex');
+   const signal=kind=>pool.query("SELECT pg_notify('gm_dispatch_live',$1)",['probe:'+kind+':'+tag]);
+   await signal('paid');
+   await signal('assign');
+   setTimeout(()=>signal('cancel').catch(()=>console.warn('[dispatch] probe failed')),2500).unref();
+   return res.json({ok:true,tag});
+  }
+  if(action==='hqLive'){
+   check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
+   return require('../services/dispatch_live').subscribe(res,null,()=>valid(req),b.probe===true);
+  }
   if(action==='logout'){
    if(tokenCookie)await pool.query('DELETE FROM gm_dispatch_session WHERE digest=$1',[hash(tokenCookie)]);
    set(res,'session','',0);
@@ -81,6 +94,16 @@ router.post('/:action',async(req,res)=>{
    set(res,'session',tokenCookie,cookieSeconds);
   }
   const actor={id:s.id,version:String(s.changed_at),hq:false,browser:browserHash,recentLogin:s.recent};
+  if(action==='live'){
+   const member=await grant(pool,s.id);
+   const digest=hash(tokenCookie),shop=member.shop;
+   return require('../services/dispatch_live').subscribe(res,{id:s.id,shop},async()=>{
+    const ok=await pool.query(`SELECT 1 FROM gm_dispatch_session s JOIN gm_dispatch_grant g USING(member_id)
+     WHERE s.digest=$1 AND s.browser_hash=$2 AND g.enabled AND g.changed_at=s.grant_version
+      AND g.member_id=$3 AND g.shop=$4`,[digest,browserHash,s.id,shop]);
+    return !!ok.rows.length;
+   },b.probe===true&&s.id==='derzon'&&shop==='AG000001');
+  }
   if(action==='identity')return res.json({ok:true,id:s.id,hq:false,operator:true});
   db=await pool.connect();
   await db.query('BEGIN');

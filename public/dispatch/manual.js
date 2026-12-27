@@ -18,7 +18,7 @@ async function api(action,body={}){
   throw e;
  }
  if(waiting&&[502,503,504].includes(r.status))return {retryWait:true};
- if(r.status===401){$('auth').hidden=false;$('work').replaceChildren();}
+ if(r.status===401){window.dispatchLive?.stop();$('auth').hidden=false;$('work').replaceChildren();}
  const data=await r.json();
  if(!r.ok)throw Error(data.error||'로그인과 권한을 확인하세요.');
  return data;
@@ -33,7 +33,7 @@ async function refresh(action,body){
  if(busy)return;
  busy=true;$('msg').textContent='확인 중…';reset();
  try{
-  if(action==='logout'||action==='login')armed=null;
+  if(action==='logout'||action==='login'){armed=null;window.dispatchLive?.stop();}
   if(action)await api(action,body);
   const me=await api('identity');
   const params=new URL(location.href).searchParams;
@@ -62,6 +62,7 @@ async function refresh(action,body){
    $('work').prepend(note);
   }
   if(!selected)orderList(view.shop);
+  window.dispatchLive?.start();
   $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다. 내 배정 주문에서 대금 부담 확정 여부를 확인하세요.':'';
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
  finally{busy=false;}
@@ -166,7 +167,7 @@ function form(root,fields,label,submit){
  return f;
 }
 function orderList(code){
- const panel=add($('work'),'details','');panel.open=true;
+ const panel=add($('work'),'details','','liveOrders');panel.open=true;
  add(panel,'summary',shop(code)+' · 내 배정 주문');
  const f=add(panel,'form','');
  const q=add(f,'input','');q.placeholder='주문번호 또는 상품명';q.maxLength=100;q.setAttribute('aria-label',q.placeholder);
@@ -176,6 +177,7 @@ function orderList(code){
  add(f,'button','조회').type='submit';
  const note=add(panel,'small',''),list=add(panel,'div',''),pager=add(panel,'div','','row');
  let seq=0;
+ panel.liveReload=()=>load();
  async function load(page=1){
   const n=++seq;
   list.replaceChildren();pager.replaceChildren();note.textContent='조회 중…';
@@ -272,11 +274,22 @@ $('refresh').onclick=()=>refresh();
 window.addEventListener('pagehide',reset);
 window.addEventListener('pageshow',()=>refresh());
 
-let armed=null,checking=false,runningJob=null;
+window.addEventListener('gm-live-auth',()=>{armed=null;clearTimeout(liveTimer);$('auth').hidden=false;$('work').replaceChildren();});
+window.addEventListener('gm-dispatch-live',()=>{
+ clearTimeout(liveTimer);
+ function update(){
+  if(busy||checking){liveTimer=setTimeout(update,300);return;}
+  $('work').querySelector('.liveOrders')?.liveReload();
+  $('work').querySelector('.liveControls')?.livePoll();
+ }
+ liveTimer=setTimeout(update,100);
+});
+window.addEventListener('pagehide',()=>clearTimeout(liveTimer));
+let armed=null,checking=false,runningJob=null,liveTimer;
 function autoControls(root,p,shopRunner){
  const key=JSON.stringify([p.id,p.login,p.mall]);
  if(armed&&armed!==key)armed=null;
- const controls=add(root,'div','','row'),line=add(controls,'span',shopRunner?'샵 우선 준비':'본사 모니터링 · 인계 대기');
+ const controls=add(root,'div','','row liveControls'),line=add(controls,'span',shopRunner?'샵 우선 준비':'본사 모니터링 · 인계 대기');
  const preference='gm_auto168_'+p.id;
  const supported=()=>document.documentElement.hasAttribute('data-dispatch-168');
  const start=()=>{
@@ -319,6 +332,7 @@ function autoControls(root,p,shopRunner){
   }catch(e){armed=null;draw();line.textContent=e.message;}
   finally{checking=false;}
  };
+ controls.livePoll=poll;
  const timer=setInterval(()=>{if(!controls.isConnected)clearInterval(timer);else poll();},15000);
  if(armed)poll();else if(shopRunner){start();setTimeout(start,1500);}
 }

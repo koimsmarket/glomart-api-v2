@@ -111,6 +111,7 @@ function mount(r){
 function refresh(){
   if(root())load();
 }
+w.addEventListener('gm-hq-refresh',refresh);
 w.GM_AUTO_CANCEL_LIST={mount:mount,refresh:refresh};
 })(window);
 

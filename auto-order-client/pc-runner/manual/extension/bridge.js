@@ -5,20 +5,24 @@ if(location.hash==='#recover'&&/^\?profile=[1-9]\d*$/.test(location.search)){
   el.id='gm-restart-status';el.setAttribute('role','status');el.textContent=text;
   document.body.prepend(el);
  };
- let pending=false;
+ let pending=false,done=false;
+ const work=document.getElementById('work');
  const check=async()=>{
-  if(pending)return;
+  if(pending||done)return;
   pending=true;
+  const ready=!!work?.childElementCount;
   try{
    const result=await chrome.runtime.sendMessage({recover:true});
    show(result?.note||'발주 복구 상태를 확인하세요.');
-   if(result?.login)pending=false;
-  }catch{show('발주센터 연결을 확인하고 새로고침하세요.');pending=false;}
+   done=!!result&&!result.login;
+  }catch{show('발주센터 연결을 확인하고 새로고침하세요.');}
+  finally{pending=false;}
+  if(done)observer.disconnect();
+  else if(!ready&&work?.childElementCount)check();
  };
+ const observer=new MutationObserver(()=>{if(work.childElementCount)check();});
+ if(work)observer.observe(work,{childList:true});
  check();
- document.addEventListener('click',e=>{
-  if(e.isTrusted&&e.target.closest('button')?.textContent.trim()==='로그인')setTimeout(check,2000);
- });
 }
 document.documentElement.setAttribute('data-dispatch-168','1');
 window.addEventListener('gm-prepare',async e=>{

@@ -331,7 +331,11 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/169_dispatch_fee.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/171_dispatch_payment.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/172_dispatch_session.sql'),'utf8'));
-  require('./auto-order/services/dispatch_auto').start(pool);
+  const wakeDispatch=require('./auto-order/services/dispatch_auto').start(pool);
+  try{
+   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/173_dispatch_live.sql'),'utf8'));
+   void require('./auto-order/services/dispatch_live').listen(pool,wakeDispatch);
+  }catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('[dispatch] live setup failed',e.code);}
   console.log('[dispatch] 172 ready');
   try {
     const count = await require('./auto-order/services/dispatch_preparing')(db);

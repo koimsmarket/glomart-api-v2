@@ -470,7 +470,7 @@
     if(pay){confirmPayment(pay.getAttribute('data-order-no'),pay);return;}
   });
 
-  $('refreshBtn').addEventListener('click',load);
+  $('refreshBtn').addEventListener('click',load);window.addEventListener('gm-hq-refresh',load);
   $('searchBtn').addEventListener('click',load);
   $('syncBtn').addEventListener('click',sync);
   $('assignBtn').addEventListener('click',()=>window.open('./dispatch_admin.html','_blank','noopener'));
@@ -553,5 +553,5 @@
 <script src="./GM_AUTO_CANCEL_LIST.js?v=gm_v1"></script>
 <script src="./GM_AUTO_RETURN_LIST.js?v=gm_v1"></script>
 
-</body>
+<script src="/dispatch/live.js?v=173"></script></body>
 </html>

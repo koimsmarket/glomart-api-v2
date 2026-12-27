@@ -240,7 +240,7 @@
     el.addEventListener('click', () => toast('해당 상세 화면은 주문관리 기능 연결 단계에서 활성화합니다.'));
   });
 
-  $('refreshBtn').addEventListener('click', load);
+  $('refreshBtn').addEventListener('click', load);window.addEventListener('gm-hq-refresh',load);
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});

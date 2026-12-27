@@ -65,3 +65,19 @@ async function deliverySlot(p){
  const key=slotKey(p);
  return (await chrome.storage.local.get(key))[key];
 }
+
+async function startupSession(p){
+ const home='https://www.coupang.com/';
+ const tabs=await chrome.tabs.query({url:home+'*'});
+ const usable=tabs.filter(t=>!t.discarded&&!t.pendingUrl&&t.status==='complete'&&t.url?.startsWith(home));
+ const existing=usable.find(t=>t.url===home);
+ const product=usable.find(t=>t.url.startsWith(home+'vp/products/'));
+ if(!existing&&product&&await remembered(p)){
+  const state=await inject(product.id,coupangSession,p.login);
+  if(['matched','signed','mismatch'].includes(state))return accountState(p,state);
+  if(state==='expired')await chrome.storage.session.remove(proofKey);
+ }
+ const tab=existing||await chrome.tabs.create({active:false,url:home});
+ if(!existing)await loaded(tab.id);
+ return accountState(p,await recoverLogin(tab.id,p.login));
+}

@@ -116,6 +116,6 @@ document.querySelectorAll('[data-type]').forEach(function(b){b.addEventListener(
 });});
 document.getElementById('searchBtn').addEventListener('click',load);
 document.getElementById('q').addEventListener('keydown',function(e){if(e.key==='Enter')load();});
-document.getElementById('refreshBtn').addEventListener('click',load);
+document.getElementById('refreshBtn').addEventListener('click',load);window.addEventListener('gm-hq-refresh',load);
 load();
 })();

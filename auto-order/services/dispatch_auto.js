@@ -175,9 +175,14 @@ async function tick(pool){
 }
 function start(pool){
  require('./dispatch_notice').start(pool);
- let running=false;
- setInterval(async()=>{if(running)return;running=true;
-  try{await tick(pool);}catch(e){console.error('[dispatch] scheduling',e.code||'failed');}finally{running=false;}
- },15000).unref();
+ let running=false,again=false;
+ async function wake(){
+  if(running){again=true;return;}
+  running=true;
+  try{await tick(pool);}catch(e){console.error('[dispatch] scheduling',e.code||'failed');}
+  finally{running=false;if(again){again=false;setImmediate(wake);}}
+ }
+ setInterval(wake,15000).unref();
+ return wake;
 }
 module.exports={preflight,route,poll,hold,report,policy,start,tick};
