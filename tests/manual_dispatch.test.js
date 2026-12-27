@@ -97,6 +97,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  assert.equal((await call(h,'orders',{filter:'WAIT'})).total,0);
  const active=await call(h,'orders',{query:'신라면',filter:'ACTIVE'});
  assert.equal(active.orders[0].products[0].name,'신라면');
+ assert.equal(active.orders[0].products[0].pi_ii_vi,pi);
  assert.equal(active.orders[0].receiver_name,undefined);
  await assert.rejects(call(h,'orders',{page:-1}),/조회 조건/);
  await db.exec("INSERT INTO gm_order(order_no,payment_status,order_status) SELECT 'old'||n,'PAID','CANCELLED' FROM generate_series(1,26) n");

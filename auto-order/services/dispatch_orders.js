@@ -39,7 +39,7 @@ module.exports=async function listOrders(rows,shop,id,b){
  SELECT *,count(*) OVER() AS total FROM scoped WHERE $4='ALL' OR stage=$4
  ORDER BY ordered_at DESC,auto_order_no DESC LIMIT 25 OFFSET $5
  )
- SELECT p.*, (SELECT json_agg(json_build_object('mall',i.mall_code,'name',i.product_name,'option',i.option_value,'quantity',i.quantity) ORDER BY i.pi_ii_vi)
+ SELECT p.*, (SELECT json_agg(json_build_object('mall',i.mall_code,'name',i.product_name,'option',i.option_value,'quantity',i.quantity,'pi_ii_vi',i.pi_ii_vi) ORDER BY i.pi_ii_vi)
  FROM gm_auto_order_item i WHERE i.auto_order_no=p.auto_order_no) AS products
  FROM page p ORDER BY p.ordered_at DESC,p.auto_order_no DESC`,[shop,id,query,filter,(page-1)*25]);
  return {orders,total:Number(orders[0]?.total||0),page};
