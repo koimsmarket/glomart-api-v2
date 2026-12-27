@@ -215,8 +215,8 @@ async function savePc(pool, input) {
   if (!LANGS.includes(lang) || lang === 'ko' || !Array.isArray(items) || !items.length || items.length > 100 ||
       items.some(item => !item || !['PRODUCT','OPTION','DETAIL'].includes(item.type) ||
         !['CPKR','ALKR'].includes(item.mall_code) || typeof item.code !== 'string' ||
-        typeof item.source_text !== 'string' || item.source_text.length > 4000 ||
-        typeof item.text !== 'string' || !norm(item.text) || item.text.length > 10000)) {
+        typeof item.source_text !== 'string' || item.source_text.length > (item.type==='DETAIL'?detail.maxSource:4000) ||
+        typeof item.text !== 'string' || !norm(item.text) || item.text.length > (item.type==='DETAIL'?detail.maxTranslation:10000))) {
     return { invalid: true };
   }
   const byType = { PRODUCT: 0, OPTION: 0, DETAIL:0 };

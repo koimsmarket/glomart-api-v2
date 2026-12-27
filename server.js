@@ -87,6 +87,7 @@ app.use(['/shop-translation','/public/shop-translation'],(req,res,next)=>{
  res.set({'Cache-Control':'no-store','Content-Security-Policy':"default-src 'self'; connect-src 'self' https://translate.googleapis.com; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"});next();
 });
 app.use(['/auto-order','/api/auto-order','/api/gm/auto-order'],require('./auto-order/routes/dispatch_guard'));
+app.get(['/shop-translation/parts.js','/public/shop-translation/parts.js'],(req,res)=>res.sendFile(path.join(__dirname,'public/builder/translation_parts.js')));
 app.use(express.static('public'));
 app.use('/public', express.static(path.join(__dirname, 'public')));
 // Protected dashboard assets. Manual dispatch has a separate login and profile.

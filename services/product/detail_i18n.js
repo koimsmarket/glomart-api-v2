@@ -1,11 +1,12 @@
 'use strict';
 const {LANGS,norm,origin}=require('./i18n_source_sync');
+const maxSource=16000,maxTranslation=64000;
 const targets=LANGS.filter(x=>x!=='ko');
 const tables={CPKR:'gm_cpkr_detail_content',ALKR:'gm_alkr_detail_content'};
 function sources(body){
  return [...new Set((Array.isArray(body?.blocks)?body.blocks:[]).map(b=>
   norm(typeof b==='string'?b:b&&b.type!=='image'?(b.text||b.content||b.htmlText):''))
-  .filter(t=>t.length<=4000&&origin(t)==='ko'))];
+  .filter(t=>t.length<=maxSource&&origin(t)==='ko'))];
 }
 async function indexRows(db,mall,rows){
  const data=rows.map(r=>({pid:r.product_id,texts:sources(r.content_json)}));
@@ -65,7 +66,7 @@ function start(pool){
 }
 async function save(db,item,lang,text){
  text=norm(text);
- if(!targets.includes(lang)||!text||text===item.source_text||text.length>10000)return {changed:0};
+ if(!targets.includes(lang)||!text||text===item.source_text||text.length>maxTranslation)return {changed:0};
  const r=await db.query(`UPDATE gm_detail_block_translation SET translations=translations||jsonb_build_object($4::text,$5::text)
  WHERE mall_code=$1 AND code=$2 AND source_text=$3 AND NOT (translations ? $4::text)`,
  [item.mall_code,item.code,item.source_text,lang,text]);
@@ -98,4 +99,4 @@ async function read(pool,mall,pid,lang,reason){
  if(reason&&missing.length)await require('./dynamic_translation').enqueueDetail(pool,mall,pid,lang,reason);
  return rows.filter(r=>r.text).map(r=>({source:r.source_text,text:r.text,lang,engine:'G'}));
 }
-module.exports={ready,sources,sync,scan,start,save,stored,page,status,read,targets};
+module.exports={maxSource,maxTranslation,ready,sources,sync,scan,start,save,stored,page,status,read,targets};

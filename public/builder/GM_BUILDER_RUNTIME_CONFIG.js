@@ -172,8 +172,7 @@ function productBatches(candidates, lang, explicitSource) {
   const groups = new Map();
   for (const item of candidates) {
     const source = explicitSource || origin(item.source_text);
-    if (!source || (item.type === 'OPTION' && source !== 'ko') ||
-        item.source_text.length > LIMIT || (marked?item.source_text.match(gmTag):[...item.source_text.matchAll(tagPattern())].some(match => match[1].length === 4))) continue;
+    if (!source || (item.type === 'OPTION' && source !== 'ko')) continue;
     if (!groups.has(source)) groups.set(source, new Map());
     const phrases = groups.get(source);
     if (!phrases.has(item.source_text)) phrases.set(item.source_text, []);
@@ -190,7 +189,13 @@ function productBatches(candidates, lang, explicitSource) {
     let batch=[],chars=0,size=prefix.length;
     for(const [text,items] of phrases){
       const length=marker.length+text.length, encoded=encodeURIComponent(marker+text).length;
-      if(length>LIMIT||prefix.length+encoded>URL_LIMIT)continue;
+      if(length>LIMIT||prefix.length+encoded>URL_LIMIT||(marked?text.match(gmTag):[...text.matchAll(tagPattern())].some(m=>m[1].length===4))){
+        if(marked&&!items.some(i=>i.type==='DETAIL'))continue;
+        if(batch.length)ready(batch,prefix);
+        batch=[];chars=0;size=prefix.length;
+        result.push([{text,items,standalone:true}]);
+        continue;
+      }
       if(batch.length&&(chars+1+length>LIMIT||size+3+encoded>URL_LIMIT)){
         ready(batch,prefix);
         batch=[];chars=0;size=prefix.length;
@@ -356,7 +361,16 @@ function parseProductTags(data, count) {
       dispatch();
     });
   }
-  function schedule(...args){return enqueue(()=>translate(...args),args[3]?.run,args[3]?.urgent);}
+  async function schedule(phrases,lang,source,options={}){
+    const send=(group,from,opts)=>enqueue(()=>translate(group,lang,from,opts),options.run,options.urgent);
+    if(phrases.length!==1||!phrases[0].standalone)return send(phrases,source,options);
+    const text=phrases[0].text,from=source||origin(text);
+    const value=await gmTranslateParts(text,s=>googleUrl(s,lang,from),async part=>{
+      const response=await send([{text:part}],from,{plain:true});
+      return response===null?null:response[0];
+    });
+    return value===null?null:[value];
+  }
   return {batches:productBatches,translate:schedule,enqueue,bindGap};
 })();
 

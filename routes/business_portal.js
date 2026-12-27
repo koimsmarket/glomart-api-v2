@@ -7,6 +7,7 @@ const files = new Map([
   ['/dispatch/live.js', 'public/dispatch/live.js'],
   ['/dispatch/manual.js', 'public/dispatch/manual.js'],
   ['/shop-translation/', 'public/shop-translation/index.html'],
+  ['/shop-translation/parts.js', 'public/builder/translation_parts.js'],
   ['/shop-translation/run.js', 'public/shop-translation/run.js'],
   ['/shop-translation/style.css', 'public/shop-translation/style.css']
 ]);

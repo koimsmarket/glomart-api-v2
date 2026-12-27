@@ -142,7 +142,10 @@ async function enqueueDetail(pool,mall,pid,lang,reason){
  INSERT INTO gm_dynamic_translation_job(type,mall_code,code,source_text,lang,priority,pivot)
  SELECT 'DETAIL',$1,code,source_text,$3::text,$4::smallint,$5::boolean FROM candidates
  UNION ALL SELECT 'DETAIL',$1,code,source_text,'en',0,false FROM candidates WHERE $5::boolean
- ON CONFLICT DO NOTHING`,[mall,pid,lang,primary.has(lang)?1:2,usesPivot(lang,policy)]);
+ ON CONFLICT (type,mall_code,code,md5(source_text),lang) DO UPDATE
+ SET state='waiting',error_count=0,last_error=NULL,available_at=now(),updated_at=now()
+ WHERE gm_dynamic_translation_job.state IN ('failed','waiting')
+ AND gm_dynamic_translation_job.last_error='DYNAMIC_REQUEST_TOO_LONG_OR_UNSUPPORTED'`,[mall,pid,lang,primary.has(lang)?1:2,usesPivot(lang,policy)]);
  if(result.rowCount)wakeWorkers();
 }
 async function stored(pool, job) {
@@ -305,7 +308,7 @@ async function settle(pool, body) {
   if(typeof id==='string'&&id.startsWith('kw-'))return settleKeyword(body);
   if(!uuid.test(workerId)||!uuid.test(token)||!/^\d{1,18}$/.test(String(id)))return {invalid:true};
   const text=norm(body.text);
-  if(text.length>10000||(!text&&!body.error))return {invalid:true};
+  if(text.length>require('./detail_i18n').maxTranslation||(!text&&!body.error))return {invalid:true};
   const client=await pool.connect();
   try{
     await client.query('BEGIN');
@@ -313,6 +316,7 @@ async function settle(pool, body) {
       AND lease_token=$3 AND state='leased' AND lease_until>now() FOR UPDATE`,[id,workerId,token]);
     const job=lock.rows[0];
     if(!job){await client.query('COMMIT');return {expired:true};}
+    if(job.type!=='DETAIL'&&text.length>10000){await client.query('ROLLBACK');return {invalid:true};}
     if(text){
       // Translation and job completion commit together on the lease's connection.
       if(!internal){

@@ -32,12 +32,15 @@ function show(data){
 }
 async function translate(task){
  const code=x=>({zh:'zh-CN',tw:'zh-TW'})[x]||x;
- const params=new URLSearchParams({client:'gtx',sl:code(task.sourceLang||'auto'),tl:code(task.lang),dt:'t',q:task.text});
- const response=await fetch('https://translate.googleapis.com/translate_a/single?'+params,
+ const url=q=>"https://translate.googleapis.com/translate_a/single?"+new URLSearchParams({client:'gtx',sl:code(task.sourceLang||'auto'),tl:code(task.lang),dt:'t',q});
+ const text=await gmTranslateParts(task.text,url,async part=>{
+ if(!running)throw Error('STOPPED');
+ const response=await fetch(url(part),
   {credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(task.kind==='dynamic'?6000:15000)});
  if(!response.ok)throw Error('번역 요청 실패 '+response.status);
  const data=await response.json();
- const text=data[0].map(row=>row?.[0]||'').join('').trim();
+ return data[0].map(row=>row?.[0]||'').join('').trim();
+ });
  if(!text||text===task.text&&task.kind==='dynamic')throw Error('번역 결과를 확인할 수 없습니다.');
  return text;
 }

@@ -91,7 +91,7 @@ router.post('/:action',async(req,res)=>{
    }
    return res.json(changed.rowCount?{task}:{});
   }
-  if(action==='save'&&w.roles.includes(b.kind)&&typeof b.text==='string'&&b.text.trim()&&b.text.length<=10000){
+  if(action==='save'&&w.roles.includes(b.kind)&&typeof b.text==='string'&&b.text.trim()&&b.text.length<=require('../services/product/detail_i18n').maxTranslation){
    let n;
    if(b.kind==='fill'&&typeof b.ticket==='string'&&/^[0-9a-f-]{36}$/.test(b.ticket))n=await shop.finish(pool,w.worker,b,fill);
    if(b.kind==='dynamic'&&/^\d{1,18}$/.test(String(b.id))&&typeof b.token==='string'){
