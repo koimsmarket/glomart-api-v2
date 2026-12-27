@@ -19,4 +19,12 @@ router.get('/api/gm/product/detail-content',async(req,res)=>{
     return res.status(500).json({ok:false,error:'detail content read failed'});
   }
 });
+router.post('/api/gm/product/detail-translations',async(req,res)=>{
+ const {mall,lang,pid,reason}=req.body||{},detail=require('../../services/product/detail_i18n');
+ res.set('Cache-Control','no-store');
+ if(!['CPKR','ALKR'].includes(mall)||typeof pid!=='string'||!/^\d{5,30}$/.test(pid)||!detail.targets.includes(lang)||
+    ![undefined,'offline','429'].includes(reason))return res.status(400).json({ok:false});
+ try{res.json({ok:true,entries:await detail.read(db(req),mall,pid,lang,reason)});}
+ catch(e){console.warn('[DETAIL_TRANSLATIONS]',e.code||e.name);res.status(503).json({ok:false});}
+});
 module.exports=router;

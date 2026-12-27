@@ -696,7 +696,7 @@ async function pcAutoLoop(run,status,first){
     if(counts.length!==languages.length||!languages.every(lang=>counts.some(c=>c.lang===lang&&
       c.products!=null&&c.options!=null&&Number.isFinite(Number(c.products)+Number(c.options)))))
       throw Error('24개 언어의 미번역 집계가 불완전합니다. 전체 재카운트를 확인하세요.');
-    const pending=new Map(counts.map(c=>[c.lang,Number(c.products)+Number(c.options)]));
+    const pending=new Map(counts.map(c=>[c.lang,Number(c.products)+Number(c.options)+Number(c.details||0)]));
     let worked=false;
     let checkedAt=Date.now(),preparedNext=null;
     for(const [i,lang] of languages.entries()){
@@ -735,8 +735,8 @@ async function pcAutoLoop(run,status,first){
       if(batch?.done!==false||batch.filter!=='missing'||batch.cursor?.lang!==lang||
         batch.cursor.priority!==priority||batch.priority!==priority||batch.languages?.length!==1||
         batch.languages[0]!==lang||!Array.isArray(batch.items)||(!batch.items.length&&!batch.scanning)||
-        !batch.cursor.missingPosition||(batch.cursor.missingSource===cursor.missingSource&&
-        JSON.stringify(batch.cursor.missingPosition)===JSON.stringify(cursor.missingPosition)))
+        (batch.cursor.detailAfter===(cursor.detailAfter??'0')&&(!batch.cursor.missingPosition||(batch.cursor.missingSource===cursor.missingSource&&
+        JSON.stringify(batch.cursor.missingPosition)===JSON.stringify(cursor.missingPosition)))))
         throw Error('연속 번역 응답 오류 · '+lang);
       if(batch.scanning){cursors.set(lang,batch.cursor);worked=true;continue;}
       first.textContent='현재 번역 대상 · '+(batch.firstProduct||'');
@@ -1154,14 +1154,14 @@ function recentProductRate(saved=0,now=Date.now()){
   return ' · 이 탭 최근 60초 저장 '+total.toLocaleString('ko-KR')+'건';
 }
 const shownCounts=new Map();
-const countFields=['translatedProducts','translatedOptions','products','options','refreshProducts','refreshOptions'];
+const countFields=['translatedProducts','translatedOptions','products','options','refreshProducts','refreshOptions','translatedDetails','details'];
 function reconcileShownCounts(rows,scan){
   for(const item of rows){
     const prior=shownCounts.get(item.lang);
     const row={...item};
     if(prior&&scan.saved_pending&&prior.pending){
-      for(const key of ['products','options','refreshProducts','refreshOptions']){
-        const translated=key.toLowerCase().includes('product')?'translatedProducts':'translatedOptions';
+      for(const key of ['products','options','refreshProducts','refreshOptions','details']){
+        const translated=key==='details'?'translatedDetails':key.toLowerCase().includes('product')?'translatedProducts':'translatedOptions';
         if(prior.pending.has(key)&&Number(row[key])>Number(prior[key])){
           const delta=Number(row[key])-Number(prior[key]);
           row[key]=prior[key];
@@ -1182,7 +1182,7 @@ function showProductSave(body,result){
     '최근 DB 저장 1회 · '+(productFillLangNames[lang]||lang)+' · '+result.saved+'건 · '+productFillTime(result.activityAt);
   const row=shownCounts.get(lang);
   if(!row||!result.byType||!['missing','refresh'].includes(filter))return;
-  for(const [type,suffix] of [['PRODUCT','Products'],['OPTION','Options']]){
+  for(const [type,suffix] of [['PRODUCT','Products'],['OPTION','Options'],['DETAIL','Details']]){
     const key=filter==='refresh'?'refresh'+suffix:suffix.toLowerCase();
     const n=Math.min(Number(row[key]),Number(result.byType[type]));
     if(!(n>0))continue;
@@ -1250,7 +1250,7 @@ async function loadProductFillProgress(){
     ].filter(Boolean).join(' · ');
     const inFlight=version!==productSaveVersion||scan.saved_pending;
     document.getElementById('gmProductFillCountsStatus').textContent=scan.last_full?
-      '상품 '+fmt(p.total)+'건 / 옵션 '+fmt(o.total)+'건 · '+(inFlight?'저장 성공분 즉시 반영 · 서버 집계 확인 중':'서버 집계 반영 완료'):
+      '상품 '+fmt(p.total)+'건 / 옵션 '+fmt(o.total)+'건 / 상세 텍스트 '+fmt(scan.detail?.total)+'블록'+(scan.detail?.ready?'':' (집계 중)')+' · '+(inFlight?'저장 성공분 즉시 반영 · 서버 집계 확인 중':'서버 집계 반영 완료'):
       '전체 재카운트를 완료하면 미번역 작업 목록과 집계가 표시됩니다.';
     const rows=data.counts;
     const table=document.getElementById('gmProductFillCounts');

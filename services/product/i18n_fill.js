@@ -4,6 +4,7 @@ const optionTextSql=require('./i18n_option_text');
 
 const { LANGS, norm, origin } = require('./i18n_source_sync');
 const { save } = require('./i18n_upload');
+const detail=require('./detail_i18n');
 const missingScan = require('./i18n_missing_scan');
 const display = require('./i18n_search_display');
 
@@ -37,7 +38,7 @@ async function recordProgress(db, activity, saved, byType = { PRODUCT: 0, OPTION
     const result=await db.query(`INSERT INTO gm_runtime_config AS c
       (config_key,config_value,value_type,category,mode,enabled,description,updated_at)
       VALUES ($1,($2::jsonb || jsonb_build_object('completed',$3::bigint,'savedByTarget',
-        jsonb_build_object($4::text,$5::bigint,$6::text,$7::bigint)))::text,
+        jsonb_build_object($4::text,$5::bigint,$6::text,$7::bigint,$8::text,$9::bigint)))::text,
         'JSON','TRANSLATION','FIXED',FALSE,'Product translation fill progress',clock_timestamp())
       ON CONFLICT(config_key) DO UPDATE SET config_value=(
         $2::jsonb || jsonb_build_object('completed',
@@ -45,10 +46,11 @@ async function recordProgress(db, activity, saved, byType = { PRODUCT: 0, OPTION
           'savedByTarget',COALESCE(c.config_value::jsonb->'savedByTarget','{}'::jsonb) ||
             jsonb_build_object(
               $4::text,COALESCE((c.config_value::jsonb->'savedByTarget'->>$4::text)::bigint,0)+$5::bigint,
-              $6::text,COALESCE((c.config_value::jsonb->'savedByTarget'->>$6::text)::bigint,0)+$7::bigint))
+              $6::text,COALESCE((c.config_value::jsonb->'savedByTarget'->>$6::text)::bigint,0)+$7::bigint,
+              $8::text,COALESCE((c.config_value::jsonb->'savedByTarget'->>$8::text)::bigint,0)+$9::bigint))
       )::text, updated_at=clock_timestamp()
       RETURNING config_value::jsonb->>'completed' AS completed,updated_at`,
-    [PROGRESS, JSON.stringify(activity), saved, productKey, byType.PRODUCT, optionKey, byType.OPTION]);
+    [PROGRESS, JSON.stringify(activity), saved, productKey, byType.PRODUCT, optionKey, byType.OPTION,activity.lang+':DETAIL',byType.DETAIL||0]);
     return result.rows[0];
   } catch (error) {
     console.warn('[GM_PRODUCT_TRANSLATION_PROGRESS]', error.code || error.name);
@@ -97,8 +99,10 @@ async function status(pool) {
   const activity = rows.get(PROGRESS);
   const progress = activity ? JSON.parse(activity.config_value) : {};
   const scan=await missingScan.status(pool);
+  const blocks=await detail.status(pool);
+  scan.detail={total:blocks.total,ready:blocks.ready};
   const counts=(scan.counts||[]).map(r=>({
-    lang:r.lang,translatedProducts:r.product_translated,translatedOptions:r.option_translated,
+    lang:r.lang,translatedDetails:blocks[r.lang],details:blocks.total-blocks[r.lang],translatedProducts:r.product_translated,translatedOptions:r.option_translated,
     products:r.product_missing,options:r.option_missing,
     refreshProducts:r.product_refresh,refreshOptions:r.option_refresh
   }));
@@ -144,6 +148,23 @@ async function nextPc(pool, input, carry=null) {
   const job=jobs[slot];
   const filter=filters[phase];
   if(filter==='missing'){
+    // Alternate detail and catalog pages. Never mix sources into a packed continuation.
+    const after=String(input?.detailAfter??'0');
+    if(!/^\d{1,18}$/.test(after))return {invalid:true};
+    cursor.detailAfter=after;
+    cursor.detailDone=input?.detailDone===true;
+    async function detailPage(){
+      if(cursor.detailDone||carry?.length)return null;
+      const list=await detail.page(pool,target,after);
+      cursor.detailDone=list.length<50;
+      if(!list.length)return null;
+      return {done:false,priority,filter,items:list.map(r=>({...r,missing:[target]})),languages:[target],
+        firstProduct:list[0].source_text,found:list.length,cursor:{...cursor,missingPosition:position,
+        missingSource:input?.missingSource,detailAfter:list.at(-1).pos,catalogTurn:true}};
+    }
+    if(!input?.catalogTurn){
+      const batch=await detailPage();if(batch)return batch;
+    }
     let source=input?.fillPhrases===true?(input.missingSource==='en'?'en':'ko'):null;
     let page=await missingScan.nextMissing(pool,target,position,cutoff,source,carry,input?.packChars===true&&!!carry,input?.gmTags===true&&!!carry);
     if(page.done&&source==='ko'&&target!=='en'){
@@ -161,6 +182,10 @@ async function nextPc(pool, input, carry=null) {
         languages:[target],filter,found:rows.length,cursor,firstProduct:rows[0]?.source_text||null,
         scanning:!rows.length,batchReason:page.reason,phraseCount:page.phraseCount};
     }
+    if(input?.catalogTurn){
+      const batch=await detailPage();if(batch)return batch;
+    }
+    delete cursor.detailDone;delete cursor.detailAfter;
   }else{
     const rows=await scan(pool,job.source,{...cursor,mall:job.mall},target,filter);
     if(rows.length){
@@ -183,13 +208,13 @@ async function savePc(pool, input) {
   const { lang, items, firstProduct, filter } = input || {};
   if(filter!==undefined&&!FILTERS.includes(filter))return {invalid:true};
   if (!LANGS.includes(lang) || lang === 'ko' || !Array.isArray(items) || !items.length || items.length > 100 ||
-      items.some(item => !item || !['PRODUCT','OPTION'].includes(item.type) ||
+      items.some(item => !item || !['PRODUCT','OPTION','DETAIL'].includes(item.type) ||
         !['CPKR','ALKR'].includes(item.mall_code) || typeof item.code !== 'string' ||
         typeof item.source_text !== 'string' || item.source_text.length > 4000 ||
         typeof item.text !== 'string' || !norm(item.text) || item.text.length > 10000)) {
     return { invalid: true };
   }
-  const byType = { PRODUCT: 0, OPTION: 0 };
+  const byType = { PRODUCT: 0, OPTION: 0, DETAIL:0 };
   let saved = 0, skipped = 0, rejected = 0, progress;
   const rejectReasons = Object.create(null);
   // Use the same lock order across languages. Release the connection between
@@ -199,13 +224,13 @@ async function savePc(pool, input) {
   try {
     for(let i=0;i<ordered.length;i+=10){
       const client=await pool.connect();
-      const committed={PRODUCT:0,OPTION:0};
+      const committed={PRODUCT:0,OPTION:0,DETAIL:0};
       let discard=false;
       try{
         await client.query('BEGIN');
         for(const item of ordered.slice(i,i+10)){
           try{
-            const result=await save(pool,{
+            const result=item.type==='DETAIL'?await detail.save(client,item,lang,item.text):await save(pool,{
               ...item,known_mask:0,translations:[{lang,text:item.text,source:'ON',engine:'G'}]
             },{
               client,onlyMissing:filter===undefined||filter==='missing',
@@ -222,7 +247,8 @@ async function savePc(pool, input) {
           }
         }
         await client.query('COMMIT');
-        saved+=committed.PRODUCT+committed.OPTION;
+        saved+=committed.PRODUCT+committed.OPTION+committed.DETAIL;
+        byType.DETAIL+=committed.DETAIL;
         byType.PRODUCT+=committed.PRODUCT;
         byType.OPTION+=committed.OPTION;
       }catch(error){
@@ -249,6 +275,9 @@ module.exports = {
   shopCursor:lang=>({priority:PRIMARY_TARGETS.includes(lang)?1:2,lang,filters:['missing']}),
   KEY, COOLDOWN, PROGRESS, MANUAL, status, nextPc, savePc,
   attachSearch: display.attach,
-  scanJobs: jobs, scanLanguages: ESTIMATE_TARGETS, requestScan:missingScan.request,
+  scanJobs: jobs, scanLanguages: ESTIMATE_TARGETS, async requestScan(pool,settings){
+    if(!settings)await pool.query("UPDATE gm_detail_block_scan SET last_pid='',done=false WHERE done");
+    return missingScan.request(pool,settings);
+  },
   start() {}
 };

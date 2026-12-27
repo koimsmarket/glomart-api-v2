@@ -453,6 +453,7 @@ async function upsertProduct(pool, raw, parent={}){
             ON CONFLICT(product_id) DO UPDATE SET content_json=EXCLUDED.content_json,updated_at=NOW()`,
             [id.productId,contentText]);
         }
+        await require('./detail_i18n').sync(pool,id.mallCode,id.productId);
       }
     }catch(e){
       // Content backup errors may never interrupt product, option or detail handling.

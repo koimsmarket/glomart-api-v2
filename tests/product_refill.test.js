@@ -12,6 +12,7 @@ function fixture(texts){
     source_id:String(i+1),code:String(i+1),source_text}));
   const saved=new Set(),after=[];
   return {saved,after,async query(sql,args){
+    if(sql.includes('FROM gm_detail_block_translation'))return {rows:[]};
     if(sql.includes('clock_timestamp'))return {rows:[{last_full:stamp,cutoff:stamp}]};
     const [lang,cutoff,,,,last,limit,source]=args;
     assert.equal(cutoff,stamp);
@@ -99,7 +100,7 @@ test('save response counts only committed changes, excluding an existing transla
   }))});
   assert.equal(result.saved,1);assert.equal(result.skipped,1);
   assert.equal(result.completed,'1201');assert.equal(result.activityAt,stamp);
-  assert.deepEqual(result.byType,{PRODUCT:1,OPTION:0});
+  assert.deepEqual(result.byType,{PRODUCT:1,OPTION:0,DETAIL:0});
 });
 test('24 lookups share 3 slots and release them after failure or stop',async()=>{
   const lookup=new Function(src.slice(src.indexOf('let productLookups='),src.indexOf('async function sendProductRequest'))+';return withProductLookup')();

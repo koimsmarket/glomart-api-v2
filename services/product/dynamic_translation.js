@@ -132,7 +132,21 @@ async function request(pool, body) {
 }
 
 // Check the current source and its translation before spending a PC request.
+async function enqueueDetail(pool,mall,pid,lang,reason){
+ const policy=await getPolicy(pool);
+ if(reason==='offline'&&!(policy.google===false&&(policy.android||policy.model&&policy.model!=='off')))return;
+ const result=await pool.query(`WITH candidates AS (
+   SELECT code,source_text FROM gm_detail_block_translation WHERE mall_code=$1 AND product_id=$2
+   AND NOT(translations ? $3::text)
+ )
+ INSERT INTO gm_dynamic_translation_job(type,mall_code,code,source_text,lang,priority,pivot)
+ SELECT 'DETAIL',$1,code,source_text,$3::text,$4::smallint,$5::boolean FROM candidates
+ UNION ALL SELECT 'DETAIL',$1,code,source_text,'en',0,false FROM candidates WHERE $5::boolean
+ ON CONFLICT DO NOTHING`,[mall,pid,lang,primary.has(lang)?1:2,usesPivot(lang,policy)]);
+ if(result.rowCount)wakeWorkers();
+}
 async function stored(pool, job) {
+  if(job.type==='DETAIL')return require('./detail_i18n').stored(pool,job);
   const option=job.type==='OPTION';
   const mapping=option?await resolveOption(pool,job.mall_code,job.code):null;
   if(option&&!mapping.ok)return {obsolete:true};
@@ -308,7 +322,13 @@ async function settle(pool, body) {
           await client.query('COMMIT');
           return {obsolete:true};
         }
-        await save(pool,{type:job.type,mall_code:job.mall_code,code:job.code,source_text:job.source_text,
+        if(job.type==='DETAIL'){
+          if(text===job.source_text){
+            await client.query("UPDATE gm_dynamic_translation_job SET state='failed',last_error='UNCHANGED',updated_at=now() WHERE id=$1",[id]);
+            await client.query('COMMIT');return {obsolete:true};
+          }
+          await require('./detail_i18n').save(client,job,job.lang,text);
+        }else await save(pool,{type:job.type,mall_code:job.mall_code,code:job.code,source_text:job.source_text,
           translations:[{lang:job.lang,text,source:'ON',engine:'G'}]},{client});
       }
       const result=internal?text:(await stored(client,job)).text;
@@ -329,7 +349,7 @@ async function settle(pool, body) {
   finally{client.release();}
 }
 
-module.exports={waitForWork,keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
+module.exports={enqueueDetail,waitForWork,keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
   claimCatalog:(pool,workerId)=>claimOnce(pool,{workerId,count:1},true),
   heartbeat:(pool,body)=>maintainWorker(pool,body),
   release:(pool,body)=>maintainWorker(pool,body,true)};
