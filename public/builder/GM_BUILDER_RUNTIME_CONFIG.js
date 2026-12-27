@@ -317,7 +317,7 @@ function parseProductTags(data, count) {
     return error;
   }
   function haltAllGoogleRuns(){
-    pcGoogleTranslationHalted=true;pcGoogleResumeAt=Date.now()+300000;
+    holdGoogleRequests();
     for(const item of pcProductLanguageRuns.values()){
       item.stopping=true;
       item.cancelRetryWait?.();
@@ -449,7 +449,7 @@ async function retrySinglePcOperation(operation,run,status){
       // A confirmed 429 is shared across language workers: do not let other
       // languages continue hammering the same Google endpoint.
       if(error.status===429){
-        pcGoogleTranslationHalted=true;pcGoogleResumeAt=Date.now()+300000;
+        holdGoogleRequests();
         for(const activeRun of pcProductLanguageRuns.values()){
           activeRun.stopping=true;
           activeRun.cancelRetryWait?.();
@@ -827,9 +827,51 @@ function watchOtherBuilderTabs(dynamicStart,dynamicStatus,ownsDynamic){
   setInterval(refresh,2000);
   return refresh;
 }
-async function requestProductFillManual(action,controls,approved){
+function holdGoogleRequests(){
+  pcGoogleTranslationHalted=true;
+  pcGoogleResumeAt=Date.now()+300000;
+  try{window.localStorage?.setItem('gmGoogleRetryTime',String(pcGoogleResumeAt));}catch{}
+}
+function readGoogleCooldown(){
+  try{
+    const until=Number(window.localStorage?.getItem('gmGoogleRetryTime'));
+    if(until>Date.now()&&until<=Date.now()+300000){
+      pcGoogleResumeAt=Math.max(pcGoogleResumeAt,until);
+      pcGoogleTranslationHalted=true;
+    }
+  }catch{}
+}
+const continuousPauseKey='gmContinuousPaused';
+let continuousPaused=false, continuousStarting=false, continuousRetryAt=0;
+function isContinuousPaused(){
+  try{return continuousPaused||window.localStorage?.getItem(continuousPauseKey)==='yes';}
+  catch{return continuousPaused;}
+}
+function continuousRetry(){
+  if(continuousStarting||isContinuousPaused()||pcProductRun||pcProductLanguageRuns.size||
+     Date.now()<continuousRetryAt||navigator.onLine===false)return;
+  readGoogleCooldown();
+  if(pcGoogleTranslationHalted){
+    if(Date.now()<pcGoogleResumeAt){
+      document.getElementById('gmProductFillManualState').textContent='요청 제한 · '+Math.ceil((pcGoogleResumeAt-Date.now())/1000)+'초 후 자동 재연결';
+      return;
+    }
+    pcGoogleTranslationHalted=false;
+  }
+  continuousStarting=true;
+  void requestProductFillManual('auto',null,null,true).finally(()=>{continuousStarting=false;});
+}
+async function requestProductFillManual(action,controls,approved,automatic=false){
   const lang=controls?action:undefined;
   const status=controls?.status||document.getElementById('gmProductFillManualState');
+  if(!controls&&!automatic&&(action==='stopContinuous'||action==='auto')){
+    continuousPaused=action==='stopContinuous';
+    continuousRetryAt=0;
+    try{
+      if(continuousPaused)window.localStorage?.setItem(continuousPauseKey,'yes');
+      else window.localStorage?.removeItem(continuousPauseKey);
+    }catch{}
+  }
   if(action==='stop'||action==='stopContinuous'){
     const auto=action==='stopContinuous';
     if(pcProductRun&&!pcProductRun.smartFit&&pcProductRun.continuous===auto)stopPcProductRun(pcProductRun,
@@ -845,7 +887,7 @@ async function requestProductFillManual(action,controls,approved){
   const priority=lang?(Object.keys(productFillLangNames).slice(0,9).includes(lang)?1:2):action;
   const lockName=lang?pcProductRunLock+'.'+lang:pcProductRunLock;
   try{
-    const start=()=>runPcProductGroup(continuous?1:priority,lang,controls,continuous,approved);
+    const start=()=>continuous&&isContinuousPaused()?undefined:runPcProductGroup(continuous?1:priority,lang,controls,continuous,approved);
     if(navigator.locks?.request){
       const busy=()=>{status.textContent='다른 빌더 탭에서 상품 번역을 실행 중입니다.';};
       await navigator.locks.request(pcProductRunLock+'.groups',{mode:lang?'shared':'exclusive',ifAvailable:true},gate=>{
@@ -856,7 +898,8 @@ async function requestProductFillManual(action,controls,approved){
       await start();
     }
   }catch(error){
-    status.textContent='PC 번역 시작 실패 · '+error.message;
+    if(continuous)continuousRetryAt=Date.now()+30000;
+    status.textContent='PC 번역 시작 실패 · '+error.message+(continuous?' · 30초 후 재시도':'');
   }
 }
 
@@ -894,7 +937,7 @@ async function runPcProductGroup(priority,lang,controls,continuous=false,approve
       return;
     }
     stop.disabled=false;
-    if(continuous&&pcGoogleTranslationHalted)throw Object.assign(Error('페이지 새로고침 후 다시 시작하세요.'),{status:429});
+    if(continuous&&pcGoogleTranslationHalted)throw Object.assign(Error('요청 제한 해제 대기'),{status:429});
     if(continuous){
       while(!run.stopping){
         try{await pcAutoLoop(run,status,first);}
@@ -947,6 +990,11 @@ async function runPcProductGroup(priority,lang,controls,continuous=false,approve
   }catch(error){
     status.textContent=group+' · '+(error.status===429?'Google HTTP 429 · 요청 제한 · 전체 PC 번역 중지':run.stopping?'PC 번역 중지':'PC 번역 중단')+' · 저장 '+run.saved+'건 · '+error.message;
   }finally{
+    if(continuous&&!isContinuousPaused()){
+      continuousRetryAt=Math.max(Date.now()+30000,pcGoogleResumeAt);
+      status.textContent=group+' · 저장 '+run.saved+'건 · '+(pcGoogleTranslationHalted?'요청 제한 해제 대기':status.textContent)
+        +' · '+Math.ceil((continuousRetryAt-Date.now())/1000)+'초 후 자동 재연결';
+    }
     if(!approved)finishBuilderRun(run);
     if(lang)pcProductLanguageRuns.delete(lang);
     else pcProductRun=null;
@@ -1731,6 +1779,7 @@ window.addEventListener('DOMContentLoaded',()=>{
   let retryDelay=2000,connecting=false;
   async function receive(){
     if(!slots.reportValidity()||start.disabled)return;
+    if(typeof readGoogleCooldown==='function')readGoogleCooldown();
     if(pcGoogleTranslationHalted){
       if(Date.now()<pcGoogleResumeAt){status.textContent='Google 요청 제한 · 자동 재시도 대기';return;}
       pcGoogleTranslationHalted=false;
@@ -1744,10 +1793,11 @@ window.addEventListener('DOMContentLoaded',()=>{
       status.textContent='작업 요청 중';
       try{ticket={workerId,token:await beginBuilderRun({type:'dynamic',workerId,count})};}
       catch(error){
-        if(stopRequested||[400,401,403,409].includes(error.status)){
+        if(stopRequested||error.status===400){
           status.textContent=stopRequested?'중지':error.message;stopRequested=true;
           start.disabled=false;slots.disabled=false;stop.disabled=true;return;
         }
+        if([401,403,409].includes(error.status))retryDelay=60000;
         return waitRetry(error);
       }
       if(stopRequested){
@@ -1805,7 +1855,9 @@ window.addEventListener('DOMContentLoaded',()=>{
       await call('release',{workerId},AbortSignal.timeout(2000)).catch(()=>{});
       run=null;
     }
-    if(!stopRequested&&failure?.message==='RUN_ENDED'){ticket=null;return waitRetry(failure);}
+    if(!stopRequested&&(failure?.message==='RUN_ENDED'||[401,403,409].includes(failure?.status))){
+      finishBuilderRun(ticket);ticket=null;retryDelay=60000;return waitRetry(failure);
+    }
     const transient=failure&&(!failure.status||failure.status===408||failure.status===429||failure.status>=500);
     if(!stopRequested&&transient&&(!failure.noRetry||pcGoogleTranslationHalted))return waitRetry(failure);
     if(failure)stopRequested=true;
@@ -1864,5 +1916,18 @@ window.addEventListener('DOMContentLoaded',()=>{
 },{once:true});
 
 window.addEventListener('DOMContentLoaded',()=>{
-  if(document.getElementById('gmProductFillContinuous'))void requestProductFillManual('auto');
+  if(!document.getElementById('gmProductFillContinuous'))return;
+  window.addEventListener('storage',event=>{
+    if(event.key!==continuousPauseKey)return;
+    continuousPaused=event.newValue==='yes';
+    if(continuousPaused&&pcProductRun?.continuous){
+      stopPcProductRun(pcProductRun,document.getElementById('gmProductFillContinuousStop'),
+        document.getElementById('gmProductFillManualMessage'));
+    }else if(!continuousPaused)continuousRetry();
+  });
+  window.addEventListener('online',continuousRetry);
+  window.addEventListener('pageshow',continuousRetry);
+  if(isContinuousPaused())document.getElementById('gmProductFillManualState').textContent='연속 번역 일시정지 · 연속 시작을 눌러 주세요.';
+  setInterval(continuousRetry,5000);
+  continuousRetry();
 },{once:true});

@@ -203,7 +203,7 @@ test('builder load starts both workers once, other tabs stay idle and stops are 
    ctx.readPcProductCursor=()=>({});
    ctx.loadProductFillProgress=async()=>{};
    ctx.pcAutoLoop=run=>ctx.pcAutoPause(run,30000);
-   ctx.setInterval=(fn,ms)=>ms===2000&&fn.name==='refresh'?0:setInterval(fn,ms);
+   ctx.setInterval=(fn,ms)=>ms===5000||ms===2000&&fn.name==='refresh'?0:setInterval(fn,ms);
    events.forEach(fn=>fn());
    const stopAuto=()=>ctx.requestProductFillManual('stopContinuous');
    const stopDynamic=()=>get('gmDynamicStop').click();
@@ -237,4 +237,24 @@ test('builder load starts both workers once, other tabs stay idle and stops are 
  assert.equal(second.get('gmDynamicStatus').textContent,'');
  assert.equal(locks.size,0);
  assert.equal(requests.length,2);
+});
+
+test('continuous supervisor reclaims an idle tab, honors cooldown, logout retry delay and manual pause',async()=>{
+ const vm=require('node:vm'),fs=require('node:fs'),els={},store=new Map();
+ let now=1000, attempts=0, busy=true;
+ const tick=()=>new Promise(r=>setImmediate(r));
+ const ctx=vm.createContext({window:{addEventListener(){},localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}},
+   navigator:{locks:{request:(name,opt,cb)=>cb(busy?null:{})}},document:{getElementById:id=>els[id]??={},addEventListener(){}},
+   Date:{now:()=>now},setInterval(){},setTimeout(){},clearTimeout(){},console});
+ vm.runInContext(fs.readFileSync(require.resolve('../public/builder/GM_BUILDER_RUNTIME_CONFIG.js'),'utf8'),ctx);
+ ctx.readPcProductCursor=()=>({});ctx.loadProductFillProgress=async()=>{};ctx.finishBuilderRun=()=>{};
+ ctx.beginBuilderRun=async()=>{if(++attempts===1)throw Object.assign(Error('expired'),{status:403});return 'valid'};
+ ctx.pcAutoLoop=async run=>{run.stopping=true;};
+ ctx.continuousRetry();await tick();assert.equal(attempts,0);
+ busy=false;ctx.continuousRetry();ctx.continuousRetry();await tick();assert.equal(attempts,1);
+ now+=29999;ctx.continuousRetry();await tick();assert.equal(attempts,1);
+ now++;ctx.continuousRetry();await tick();assert.equal(attempts,2);
+ ctx.holdGoogleRequests();now+=299999;ctx.continuousRetry();await tick();assert.equal(attempts,2);
+ now++;ctx.continuousRetry();await tick();assert.equal(attempts,3);
+ await ctx.requestProductFillManual('stopContinuous');now+=60000;ctx.continuousRetry();await tick();assert.equal(attempts,3);
 });
