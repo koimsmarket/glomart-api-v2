@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {PGlite}=require(process.env.SHOP_TEST_PGLITE||'@electric-sql/pglite');
 const {run}=require('../auto-order/services/manual_dispatch');
 const {tick,route}=require('../auto-order/services/dispatch_auto');
-test('payment queue, parent shop, fallback, manual holds, proof, operator credit and margin',async t=>{
+async function setupDispatch(t){
  const db=new PGlite();t.after(()=>db.close());
  const h={hq:true,id:'HQ'},a={id:'derzon',browser:'one'},b={id:'owner',browser:'two'};
  const call=(actor,key,args)=>db.transaction(c=>run(c,actor,key,args));
@@ -23,6 +23,10 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
  const cfg={save:true,revision:1,minutes:5,margin_bp:1000,enabled:true,parents:{AG000003:'AG000002'}};
  await assert.rejects(call(a,'policy',cfg),/권한/);
  await call(h,'policy',cfg);
+ return {db,h,a,b,call,pool,cfg};
+}
+test('payment queue, parent shop, fallback, manual holds, proof, operator credit and margin',async t=>{
+ const {db,h,a,b,call,pool,cfg}=await setupDispatch(t);
  await db.exec(`INSERT INTO gm_order(order_no,payment_status) VALUES('shop','PAID'),('child','PAID'),('unpaid','WAIT'),('cancel','paid'),('defer','WAIT');
  UPDATE gm_order SET payment_status='PAID' WHERE order_no='defer';
  UPDATE gm_order SET customer_status='CANCEL_REQUESTED' WHERE order_no='cancel';
@@ -173,4 +177,42 @@ test('PC worker only prepares once and stops before payment, cancellation interr
   const before=['product','price','price','price','open','quote'];
   assert.deepEqual(steps,cancel?before:[...before,'address','form','quote','delivery','quote']);
  }
+});
+test('committed sale wakes real scheduler, shop claims once, customer request blocks worker without purchasing', {timeout:30000},async t=>{
+ const {db,pool,a,call}=await setupDispatch(t);
+ const {subscribe,deliver}=require('../auto-order/services/dispatch_live');
+ const {EventEmitter,once}=require('node:events');
+ const events=new EventEmitter(),pa={profile:'1',login:a.id},hq=[],shop=[];
+ for(const member of [null,{id:a.id,shop:'AG000001'}]){
+  const stream=new EventEmitter();stream.set=()=>{};stream.end=()=>stream.emit('close');t.after(stream.end);
+  stream.write=line=>{
+   const {kind}=JSON.parse(line);
+   (member?shop:hq).push(kind);
+   if(member&&kind==='assign')call(a,'poll',pa).then(r=>events.emit('job',r.jobId),e=>events.emit('error',e));
+   if(member&&kind==='cancel')events.emit('stopped');
+   return true;
+  };
+  subscribe(stream,member,()=>true);
+ }
+ await call(a,'poll',pa);
+ const fail=e=>events.emit('error',e);
+ await db.listen('gm_dispatch_live',payload=>{setImmediate(()=>deliver(pool,payload,()=>{tick(pool).catch(fail);}).catch(fail));});
+ const ready=once(events,'job');
+ await db.exec(`BEGIN;
+ INSERT INTO gm_order(order_no,payment_status) VALUES('sim','PAID');
+ INSERT INTO gm_order_item(order_no,pi_ii_vi,mall_code,created_at) VALUES('sim','7958974_1084656771_72742507245','CPKR',now());
+ COMMIT;`);
+ const [job]=await ready;
+ assert.ok(job);
+ assert.equal((await call(a,'poll',pa)).busy,true);
+ const check=()=>call(a,'report',{...pa,job,probe:true,confirmed:true});
+ assert.equal((await check()).enabled,true);
+ const stopped=once(events,'stopped');
+ await db.exec("UPDATE gm_order SET customer_status='CANCEL_REQUESTED' WHERE order_no='sim'");
+ await stopped;
+ await assert.rejects(check());
+ assert.deepEqual(hq,['ready','paid','assign','cancel']);
+ assert.deepEqual(shop,['ready','assign','cancel']);
+ assert.equal((await db.query("SELECT * FROM gm_dispatch_job")).rows.length,1);
+ assert.equal((await db.query("SELECT * FROM gm_auto_order WHERE mall_order_no IS NOT NULL")).rows.length,0);
 });

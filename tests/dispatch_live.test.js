@@ -18,6 +18,7 @@ test('only the responsible shop and HQ get hints; no order data or work is sent 
  await new Promise(setImmediate);
  assert.equal(wakes,1);
  const kinds=(...names)=>names.map(kind=>({kind}));
+ await new Promise(setImmediate);
  assert.deepEqual(hq,kinds('ready','paid','assign','cancel'));
  assert.deepEqual(mine,kinds('ready','assign','cancel'));
  for(const blocked of [other,moved,stale])assert.deepEqual(blocked,kinds('ready'));
@@ -63,5 +64,20 @@ test('live probes cannot reach production scheduler or other screens',async t=>{
  shown.length=0;
  for(const kind of ['paid','assign','cancel'])await deliver({},'probe:'+kind+':12345678',()=>assert.fail());
  await new Promise(setImmediate);
+ await new Promise(setImmediate);
  assert.deepEqual(shown,['paid','assign','cancel'].map(k=>[true,'probe:'+k+':12345678']));
+});
+test('slow authorization cannot reverse paid, assigned and cancelled signals',async t=>{
+ const shown=[],stream=new EventEmitter();
+ stream.set=()=>{};stream.write=x=>{shown.push(JSON.parse(x).kind);return true;};
+ stream.end=()=>stream.emit('close');t.after(stream.end);
+ let resolve;
+ const first=new Promise(r=>resolve=r);let attempts=0;
+ subscribe(stream,null,()=>++attempts===1?first:true,true);
+ for(const kind of ['paid','assign','cancel'])await deliver({},'probe:'+kind+':12345678',()=>assert.fail());
+ await new Promise(setImmediate);
+ assert.deepEqual(shown,['ready']);
+ resolve(true);
+ await new Promise(setImmediate);
+ assert.deepEqual(shown,['ready','probe:paid:12345678','probe:assign:12345678','probe:cancel:12345678']);
 });

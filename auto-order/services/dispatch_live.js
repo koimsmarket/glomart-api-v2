@@ -3,8 +3,15 @@ const clients=new Set();
 function subscribe(res,member,valid,probe=false){
  res.set({'Content-Type':'application/x-ndjson','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'});
  const send=kind=>{if(!res.destroyed&&!res.writableEnded&&!res.write(JSON.stringify({kind})+'\n'))res.end();};
- const entry={member,probe,async notify(kind){
-  try{if(await valid())send(kind);else res.end();}catch{res.end();}
+ // A slow authorization query must not let a later event overtake this one.
+ let tail=Promise.resolve(),queued=0;
+ const entry={member,probe,notify(kind){
+  if(++queued>100){res.end();return;}
+  tail=tail.then(async()=>{
+   if(res.destroyed||res.writableEnded)return;
+   if(await valid())send(kind);else res.end();
+  }).catch(()=>res.end()).finally(()=>{queued--;});
+  return tail;
  }};
  clients.add(entry);
  const heartbeat=setInterval(()=>send('ping'),20000);
@@ -23,7 +30,7 @@ async function deliver(pool,payload,wake){
  const [,kind,id]=m;
  if(kind==='paid')wake();
  for(const c of clients)if(c.member===null)void c.notify(kind);
- if(kind==='paid'||!clients.size)return;
+ if(kind==='paid'||!Array.from(clients).some(c=>c.member))return;
  const {rows}=await pool.query(`SELECT DISTINCT coalesce(j.member_id,d.member_id) member_id,
  coalesce(j.shop,d.shop) shop FROM gm_auto_order_work w JOIN gm_auto_order a USING(auto_order_no)
  LEFT JOIN gm_dispatch_assignment d ON d.work_id=w.work_id
@@ -43,8 +50,9 @@ async function listen(pool,wake){
  try{
   db=await pool.connect();
   db.once('error',retry);db.once('end',retry);
+  let ordered=Promise.resolve();
   db.on('notification',n=>{
-   if(n.channel==='gm_dispatch_live')deliver(pool,n.payload,wake).catch(()=>console.warn('[dispatch] live lookup failed'));
+   if(n.channel==='gm_dispatch_live')ordered=ordered.then(()=>deliver(pool,n.payload,wake)).catch(()=>console.warn('[dispatch] live lookup failed'));
   });
   await db.query('LISTEN gm_dispatch_live');
   wake();
