@@ -424,10 +424,24 @@ async function stageFollowing(center,p,first){
   await loaded(id);
   const account=async()=>{if(await accountState(p,await inject(id,coupangSession,p.login))!=='matched')throw Error();};
   await account();
+  const unit=await inject(id,weightQuote,{...spec,quantity:1},line);
   const selected=await inject(id,prepare,spec);
   if(!selected.ok)return show('중지 · '+selected.message);
   step='선택 수량과 판매가 검증';
+  await delay(1600);
   const estimate=await inject(id,weightQuote,spec,line);
+  const unitPrice=unit.regular||unit.cost,total=unitPrice*spec.quantity;
+  const matchesTotal=r=>unit.regular?unit.exact&&r.exact&&r.regular===total:r.cost===total;
+  if(total>amount&&Number.isSafeInteger(total)&&matchesTotal(estimate)){
+   step='가격 초과 중단 및 취소 안내';
+   await fresh();await account();
+   const again=await inject(id,weightQuote,spec,line);
+   if(!matchesTotal(again))throw Error();
+   const result=await api('preflight',{...req,confirmed:true,revision:v.revision,product_url:item.product_url,cost:total,
+    detail:{sku:String(item.pi_ii_vi).replace(/^CPKR_/,''),quantity:spec.quantity,unitPrice}});
+   if(!result?.over)throw Error();
+   return show(result.note+' · '+total.toLocaleString('ko-KR')+'원');
+  }
   if(estimate.regular>amount)return show('중지 · 일반판매가 표시액 '+estimate.regular.toLocaleString('ko-KR')+'원 > 주문금액 '+amount.toLocaleString('ko-KR')+'원 · 가입 쿠폰 제외');
   if(!estimate.cost)return show('중지 · '+(estimate.reason||'판매가 확인 필요'));
   if(estimate.cost>amount)return show('중지 · 주문 금액 초과 · '+estimate.cost+'원');
@@ -463,8 +477,12 @@ function weightQuote(spec,line){
   const body=norm(document.body.innerText),pos=body.indexOf(norm(line.name));
   const section=pos<0?'':body.slice(pos,pos+1500).split('장바구니담기')[0];
   const price=section.match(/와우가입.{0,160}?일반판매가[^\d]{0,10}([1-9]\d{0,2}(?:,\d{3})+)원/);
+  const inputs=[...document.querySelectorAll('input[name="quantity"],input.prod-quantity__input,input[class*="quantity"],[class*="quantity"] input,[class*="number-picker"] input')].filter(visible);
+  const exact=inputs.length===1&&Number(inputs[0].value)===spec.quantity&&
+   [...document.querySelectorAll('h1,h2,[role=heading]')].filter(e=>visible(e)&&norm(e.innerText)===norm(line.name)).length===1&&
+   section.includes('중량×수량:'+norm(line.option)+'적립')&&section.includes('무료배송')&&!/품절|판매중단/.test(section);
   if(price&&section.includes(norm(line.option)))
-   return {regular:Number(price[1].replaceAll(',','')),reason:'가입 쿠폰 제외 · 일반판매가 합계 확인 필요'};
+   return {exact,regular:Number(price[1].replaceAll(',','')),reason:'가입 쿠폰 제외 · 일반판매가 합계 확인 필요'};
  }
  if(titles.length!==1)return {reason:'상품명·규격 불일치'};
  const text=clean(document.body.innerText.split(titles[0].innerText)[1]).replace(/\uFFFC/g,'').split('일반할인가').at(-1);

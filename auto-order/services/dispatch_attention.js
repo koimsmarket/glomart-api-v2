@@ -7,6 +7,12 @@ module.exports=async function attention(pool,member=null){
  WHEN upper(g.customer_status) IN ('CANCEL_REQUESTED','CANCEL_PARTIAL_REQUESTED','CANCEL_PROCESSING')
  THEN CASE WHEN nullif(trim(a.mall_order_no),'') IS NOT NULL
  THEN '공급처 취소 확인 필요 · 환불 보류' ELSE '취소 접수 · 발주 진행 여부 확인 필요' END
+ WHEN x.held AND x.quote>a.actual_payment_amount AND x.note LIKE '발주 중지 · 주문 금액%' THEN
+ '발주 중단 · 가격 초과 '||x.quote::text||'원 / 주문 '||a.actual_payment_amount::text||'원 · '||
+ coalesce((SELECT CASE l.action WHEN 'price_push_sent' THEN '취소 안내 푸시 발송 완료'
+ WHEN 'price_push_pending' THEN '취소 안내 푸시 대기' WHEN 'price_push_failed' THEN '취소 안내 푸시 실패'
+ ELSE '취소 안내 푸시 미발송' END FROM gm_dispatch_log l WHERE l.details->>'order'=a.order_no
+ AND l.action IN ('price_push_sent','price_push_pending','price_push_failed','price_push_skipped') ORDER BY l.id DESC LIMIT 1),'푸시 이력 없음')
  WHEN j.state='VERIFY' THEN '결제 결과 확인 필요 · 재결제 금지'
  WHEN j.state='CHECKING' AND x.note LIKE '결제 대기%' THEN '결제 대기 · 주문서 확인 필요'
  WHEN j.state='CHECKING' AND (x.held OR x.note LIKE '보류%') THEN '발주 중단 · '||left(coalesce(x.note,'상품 확인 필요'),100)

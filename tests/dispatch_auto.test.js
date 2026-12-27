@@ -99,6 +99,10 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   await notify.drain(c,send);
   assert.equal(count,1);
   assert.equal(await notify.recover(c,order),false);
+  await c.query('ALTER TABLE gm_order ADD COLUMN cancel_requested_at timestamptz');
+  const issues=require('../auto-order/services/dispatch_attention');
+  for(const actor of [null,{id:'owner',shop:'AG000002'}])
+   assert.match((await issues(c,actor)).issues.find(x=>x.order_no===order).reason,/가격 초과.*푸시 발송 완료/);
   throw Error('rollback-preflight');
  }),/rollback-preflight/);
  await assert.rejects(db.transaction(async c=>{
