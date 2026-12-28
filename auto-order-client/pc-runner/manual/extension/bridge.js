@@ -88,3 +88,15 @@ document.addEventListener('click',async e=>{
   window.dispatchEvent(new CustomEvent('gm-ledger-result',{detail}));
  }finally{syncingLedger=false}
 },true);
+
+// Once per loaded center, only while the shop has automatic preparation enabled.
+if(location.hash!=='#recover'){
+ const timer=setInterval(async()=>{
+  if(!chrome.runtime?.id){clearInterval(timer);return;}
+  if(![...document.querySelectorAll('.liveControls button')].some(b=>b.textContent==='자동 준비 중지'))return;
+  clearInterval(timer);
+  const result=await chrome.runtime.sendMessage({resumeExisting:true}).catch(()=>null);
+  if(!result?.note)return;
+  const line=document.createElement('p');line.textContent=result.note;document.body.prepend(line);
+ },500);
+}
