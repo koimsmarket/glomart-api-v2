@@ -268,9 +268,14 @@ async function run(db,actor,action,b={}){
   await log({shop,profile:target.id,job:job?.id});
   return {};
  }
+ if(action==='ledger')return require('./dispatch_ledger').read(db,g,b);
  if(action==='profiles')return {profiles:await rows('SELECT id,pc,profile,mall,login,xmin::text AS revision FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND member_id=$2 ORDER BY id',[shop,id])};
  const p=recovery?await one("SELECT id,mall FROM gm_dispatch_profile WHERE id=$1 FOR UPDATE",[b.profile]):await one(`SELECT id,mall,login,pc,profile FROM gm_dispatch_profile
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
+ if(action==='ledgerSync'){
+  check(!actor.hq&&p?.mall==='CPKR'&&String(p.id)===String(b.profile)&&p.login===b.login);
+  return require('./dispatch_ledger').sync(db,g,p,b);
+ }
  const j=p && await one("SELECT * FROM gm_dispatch_job WHERE profile_id=$1 AND state IN ('CHECKING','VERIFY') FOR UPDATE",[p.id]);
  if(j&&!recovery)check(j.member_id===id&&j.shop===shop&&j.mall===p.mall);
  if(['shopCertificate','certificateStatus','expenseNumber'].includes(action)){

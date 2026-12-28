@@ -50,6 +50,63 @@
  function set(patch){expanded.clear();list.scrollTop=0;Object.assign(query,{page:1},patch);load()}
  if(hq){const manage=el(header,'a','담당자 관리');manage.href='./dispatch_admin.html'}
  button(header,'새로고침',()=>load());
+ const ledger=el(box,'details'),caption=el(ledger,'summary','결제 원장 · 쿠페이머니 / 계좌이체 / 카드');
+ const tools=el(ledger,'div','','row'),account=el(tools,'select'),method=el(tools,'select'),term=el(tools,'input');
+ account.setAttribute('aria-label','샵 · 담당자 · 쿠팡 ID');method.setAttribute('aria-label','결제수단');
+ term.placeholder='발주번호 · 주문번호 · 쿠팡 주문번호';term.style.width='260px';term.type='search';
+ const methods={'':'전체 수단',MONEY:'쿠페이머니',TRANSFER:'계좌이체',CARD:'카드'};
+ for(const [v,label] of Object.entries(methods))el(method,'option',label).value=v;
+ let pg=1,seq=0;
+ const refreshLedger=()=>{pg=1;loadLedger()};
+ button(tools,'원장 조회',refreshLedger);
+ const msg=el(ledger,'small'),stats=el(ledger,'div','','row'),history=el(ledger,'div','','scroll'),nav=el(ledger,'div','','row');
+ if(!hq){
+  const sync=button(tools,'쿠팡 내역 동기화',()=>{});
+  sync.id='gm-ledger-sync';
+  sync.onclick=()=>{msg.textContent='발주 도우미에서 확인 중입니다. 응답이 없으면 도우미를 업데이트하세요.'};
+  window.addEventListener('gm-ledger-result',e=>{if(active){msg.textContent=String(e.detail);refreshLedger()}});
+  el(ledger,'small','전용 Chrome에서 쿠페이 사용내역을 열고 동기화하세요. 화면에 조회된 기간만 반영합니다.');
+ }
+ el(ledger,'small',' 계좌에서 머니로 같은 시각·금액이 이동한 건은 충전 후보로 표시하고 순지출에서 제외합니다. 잔액은 쿠페이머니 기준입니다.');
+ 
+ async function loadLedger(){
+  if(!active||!ledger.open)return;
+  const rev=++seq;
+  stats.replaceChildren();history.replaceChildren();nav.replaceChildren();
+  try{
+   const r=await fetch('/api/dispatch/'+(hq?'hqLedger':'ledger'),{method:'POST',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({wallet:account.value,method:method.value,q:term.value,page:pg})});
+   if(!r.ok)throw Error();
+   const data=await r.json();if(rev!==seq||!active)return;
+   account.replaceChildren();
+   for(const a of data.accounts)el(account,'option',[a.shop,a.member_id,a.login].join(' · ')).value=a.id;
+   const w=data.accounts.find(x=>x.id===data.wallet);
+   if(!w){el(stats,'span','동기화된 계정이 없습니다.');return}
+   account.value=w.id;
+   const {opening,movement,gaps}=data.money;
+   el(stats,'b','최근 쿠페이 잔액 '+won(w.balance));
+   if(opening!=null){
+    const expected=Number(opening)+Number(movement);
+    el(stats,'span','기초 '+won(opening)+' · 증감 '+won(movement)+' · 계산 '+won(expected));
+    const good=!Number(gaps)&&expected===Number(w.balance);
+    el(stats,'b',good?'잔액 일치':'거래 누락 또는 잔액 차이 확인',good?'yes':'danger');
+   }else el(stats,'span','대조할 머니 거래 없음');
+   el(stats,'small',w.checked+' 기준');
+   const body=table(history,'일시 (한국)|수단|거래|입출금|거래 후 잔액|발주번호|발주 ID|주문번호|쿠팡 주문번호|출처');
+   const labels={TOPUP:'충전',PAY:'결제',REFUND:'환불',CANCEL:'취소',WITHDRAW:'인출'};
+   for(const x of data.rows){
+    const tr=el(body,'tr');
+    for(const v of [x.stamp,methods[x.method],x.funding?'충전 이체 후보':labels[x.kind],won(x.delta),x.remaining==null?'—':won(x.remaining),x.auto_order_no,x.job,x.order_no,x.vendor,x.source])el(tr,'td',v??'—');
+   }
+   const first=data.rows[0];
+   el(nav,'b',(first?.total||0)+'건 · 순지출 '+won(first?.net||0));
+   button(nav,'이전',()=>{pg--;loadLedger()}).disabled=pg<=1;
+   el(nav,'span',pg+'쪽');
+   button(nav,'다음',()=>{pg++;loadLedger()}).disabled=pg*100>=Number(first?.total||0);
+  }catch{if(rev===seq){account.replaceChildren();el(stats,'span','원장 조회 실패 · 로그인 및 연결을 확인하세요.','danger')}}
+ }
+ account.onchange=method.onchange=refreshLedger;
+ term.onkeydown=e=>{if(e.key==='Enter')refreshLedger()};
+ ledger.ontoggle=refreshLedger;
  const dates=row(),choices=[],states=row(),alerts=row();
  const month=el(dates,'input');month.type='month';month.hidden=true;month.setAttribute('aria-label','조회 월');
  const today=()=>new Date(Date.now()+32400000).toISOString().slice(0,7);
@@ -199,7 +256,7 @@
    list.replaceChildren();people.replaceChildren();info.textContent='';summary.textContent='접속 확인 필요';
   }finally{if(id===ticket)running=false}
  }
- function stop(){active=false;ticket++;host.hidden=true;running=false;list.replaceChildren();people.replaceChildren();expanded.clear()}
+ function stop(){active=false;seq++;account.replaceChildren();history.replaceChildren();stats.replaceChildren();nav.replaceChildren();msg.textContent='';term.value='';ledger.open=false;ticket++;host.hidden=true;running=false;list.replaceChildren();people.replaceChildren();expanded.clear()}
  if(hq)load();
  else{
   window.addEventListener('gm-board-ready',()=>{host.hidden=false;active=true;load()});

@@ -334,6 +334,9 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/171_dispatch_payment.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/209_dispatch_transfer.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/172_dispatch_session.sql'),'utf8'));
+  try{
+   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/219_dispatch_ledger.sql'),'utf8'));
+  }catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('[dispatch] ledger setup failed',e.code);}
   const wakeDispatch=require('./auto-order/services/dispatch_auto').start(pool);
   app.locals.wakeDispatch=wakeDispatch;
   try{

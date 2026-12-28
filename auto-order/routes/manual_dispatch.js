@@ -26,6 +26,10 @@ router.post('/:action',async(req,res)=>{
    const {rows}=await pool.query("SELECT shop,state FROM gm_cancel_delegation ORDER BY shop");
    return res.json({ok:true,shops:rows});
   }
+  if(action==='hqLedger'){
+   check(valid(req));
+   return res.json(await require('../services/dispatch_ledger').read(pool,null,b));
+  }
   if(action==='hqBoard'){
    check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
    return res.json(await require('../services/dispatch_board')(pool,null,b));
