@@ -1,5 +1,5 @@
 'use strict';
-importScripts('shipment.js','multi.js','expense.js','direct.js','prepare.js','checkout.js','recovery.js','offer_rules.js','offer_scan.js');
+importScripts('ledger.js','shipment.js','multi.js','expense.js','direct.js','prepare.js','checkout.js','recovery.js','offer_rules.js','offer_scan.js');
 const site='https://biz.glomart.kr';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 let pending=Promise.resolve();
@@ -171,15 +171,23 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
    const marker=(await chrome.storage.local.get(key))[key];
    const tabs=await previewCheckouts();
    if(tabs.length&&!marker){await show('다른 주문서가 열려 있어 재시도 대기 중');return {wait:true};}
-   if(marker&&(marker!=='checkout'||tabs.length!==1)){await show('기존 준비 이력 확인 필요 · 재실행 차단');return {};}
+   const retry=['applied','checkout'].includes(marker)&&!tabs.length;
+   if(retry&&!msg.repeatEdit){await show('배송지 수정 시험 재시작 가능 · 결제 금지');return {canRepeat:true};}
+   if(msg.repeatEdit&&!retry)throw Error();
+   const applyAddress=msg.applyAddress===true;
+   if(applyAddress&&(!['ready','checkout'].includes(marker)||tabs.length!==1))throw Error();
+   if(marker==='ready'&&!applyAddress&&tabs.length===1){
+    await show('시험 입력 이력 있음 · 배송지 저장 및 선택 미확인');return {canApply:true};
+   }
+   if(marker&&!retry&&(!applyAddress&&marker!=='checkout'||tabs.length!==1)){await show('기존 준비 이력 확인 필요 · 재실행 차단');return {};}
    const args={...preview,profile:p.id,login:p.login,reserved:true};
    stage='상품·배송지 확인';
    const v=await api('prepareNext',args);
-   const target={job:{order_no:preview.order,id:'preview-'+v.work},items:[v.item],delivery:v.delivery,saleAmount:preview.amount,preview:true,moneyReview:true};
+   const target={job:{order_no:preview.order,id:'preview-'+v.work},items:[v.item],delivery:v.delivery,saleAmount:preview.amount,preview:true,moneyReview:true,applyAddress:applyAddress||retry,editExisting:retry};
    await show('구매 내역 대조 중');
-   const result=marker?await resumePreview(center,p,j,api,args,v,target,tabs[0],view.shop):
+   const result=marker&&!retry?await resumePreview(center,p,j,api,args,v,target,tabs[0],view.shop):
     await previewPair(center,p,j,[view,target],api,args,v,key);
-   if(result.ready)await chrome.storage.local.set({[key]:'ready'});
+   if(result.ready)await chrome.storage.local.set({[key]:result.applied?'applied':'ready'});
    await show(result.note);return result;
   }).then(respond,async err=>{await inject(sender.tab.id,displayReview,'예약 주문 · '+stage+' 실패 · '+(err?.refusal?.status||'결제 금지')).catch(()=>{});respond({});});
   return true;
@@ -582,7 +590,7 @@ async function resumePreview(center,p,j,api,args,v,target,tab,shop){
   await fresh();
   await chrome.tabs.update(id,{active:true});await delay(600);
   const result=await finishDirect(center,id,p,{...target,shop,pairPreview:true,registered},amount,fresh,true,quote.cost);
-  return result?.ready?{ready:true,note:'기존 주문서 입력 확인 · 결제 금지 · 미결제'}:{note:'주문서 입력 중단 · 결제 안 함'};
+  return result?.ready?{ready:true,applied:!!result.applied,note:result.applied?'주문서 배송지 적용 대조 완료 · 결제 금지':'시험 입력만 완료 · 배송지 저장 및 선택 안 함'}:{note:'주문서 입력 중단 · 결제 안 함'};
  }catch{return {note:step+' 확인 필요 · 결제 금지'};}
 }
 async function absentFromOrders(p,vendor,name,option,audit){
@@ -640,7 +648,7 @@ async function previewPair(center,p,j,jobs,api,args,reservation,resumeKey=null){
    const slot=(await chrome.storage.session.get(slotKey))[slotKey];
    if(!slot||slot.profile!==profileKey(p)||slot.id!==id)throw Error();
    const t=await chrome.tabs.get(id),key='receipt:'+id;
-   if(t.active!==foreground||t.pendingUrl||t.discarded||t.pinned||t.status!=='complete'||(await chrome.storage.session.get(key))[key])throw Error();
+   if(t.active!==foreground||t.pendingUrl||t.discarded||t.pinned||t.status!=='complete'||(await chrome.storage.session.get(key))[key])throw Error('작업 탭 변경');
    return t;
   };
   for(const {job,spec,line} of lines){
@@ -709,14 +717,22 @@ async function previewPair(center,p,j,jobs,api,args,reservation,resumeKey=null){
    if((await quote()).cost!==q.cost||(await chrome.tabs.query({url:'https://checkout.coupang.com/*'})).length)throw Error();
    if(resumeKey){
     await stable();
-    if((await chrome.storage.local.get(resumeKey))[resumeKey])throw Error();
+    const prior=(await chrome.storage.local.get(resumeKey))[resumeKey];if(job.editExisting?!['applied','checkout'].includes(prior):!!prior)throw Error();
     await chrome.storage.local.set({[resumeKey]:'checkout'});
    }
    await inject(id,checkoutStep,spec,'open',p.login,true).catch(()=>null);
    await loaded(id);
    const url=(await owned()).url;
    const fresh=async()=>{
-    await stable();
+    if(job.editExisting){
+     for(let n=0;n<30;n++){
+      const t=await chrome.tabs.get(id);
+      if(t.pendingUrl||t.url!==url||t.active!==foreground)throw Error('주문서 변경');
+      if(t.status==='complete')break;
+      await delay(200);
+     }
+    }
+    await stable().catch(()=>{throw Error('배정 변경')});
     const tabs=await chrome.tabs.query({url:'https://checkout.coupang.com/*'});
     if(tabs.length!==1||tabs[0].id!==id||!url.startsWith('https://checkout.coupang.com/direct/checkout/')||(await owned()).url!==url)throw Error();
    };
@@ -735,6 +751,7 @@ async function previewPair(center,p,j,jobs,api,args,reservation,resumeKey=null){
    if(!foreground){await chrome.tabs.update(id,{active:true});foreground=true;await delay(600);await fresh();}
    const result=await finishDirect(center,id,p,{...job,shop:first.shop,pairPreview:true,registered},amount,fresh,true,q.cost);
    if(!result?.ready)return {note:phase+' · 결과 확인 필요 · 자동 결제 없음'};
+   if(job.editExisting&&result.applied)return {ready:true,applied:true,note:'기존 배송지 수정 및 주문서 확인 완료 · 미결제'};
    previous={url,spec:result.spec};
   }
   if(resumeKey)return {ready:true,note:'주문서 입력 확인 · 결제 금지 · 미결제'};

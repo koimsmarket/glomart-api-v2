@@ -75,7 +75,7 @@ test('slow center login resumes once when the work area appears',async()=>{
  const work={childElementCount:0};
  const c=vm.createContext({location:{hash:'#recover',search:'?profile=1'},
   MutationObserver:class{constructor(fn){change=fn}observe(){}disconnect(){}},
-  window:{addEventListener(){}},document:{getElementById:id=>id==="work"?work:{setAttribute(){}},documentElement:{setAttribute(){}},body:{prepend(){}}},
+  window:{addEventListener(){}},document:{addEventListener(){},getElementById:id=>id==="work"?work:{setAttribute(){}},documentElement:{setAttribute(){}},body:{prepend(){}}},
   chrome:{runtime:{sendMessage:async()=>({login:++calls===1})}}});
  vm.runInContext(source('bridge'),c);
  await new Promise(setImmediate);

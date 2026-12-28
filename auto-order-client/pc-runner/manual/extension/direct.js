@@ -150,6 +150,88 @@ async function moneyOnly(cartUrl){
    !r.closest('button,a,[role=button]')&&!/원터치\s*결제/.test(document.body.innerText))r.click();
  return {note:r.checked?'쿠페이머니 선택됨':r.disabled?'쿠페이머니 비활성':'쿠페이머니 미선택'};
 }
+function selectSavedRecipient(d,select){
+ if(location.origin!=='https://id.coupang.com'||location.pathname!=='/addressbook/picker'||!d.checkout||new URL(location.href).searchParams.getAll('checkoutId').join(',')!==d.checkout)return {};
+ const clean=s=>String(s||'').replace(/[\s,()-]/g,'').replace(/^경기(?!도)/,'경기도');
+ const buttons=[...document.querySelectorAll('button,[role=button]')].filter(b=>b.innerText.trim()==='선택'&&b.getClientRects().length&&!b.disabled);
+ const candidates=[];
+ for(const b of buttons){
+  let row=b.parentElement,active=false;
+  while(row&&row!==document.body&&buttons.filter(v=>row.contains(v)).length===1){
+   const css=getComputedStyle(row);
+   const seq=new URL(location.href).searchParams.get('pickSeq');
+   if(seq&&[...row.attributes].some(a=>a.value===seq))active=true;
+   if([css.boxShadow,css.outlineColor,getComputedStyle(row,'::after').borderColor,getComputedStyle(row,'::before').borderColor].some(color=>{
+    const channels=color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    return channels&&Number(channels[3])>Number(channels[1])+100;
+   }))active=true;
+   const rgb=css.borderTopColor.match(/\d+/g)?.map(Number);
+   if(row.matches('[aria-selected=true],[aria-current=true]')||parseFloat(css.borderTopWidth)>=1&&rgb&&rgb[2]>rgb[0]+70)active=true;
+   const text=clean(row.innerText).replace('경기용인시','경기도용인시');
+   const addr=clean(d.receiver_address1)+clean(d.receiver_address2);
+   if(text.includes('수정')&&text.includes('문앞')&&text.includes(clean(d.receiver_name)+addr+clean(d.phone)+'문앞')){
+    if(!candidates.some(c=>c.b===b))candidates.push({b,active,row});
+   }
+   row=row.parentElement;
+  }
+  const match=candidates.find(c=>c.b===b);if(match)match.active=active;
+ }
+ let candidate=candidates.length===1?candidates[0]:null;
+ if(candidates.length===2&&buttons.length===2&&candidates.filter(c=>c.active).length===1)
+  candidate=candidates.find(c=>!c.active);
+ // Equivalent visible destinations after a save can both be unhighlighted.
+ const expected=clean(d.receiver_name)+clean(d.receiver_address1)+clean(d.receiver_address2)+clean(d.phone)+'문앞';
+ if(!candidate&&buttons.length===2&&candidates.length===2&&d.receiver_name&&d.receiver_address1&&d.receiver_address2&&
+    /^01[0-9]{8,9}$/.test(clean(d.phone))&&candidates.every(c=>!c.active&&clean(c.row.innerText).replace('경기용인시','경기도용인시').replace('수정','').replace('선택','')===expected))
+  candidate=candidates[0];
+ if(select==='edit'){
+  const row=candidate?.row;
+  if(!row||clean(row.innerText).replace('경기용인시','경기도용인시').replace('수정','').replace('선택','')!==expected)return {};
+  const edits=[...row.querySelectorAll('button')].filter(x=>x.innerText.trim()==='수정'&&x.getClientRects().length&&!x.disabled);
+  if(edits.length!==1)return {};
+  candidate={b:edits[0]};
+ }
+ const btn=candidate?.b,form=btn?.form||btn?.closest('form');
+ const pickerForm=form&&new URL(form.action||location.href,location.href);
+ if(select&&btn&&btn.tagName==='BUTTON'&&!btn.hasAttribute('formaction')&&btn.getAttribute('aria-disabled')!=='true'&&
+   (!form||btn.type==='button'||(pickerForm.origin===location.origin&&pickerForm.pathname.startsWith('/addressbook/')&&(!form.target||form.target==='_self')))){
+  candidate.b.click();if(select==='edit')return {opened:true};return {matches:candidates.length,selected:true};
+ }
+ return {matches:candidates.length,buttons:buttons.length,reason:candidate?[btn.tagName,btn.type,pickerForm?.origin===location.origin,pickerForm?.pathname.startsWith('/addressbook/')].join('/'):candidates.map(c=>clean(c.row.innerText).replace('경기용인시','경기도용인시').length-expected.length).join('/'),active:candidates.filter(c=>c.active).length};
+}
+function saveRecipient(d){
+ const params=new URL(location.href).searchParams;
+ if(location.origin!=='https://id.coupang.com'||(d.editId?(!/^\d+$/.test(d.editId)||location.pathname!=='/addressbook/'+d.editId+'/edit'):location.pathname!=='/addressbook/new')||!d.checkout||
+  params.getAll('checkoutId').join(',')!==d.checkout||params.getAll('addressSnapshotId').some(Boolean)||params.getAll('addressId').some(v=>v&&v!==d.editId))return {error:'배송지 추가 경로'};
+ const clean=s=>String(s||'').replace(/[\s,()-]/g,'');
+ const find=s=>document.querySelector(s)?.value;
+ const boxes=[...document.querySelectorAll('input[type=checkbox],[role=checkbox]')];
+ const text=clean(document.body.innerText);
+ if(!text.includes('기본배송지')||!boxes.length||boxes.some(el=>el.checked||el.indeterminate||el.getAttribute('aria-checked')==='true'))return {error:'기본 배송지 미선택'};
+ const phone=clean(find('#addressBookCellphone,#addressbookCellphone,input[name=recipientCellphone]')).replace(/^82/,'').replace(/^0/,'');
+ if(!phone||phone!==clean(d.phone).replace(/^0/,'')||clean(find('#addressBookRecipient,#addressbookRecipient,input[name=recipientName]'))!==clean(d.receiver_name))return {error:'수령인·연락처 대조'};
+ if(clean(find('#addressBookAddressDetail,#addressbookAddressDetail,input[name=addressDetail]'))!==clean(d.receiver_address2)||
+  !text.includes(clean(d.receiver_address1))||!text.includes(d.receiver_zipcode)||!text.includes('문앞'))return {error:'우편번호·배송지·요청사항 대조'};
+ const buttons=[...document.querySelectorAll('button')].filter(b=>b.getClientRects().length&&b.innerText.trim()==='저장'&&!b.disabled&&b.getAttribute('aria-disabled')!=='true');
+ if(buttons.length!==1)return {error:'배송지 저장 버튼'};
+ buttons[0].click();return {sent:true};
+}
+// Compare the shipping address, never the purchaser or the billing address.
+function verifyDelivery(d){
+ if(location.origin!=='https://checkout.coupang.com'||!/^\/direct\/checkout\/\d+\/?$/.test(location.pathname))return {};
+ const text=document.body.innerText;
+ const clean=s=>String(s||'').replace(/[\s,()-]/g,'').replace(/^경기(?!도)/,'경기도');
+ const head=text.split(/배송\s*요청사항/)[0],parts=head.split(/배송지\s*변경/);
+ if(parts.length!==2)return {};
+ const name=clean(d.receiver_name),recipient=clean(parts[0].split('배송지').pop()).replace(/^\|/,'');
+ const address=clean(parts[1].split(/휴대폰|연락처/)[0].replace(/\s+\([^()]*,[^()]*\)\s*$/,'')).replace(/^(최근배송지|기본배송지)/,'').replace(/^경기(?!도)/,'경기도');
+ const phone=String(d.phone||'').replace(/\D/g,'');
+ const expected=clean(d.receiver_address1)+clean(d.receiver_address2);
+ const memo=clean(text.split(/배송\s*요청사항/)[1]?.split(/배송\s*1건/)[0]).replace(/^변경/,'');
+ const ok=name&&phone.length>=9&&expected&&address===expected&&clean(parts[1]).endsWith(phone.slice(-4))&&
+  (recipient===name||recipient===name[0]+'*'.repeat(Math.max(0,name.length-2))+name.at(-1))&&memo==='문앞';
+ return {ok:!!ok,checks:[address===expected,clean(parts[1]).endsWith(phone.slice(-4)),recipient===name||recipient===name[0]+'*'.repeat(Math.max(0,name.length-2))+name.at(-1),memo==='문앞']};
+}
 async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expectedCost,approve){
  const j=first.job,line=first.items[0],key='prepared-'+j.id;
  const show=note=>inject(center,first.preview?displayFollowing:displayWatch,j.order_no+' · '+note);
@@ -207,7 +289,19 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    await check();
   }
   let expenseStatus='';
-  if(first.pairPreview&&money){
+  const current=first.applyAddress&&await inject(id,()=>{
+   const match=location.pathname.match(/^\/direct\/checkout\/(\d+)$/);
+   return {checkout:match?.[1],receipt:document.body.innerText.split(/\n\s*현금영수증\s*\n/)[1]?.slice(0,80).replace(/\s/g,'')};
+  });
+  const resume=first.applyAddress&&first.preview&&first.pairPreview&&reviewOnly&&money&&!first.cart&&
+   (await chrome.scripting.executeScript({target:{tabId:id,allFrames:true},func:()=>location.origin==='https://id.coupang.com'&&['/addressbook/new','/addressbook/picker'].includes(location.pathname)})).some(f=>f.result);
+  if(first.editExisting&&resume)throw Error();
+  const verifyOnly=!first.editExisting&&first.applyAddress&&first.preview&&first.pairPreview&&reviewOnly&&money&&!first.cart&&!resume&&
+   await inject(id,()=>!/(최근|기본)\s*배송지/.test(document.body.innerText.split(/배송\s*요청사항/)[0])&&document.body.innerText.includes('지출증빙'));
+  if(resume||verifyOnly){
+   if(!current.checkout||!current.receipt?.includes(number.slice(0,2)+'******'+number.slice(-2)+'(지출증빙)'))throw Error();
+   expenseStatus='기존 지출증빙 표시 대조';
+  }else if(first.pairPreview&&money){
    step='현금영수증 입력 창';
    if(!(await inject(id,openExpenseForm,j.order_no)).ok)throw Error();
    step='사업자 지출증빙 정보';
@@ -238,12 +332,37 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    for(let n=0;n<24;n++){await delay(350);const f=await frame();if(f?.result===path)return f;}
    throw Error();
   };
+  const apply=first.applyAddress===true&&first.preview&&first.pairPreview&&reviewOnly&&money&&!first.cart&&!!expenseStatus;
+  if(first.applyAddress&&(!apply||first.delivery.entry&&first.delivery.entry.mode!=='open'))throw Error();
   let sub=await frame();
-  if(sub){step='이미 열린 배송지 양식 검토';throw Error();}
+  if(sub&&!resume){step='이미 열린 배송지 양식 검토';throw Error();}
   step='전용 배송지 설정';
   const slot=first.preview||first.pairPreview?null:await deliverySlot(p);
   if(slot&&(!/^[0-9]+$/.test(slot.id)||!slot.tags?.length))throw Error();
-  const path=slot?'/addressbook/'+slot.id+'/edit':'/addressbook/new';
+  const selectApplied=async d=>{
+   step='주문서 수령인·배송지·메모 최종 대조';
+   for(let n=0;n<32;n++){
+    await delay(350);
+    if(!await frame()&&(await inject(id,verifyDelivery,d)).ok){
+     await check();
+     await show(spec.option+' · '+spec.cost+'원 · 배송지 저장·선택 및 주문서 대조 완료 · '+(first.editExisting?'문 앞 · 비밀번호 없이 출입 가능':'문 앞')+' · '+funding+' · '+expenseStatus+' · 결제 금지');
+     return {ready:true,applied:true,spec};
+    }
+   }
+   throw Error();
+  };
+  if(verifyOnly){
+   const result=await inject(id,verifyDelivery,first.delivery);
+   if(!result.ok){step='주문서 검증 '+(result.checks?.map((v,i)=>v?'':['주소','전화','이름','메모'][i]).filter(Boolean).join(' ')||'표시 형식');throw Error();}
+   return await selectApplied(first.delivery);
+  }
+  if(resume&&sub?.result==='/addressbook/picker'){
+   await check();
+   const found=await run(sub,selectSavedRecipient,{...first.delivery,checkout:current.checkout},true);
+   if(!found.selected){step='저장 주소 후보 '+found.matches+' / '+found.buttons+' · 기존 선택 '+found.active+' · 확인 '+found.reason;throw Error();}
+   return await selectApplied(first.delivery);
+  }
+  let editId;let path=slot?'/addressbook/'+slot.id+'/edit':'/addressbook/new';
   let priorTag,nextTag;
   if(!sub){
    step='배송지 변경 화면 열기';
@@ -261,7 +380,20 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
     await delay(250);
    }
    let pick;
-   if(slot){
+   if(first.editExisting){
+    if(!apply)throw Error();
+    step='주문과 일치하는 기존 배송지 수정';
+    pick=await run(sub,selectSavedRecipient,{...first.delivery,checkout:current.checkout},'edit');
+    if(!pick.opened)throw Error();
+    step='기존 배송지 수정 화면';
+    for(let i=0;i<30;i++){
+     await delay(250);
+     const f=await frame();
+     editId=f?.result?.match(/^\/addressbook\/(\d+)\/edit$/)?.[1];
+     if(editId){path=f.result;break;}
+    }
+    if(!editId)throw Error();
+   }else if(slot){
     step='전용 배송지 목록 대조';
     const {phones}=await run(sub,editSlot);
     const tags=await Promise.all(phones.map(phoneTag));
@@ -271,6 +403,10 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
     priorTag=tags[i];nextTag=await phoneTag(first.delivery.phone);
     pick=await run(sub,editSlot,{i,phone:phones[i]});
    }else{
+    if(apply){
+     const before=await run(sub,selectSavedRecipient,{...first.delivery,checkout:current.checkout},false);
+     if(before.matches!==0){step='동일 배송지 중복 저장 방지';throw Error();}
+    }
     step='배송지 추가 버튼';
     pick=await run(sub,addressPicker);
    }
@@ -279,7 +415,8 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    sub=await waitFrame(path);
   }
   await check();
-  step=slot?'전용 배송지 수정':'새 배송지 입력';
+  step=slot||editId?'전용 배송지 수정':'새 배송지 입력';
+  step+=' 경로';
   if((await run(sub,addressPickerCheck,path)).form!==true)throw Error();
   for(let i=0;i<24;i++){
    const ready=await run(sub,()=>({ready:!!document.querySelector('#addressBookRecipient,#addressbookRecipient,input[name="recipientName"]')}));
@@ -295,8 +432,10 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    delivery.receiver_address1=road[1];
    if(!delivery.receiver_address2?.includes(road[2]))delivery.receiver_address2=road[2]+' '+(delivery.receiver_address2||'');
   }
-  const done=await run(sub,prepare,{mall:p.mall,delivery,slotId:slot?.id});
+  step='수정 양식 채우기';
+  const done=resume?{ok:true}:await run(sub,prepare,{mall:p.mall,delivery,slotId:editId||slot?.id});
   if(!done.ok){step=done.message||step;throw Error();}
+  step='입력 후 배정 대조';
   await check();
   if(slot&&!first.pairPreview)await chrome.storage.local.set({[slotKey(p)]:{id:slot.id,tags:[...new Set([priorTag,nextTag])]}});
   if(!first.pairPreview)await chrome.storage.local.set({[key]:'review'});
@@ -305,7 +444,8 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    const door=/^(?:문앞|infrontofthedoor|atthedoor|leav(e|eit)atthedoor)$/i.test(String(first.delivery.delivery_memo||'').replace(/\s/g,''));
    let memo='배송메모 확인 필요';
    if(door){
-    const result=await run(sub,async entry=>{
+    step='배송 요청 팝업';
+    const result=await run(sub,async (entry,apply)=>{
      const picker=()=>[...document.querySelectorAll('iframe')].find(f=>f.getClientRects().length&&f.contentDocument?.location.pathname==='/deliverypreferences/picker')?.contentDocument;
      if(!picker()){
       const all=[...document.querySelectorAll('a[role=button]')].filter(e=>e.getClientRects().length&&[e.title,e.innerText,e.textContent,e.getAttribute('aria-label')].some(v=>v?.replace(/\s/g,'')==='배송요청사항'));
@@ -332,7 +472,16 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
        if(!selected())choice.click();
        await new Promise(r=>setTimeout(r,350));
        if(!selected()||picker()!==doc||!chosen())return {ok:true};
-       if(entry.mode==='open')return {ok:true,access:true};
+       if(entry.mode==='open'){
+        if(apply){
+         const btn=[...doc.querySelectorAll('button')].filter(e=>e.getClientRects().length&&!e.disabled&&e.innerText.replace(/\s/g,'')==='동의하고저장하기');
+         if(btn.length!==1||!selected()||!chosen())return {};
+         btn[0].click();
+         for(let n=0;n<32&&picker();n++)await new Promise(r=>setTimeout(r,200));
+         if(picker())return {};
+        }
+        return {ok:true,access:true};
+       }
        const inputs=[...area.querySelectorAll('input')].filter(x=>/^(text|password|tel)$/.test(x.type)&&x.getClientRects().length&&!x.disabled&&!x.readOnly);
        if(inputs.length!==1||!entry.code)return {ok:true};
        const input=inputs[0],win=doc.defaultView;
@@ -345,13 +494,17 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
       await new Promise(r=>setTimeout(r,150));
      }
      return {};
-    },entry||null);
+    },entry||null,first.applyAddress===true);
+    step='공동현관 검증';
     if(result.ok)memo=result.access?(entry.mode==='open'?'문 앞 · 비밀번호 없이 출입 가능 확인':'문 앞 · 공동현관 입력 확인'):'문 앞 선택 확인 · 공동현관 확인 필요';
    }
    memoNote=' · '+memo;
    if(shop){
-    await check();
-    if(!door||!memo.startsWith('문 앞')||!memo.endsWith('확인')){
+    step='요청사항 저장 후 배정';
+    if(editId)await delay(800);
+    await check().catch(e=>{if(['배정 변경','작업 탭 변경','주문서 변경'].includes(e.message))step+=' '+e.message;throw e;});
+    step='요청사항 입력 결과';
+    if(!door||!memo.startsWith('문 앞')||!memo.endsWith('확인')||memo.includes('확인 필요')){
      await show('배송 요청사항 직접 확인 필요 · 결제 금지');return {ready:false};
     }
     const result=await inject(id,function(order){
@@ -362,9 +515,33 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
     },j.order_no);
     if(!result.ok)throw Error();
    }
+   step='배송지 저장 전 배정';
    if(first.pairPreview){
     await check();
-    await show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · '+expenseStatus+' · 시험 결제 금지');
+    if(apply){
+     step=editId?'기존 배송지 저장':'새 배송지 저장';
+     const saved=await run(sub,saveRecipient,{...delivery,editId,checkout:current.checkout});
+     if(!saved.sent){step=saved.error||step;throw Error();}
+     step='저장 후 배송지 목록 대조';
+     let picked=false;
+     for(let n=0;n<40;n++){
+      await delay(300);
+      const form=await frame();
+      if(!form){picked=true;break;}
+      if(form.result!=='/addressbook/picker')continue;
+      const row=await run(form,selectSavedRecipient,{...delivery,checkout:current.checkout},false);
+      if(row.matches>1&&!editId){step='저장된 배송지 중복';throw Error();}
+      if(row.matches===1||editId&&row.matches===2){
+       await check();
+       const selected=await run(form,selectSavedRecipient,{...delivery,checkout:current.checkout},true);
+       if(!selected.selected)throw Error();
+       picked=true;break;
+      }
+     }
+     if(!picked)throw Error();
+     return await selectApplied(delivery);
+    }
+    await show(spec.option+' · '+spec.cost+'원 · 배송지 양식 입력만 완료 (저장·선택 안 함) · '+memo+' · '+funding+' · '+expenseStatus+' · 시험 결제 금지');
     return {ready:money?funding==='쿠페이머니 선택됨'&&!!expenseStatus:funding==='법인카드 일시불 선택됨',spec};
    }
    if(money){
@@ -385,7 +562,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   if(!first.preview)await bindPaidTab(center,id,p,j,spec.cost);
   if(money)return show('지출증빙 신청 선택 확인 · 배송지 및 결제금액 최종 확인');
   return show(spec.option+' · '+spec.cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료'+memoNote+' · 저장 및 결제 안 함');
- }catch(e){if(first.cart)throw Error(step+' · '+(['작업 탭 변경','배송·증빙 변경','주문서 또는 계정 변경','배정 또는 주문 변경'].includes(e.message)?e.message:'확인 필요'));return show('중지 · '+step+' 확인 필요 · 저장 및 결제 안 함');}
+ }catch(e){if(first.cart)throw Error(step+' · '+(['작업 탭 변경','배송·증빙 변경','주문서 또는 계정 변경','배정 또는 주문 변경'].includes(e.message)?e.message:'확인 필요'));return show('중지 · '+step+' 확인 필요 · 결제 안 함');}
 }
 function addressPickerCheck(path){
  return {form:location.origin==='https://id.coupang.com'&&location.pathname===path};

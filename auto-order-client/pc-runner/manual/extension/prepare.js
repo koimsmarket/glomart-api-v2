@@ -129,7 +129,7 @@ async function prepare(spec){
   if(road&&!road.readOnly&&zip&&!zip.readOnly)pairs.push([road,d.receiver_address1],[zip,d.receiver_zipcode]);
   else{
    const addressText=()=>[form.innerText,road?.value,zip?.value].join(' ');
-   if(newAddress&&(editing||!clean(addressText()).includes(clean(d.receiver_address1)))){
+   if(newAddress&&(!clean(addressText()).includes(clean(d.receiver_address1))||editing&&!addressText().includes(d.receiver_zipcode))){
     const pickButton=(label,root=document)=>{
      const buttons=all('button,[role="button"]',root).filter(b=>[b.innerText,b.getAttribute('aria-label'),b.title,b.textContent].some(v=>clean(v)===clean(label))&&(!(b.type==='submit'&&b.form)||(root!==document&&label==='검색'&&root.location.pathname==='/zipcode/roadname')));
      return buttons.length===1?buttons[0]:null;

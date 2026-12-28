@@ -40,6 +40,20 @@ window.addEventListener('gm-preview-resume',async e=>{
  try{
   const result=await chrome.runtime.sendMessage({previewResume:JSON.parse(e.detail)});
   if(result?.wait)pendingPreviews.delete(e.detail);
+  if(result?.canApply||result?.canRepeat){
+   const repeat=!!result.canRepeat;
+   const payload=JSON.parse(e.detail);
+   const btn=document.createElement('button');
+   btn.type='button';
+   btn.textContent=repeat?payload.order+' · 처음부터 기존 배송지 수정 시험 (결제 금지)':payload.order+' · 배송지와 문 앞 요청 저장 후 주문서에 적용 (기본 배송지 변경 및 결제 없음)';
+   btn.onclick=async event=>{
+    if(!event.isTrusted||btn.disabled)return;
+    btn.disabled=true;
+    const result=await chrome.runtime.sendMessage({previewResume:payload,applyAddress:!repeat,repeatEdit:repeat});
+    btn.textContent=result?.note||'배송지 처리 결과를 확인하세요';
+   };
+   document.body.prepend(btn);
+  }
  }catch{pendingPreviews.delete(e.detail);}
 });
 async function trackHistory(){
@@ -63,3 +77,13 @@ async function trackHistory(){
  }catch{setTimeout(trackHistory,6000)}
 }
 trackHistory();
+
+let syncingLedger=false;
+document.addEventListener('click',async e=>{
+ if(!e.isTrusted||e.composedPath()[0]?.id!=='gm-ledger-sync'||syncingLedger)return;
+ syncingLedger=true;
+ try{
+  const detail=await chrome.runtime.sendMessage({syncLedger:true});
+  window.dispatchEvent(new CustomEvent('gm-ledger-result',{detail}));
+ }finally{syncingLedger=false}
+},true);
