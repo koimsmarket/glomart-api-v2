@@ -29,6 +29,11 @@
     guppy.className='builder-primary-btn';guppy.href='/builder/guppy_translation.html';
     guppy.textContent='Guppy 회원별 번역 ↗';guppy.target='_blank';guppy.rel='noopener';
     p.appendChild(guppy);
+    const evidence=document.createElement('a');
+    evidence.className='builder-primary-btn';
+    evidence.href='/builder/external_evidence.html';
+    evidence.textContent='본사 증빙 관리';
+    p.appendChild(evidence);
     const m=menus.find(m=>m.id===group)||menus[0];
     for(const [id,title] of m.items){
       const el=document.createElement(id[0]==='/'?'a':'button');

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>본사 증빙 관리 | Glomart</title>
+<style>
+body{background:#f3f6fb;color:#152c45;font:15px/1.6 system-ui;margin:0}main{max-width:1250px;margin:auto;padding:24px 14px}
+a{color:#085ba1}h1{font-size:24px;margin:14px 0 4px}section{background:white;padding:16px;border:1px solid #dae2ee;border-radius:12px;overflow:auto}
+form,footer{display:flex;align-items:end;gap:10px;flex-wrap:wrap;margin:16px 0}
+label{display:grid;gap:4px}input,button{font:inherit;border:1px solid #adbed2;background:white;padding:8px;border-radius:6px}button{cursor:pointer;background:#075b9b;color:white;padding:8px 15px}button:disabled{opacity:.45}
+table{border-collapse:collapse;white-space:nowrap;width:100%;font-size:14px}td,th{text-align:left;padding:10px;border-bottom:1px solid #dae2ee}th{background:#eff5fc}td:nth-child(n+7),th:nth-child(n+7){text-align:right}strong{color:#934000}#info{font-weight:600}
+</style>
+<main><a href="/gm_data_builder.html">← 메인 빌더</a>
+<h1>본사 증빙 관리</h1>
+<div>외부상품 · 발급 예정 명의 글로마트 · 전체 샵 통합 <strong>발급 및 국세청 전송 꺼짐</strong></div>
+<form id="filter"><label>주문번호<input name="order" maxlength="64" placeholder="전체 주문"></label>
+<label>판매 샵 코드<input name="shop" maxlength="30" placeholder="전체 샵"></label>
+<button>조회</button><button type="reset">전체 보기</button></form>
+<p id="info" role="status"></p>
+<section><table><thead><tr><th>신청일</th><th>주문번호</th><th>판매 샵</th><th>증빙 신청</th><th>처리 상태</th><th>결제수단</th><th>최초 공급가액</th><th>최초 부가세</th><th>취소 반영액</th><th>잔여액</th></tr></thead><tbody></tbody></table></section>
+<footer><button id="prev">이전</button><span id="page"></span><button id="next">다음</button></footer>
+<small>금액 단위는 원입니다. 취소 반영액은 환불 확정 후 증빙 대상에서 차감한 금액입니다. 부분취소 후 세액은 재확인이 필요합니다.</small></main>
+<script>
+const el=id=>document.getElementById(id),form=el('filter'),body=document.querySelector('tbody');
+const kind={income:'소득공제',expense:'지출증빙',invoice:'세금계산서',none:'미신청'};
+const stage={CASH_REQUEST:'현금영수증 접수',INVOICE_BATCH:'일괄 처리 대기',CANCELLED:'취소 완료',ON_HOLD:'취소 심사 중',WAIT_REFUND:'환불 대기',WAIT_PAYMENT:'입금 대기',CHECK_OBLIGATION:'의무발급 검토',WAIT_CONFIRM:'구매확정 대기',CHECK_TAX_SPLIT:'세액 확인',REVIEW:'확인 필요'};
+let page=1,seq=0,params=new URLSearchParams();
+const money=v=>v==null?'—':Number(v).toLocaleString('ko-KR');
+async function load(n){
+  const id=++seq;
+  el('prev').disabled=el('next').disabled=true;el('info').textContent='조회 중…';body.replaceChildren();el('page').textContent='';
+  params.set('page',n);
+  try{
+    const r=await fetch('/api/gm/builder/external-evidence?'+params,{cache:'no-store'});
+    if(!r.ok)throw Error(r.status===401?'빌더 관리자 인증이 필요합니다.':'증빙 내역을 조회하지 못했습니다.');
+    const data=await r.json();if(seq!==id)return;
+    el('info').textContent='전체 '+money(data.total)+'건 · 현금영수증 접수 '+money(data.cash)+'건 · 세금계산서 일괄 처리 대기 '+money(data.invoices)+'건 · 취소 완료 '+money(data.cancelled)+'건';
+    for(const x of data.items){
+      const tr=body.insertRow();
+      for(const v of [new Date(x.created_at).toLocaleDateString('ko-KR',{timeZone:'Asia/Seoul'}),x.order_no,x.shop||(x.state==='pending'?'배정 중':'미배정'),kind[x.kind],stage[x.stage]||'확인 필요',x.payment_method,money(x.supply_amount),money(x.vat_amount),money(x.reversed),money(x.remaining)])tr.insertCell().textContent=v||'—';
+    }
+    page=n;el('page').textContent=n+' / '+Math.max(1,Math.ceil(data.total/100));
+    el('prev').disabled=n===1;el('next').disabled=n*100>=data.total;
+  }catch(e){if(seq===id)el('info').textContent=e.message;}
+}
+form.onsubmit=e=>{e.preventDefault();params=new URLSearchParams(new FormData(form));load(1)};
+form.onreset=()=>{params=new URLSearchParams();load(1)};
+el('prev').onclick=()=>load(page-1);el('next').onclick=()=>load(page+1);load(1);
+</script></html>

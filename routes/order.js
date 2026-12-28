@@ -882,6 +882,7 @@ router.post('/api/gm/order/gpay/prepare',async(req,res)=>{
       await client.query('ROLLBACK');return res.status(409).json({ok:false,code:'GPAY_RECOVERY_SNAPSHOT_INVALID'});
     }
     const safeSnapshot=JSON.parse(JSON.stringify(snapshot));
+    delete safeSnapshot.evidence;
     safeSnapshot.order_no=orderNo;safeSnapshot.gm_order_no=orderNo;
     delete safeSnapshot.gpay_payment_key;delete safeSnapshot.gpay_tx_id;
     const snapshotJson=JSON.stringify(safeSnapshot);
@@ -916,11 +917,14 @@ router.post('/api/gm/order/gpay/prepare',async(req,res)=>{
           await client.query('DELETE FROM public.gm_delivery_entry WHERE order_no=$1',[orderNo]);
       }else await require('../services/order_entry').save(client,orderNo,snapshot,b.entry);
     }
+    prepareStage='EXTERNAL_EVIDENCE';
+    await require('../services/external_evidence').save(client,orderNo,'external',b.evidence,false);
     prepareStage='DB_COMMIT';await client.query('COMMIT');
     console.info('[GM_GPAY_V080] ORDER_PREPARED',{order_no:orderNo,replay:!!existing.rowCount,payment_committed:false});
     return res.json({ok:true,order_no:orderNo,tx_id:txId,idempotency_key:txId,
       settlement:amounts,payment_committed:false,ready_for_payment:true});
   }catch(e){if(client)await client.query('ROLLBACK').catch(()=>{});
+    if(e.message==='INVALID_EXTERNAL_EVIDENCE')return res.status(400).json({ok:false,code:e.message});
     console.error('[GM_GPAY_V099] PREPARE_FAILED',JSON.stringify({
       stage:prepareStage,pg_code:String(e&&e.code||''),constraint:String(e&&e.constraint||''),
       table:String(e&&e.table||''),error_name:String(e&&e.name||'Error')
@@ -1175,6 +1179,9 @@ async function gmOrderCreateHandler(req, res) {
     }
 
     const orderAction = await upsertOrder(client, orderRow);
+    const evidence=require('../services/external_evidence');
+    if(gmGpayVerification.applicable)await evidence.finalize(client,orderRow.order_no);
+    else await evidence.save(client,orderRow.order_no,orderMode,raw.evidence,true);
     if(!gmGpayVerification.applicable && raw.entry)await require('../services/order_entry').save(client,orderRow.order_no,orderRow,raw.entry);
     const itemResult = await replaceOrderItems(client, orderRow, inputItems);
     const taxTotals = await updateOrderTaxTotals(client, orderRow.order_no);
@@ -1262,6 +1269,7 @@ async function gmOrderCreateHandler(req, res) {
     }
   }catch(e){
     await client.query('ROLLBACK').catch(()=>{});
+    if(!gpayRemoteVerified&&e.message==='INVALID_EXTERNAL_EVIDENCE')return fail(res,400,e.message);
     if(gpayRemoteVerified){
       try{
         if(!gpaySagaTxId){
