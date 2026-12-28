@@ -1,6 +1,6 @@
 'use strict';
 const crypto=require('node:crypto');
-const {render}=require('./dispatch_push_text');
+const {render,labels}=require('./dispatch_push_text');
 const {grant}=require('./manual_dispatch');
 async function recipients(pool,shop,self=null){
  const {rows}=await pool.query(`SELECT g.member_id,g.kind,g.shop,m.language_code FROM gm_dispatch_grant g
@@ -28,13 +28,14 @@ async function send(payload){
  if(!res.ok)throw Error('bridge');
  const result=await res.json();
  if(!result.ok||!(Number(result.sent)>0))throw Error('no delivery');
- return Number(result.sent);
+ return {sent:Number(result.sent),languages:result.languages};
 }
 function packet(row,target,probe=false){
  const event_type='DISPATCH_'+(probe?'TEST_':'')+row.kind.toUpperCase();
  const member_id=target.member_id;
  const message_no='GP'+crypto.createHash('sha256').update(JSON.stringify([event_type,String(row.id),member_id])).digest('hex').slice(0,30);
- return {member_id,message_no,event_type,request_id:Number(row.id),...render(target.language_code,row.kind,row.shop,probe)};
+ const variants=Object.fromEntries(Object.keys(labels).map(lang=>[lang,render(lang,row.kind,row.shop,probe)]));
+ return {member_id,message_no,event_type,variants,request_id:Number(row.id),...render(target.language_code,row.kind,row.shop,probe)};
 }
 async function processRow(pool,row,deliver){
  const {rows:[order]}=await pool.query(`SELECT coalesce(t.shop,'AG000001') shop,g.customer_status,
@@ -85,8 +86,8 @@ async function probe(pool,member,deliver=send){
  const results=[];
  for(const kind of ['paid','cancel']){
   const p=packet({id:Date.now(),kind,shop},targets[0],true);
-  const sent=await deliver(p);
-  results.push({kind,sent,lang:p.source_lang});
+  const ack=await deliver(p);
+  results.push({kind,sent:ack.sent||ack,lang:ack.languages?.join(', ')||p.source_lang});
  }
  return {ok:true,roles:targets[0].roles,results};
 }

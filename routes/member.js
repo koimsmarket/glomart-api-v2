@@ -471,6 +471,8 @@ router.post(['/api/gm/member/device/upsert','/api/member/device/upsert'], async 
       failure_count,last_seen_at,created_at,updated_at
     ) VALUES ($1,$2,$3,$4,$5,'ACTIVE',0,NOW(),NOW(),NOW())
     ON CONFLICT (fcm_token) DO UPDATE SET
+      gm_lang=CASE WHEN gm_member_device.member_id=EXCLUDED.member_id THEN gm_member_device.gm_lang END,
+      push_install_hash=CASE WHEN gm_member_device.member_id=EXCLUDED.member_id THEN gm_member_device.push_install_hash END,
       member_id=EXCLUDED.member_id,
       device_type=COALESCE(NULLIF(EXCLUDED.device_type,''),gm_member_device.device_type),
       device_lang=COALESCE(NULLIF(EXCLUDED.device_lang,''),gm_member_device.device_lang),
@@ -480,7 +482,7 @@ router.post(['/api/gm/member/device/upsert','/api/member/device/upsert'], async 
       last_error_code='',
       last_seen_at=NOW(),
       updated_at=NOW()
-    RETURNING *`,[memberId,fcmToken,deviceType,deviceLang||null,pushEnabled]);
+    RETURNING member_id,device_type,device_lang,push_enabled,token_status,last_seen_at`,[memberId,fcmToken,deviceType,deviceLang||null,pushEnabled]);
     res.json({ok:true,device:r.rows[0]});
   }catch(e){
     console.error('[GM_MEMBER_DEVICE_UPSERT_ERROR]',{code:e&&e.code,message:e&&e.message});
