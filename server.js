@@ -342,6 +342,10 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
    await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/174_cancel_delegation.sql'),'utf8'));
    require('./auto-order/services/cancel_delegation').start(pool);
   }catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('[dispatch] live setup failed',e.code);}
+  try{
+   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/211_dispatch_push.sql'),'utf8'));
+   require('./auto-order/services/dispatch_push').start(pool);
+  }catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('[dispatch] push setup failed',e.code);}
   console.log('[dispatch] 172 ready');
   try {
     const count = await require('./auto-order/services/dispatch_preparing')(db);

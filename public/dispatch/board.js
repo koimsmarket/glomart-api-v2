@@ -52,6 +52,19 @@
  const prev=button(pages,'이전',()=>set({page:query.page-1})),page=el(pages,'span'),next=button(pages,'다음',()=>set({page:query.page+1}));
  const live=el(box,'details');live.open=true;
  const summary=el(live,'summary'),people=el(live,'div','','scroll');
+ if(!hq){
+  const probe=button(live,'내 휴대폰 주문·취소 시험 알림',async()=>{
+   probe.disabled=true;status.textContent='시험 알림 전송 중';
+   try{
+    const response=await fetch('/api/dispatch/pushProbe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({test:true}),redirect:'error'});
+    const d=await response.json();
+    status.textContent=d.ok?'본사 + 더존샵 · '+d.results.map(r=>(r.kind==='paid'?'주문':'취소')+' '+r.sent+'대 ('+r.lang+')').join(' · ')+' 전송 접수':'권한 또는 1분 재시도 간격을 확인하세요.';
+   }catch{status.textContent='전송 결과 확인 필요'}finally{probe.disabled=false}
+  });
+  const status=el(live,'small');probe.hidden=true;
+  window.addEventListener('gm-board-ready',e=>{probe.hidden=e.detail!=='derzon'});
+  window.addEventListener('gm-board-stop',()=>{probe.hidden=true;status.textContent=''});
+ }
  el(live,'small','로그인은 유효한 발주 세션, 화면은 실행센터 실시간 연결, 실행기는 90초 이내 통신 기준입니다. 쿠팡 로그인 여부는 별도입니다.');
  const name=x=>x==='AG000001'?'더존샵 · '+x:x||'—';
  const won=x=>x==null?'—':Number(x).toLocaleString('ko-KR')+'원';

@@ -122,6 +122,10 @@ router.post('/:action',async(req,res)=>{
     return !!ok.rows.length;
    },b.probe===true&&s.id==='derzon'&&shop==='AG000001');
   }
+  if(action==='pushProbe'){
+   check(s.id==='derzon'&&b.test===true);
+   return res.json(await require('../services/dispatch_push').probe(pool,s.id));
+  }
   if(action==='identity')return res.json({ok:true,id:s.id,hq:false,operator:true});
   db=await pool.connect();
   await db.query('BEGIN');

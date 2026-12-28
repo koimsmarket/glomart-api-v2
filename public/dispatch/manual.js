@@ -69,7 +69,7 @@ async function refresh(action,body){
    $('work').prepend(note);
    }
   }
-  if(!selected){orderList(view.shop);window.dispatchEvent(new Event('gm-board-ready'));}
+  if(!selected){orderList(view.shop);window.dispatchEvent(new CustomEvent('gm-board-ready',{detail:me.id}));}
   window.dispatchLive?.start();
   $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다. 내 배정 주문에서 대금 부담 확정 여부를 확인하세요.':'';
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
