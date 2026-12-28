@@ -137,6 +137,10 @@ async function applyExpense(order){
  }
  const buttons=[...doc.querySelectorAll('button')].filter(b=>b.innerText.trim()==='선택완료'&&!b.disabled&&b.getClientRects().length);
  if(!ready()||buttons.length!==1)return {note:'지출증빙 선택완료 버튼'};
+ // Wait for the receipt frame to finish re-rendering after consent.
+ await wait();
+ if(!ready()||checks.some(c=>!c.checked)||buttons[0].isConnected===false||buttons[0].disabled)return {note:'지출증빙 양식 변경'};
+ buttons[0].focus?.();
  buttons[0].click();
  for(let n=0;n<16;n++){
   await wait();

@@ -248,8 +248,9 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    sub=await waitFrame('/addressbook/picker');
   }
   if(sub.result==='/addressbook/picker'){
-   step='배송지 목록 확인';
+   step='배송지 목록 열기 전 주문 대조';
    await check();
+   step='배송지 목록 로딩';
    for(let i=0;i<24;i++){
     const ready=await run(sub,()=>({ready:Array.from(document.querySelectorAll('button,a,[role="button"]')).some(b=>b.innerText?.includes('배송지 추가'))}));
     if(ready.ready)break;
@@ -265,7 +266,10 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
     const i=matches[0];
     priorTag=tags[i];nextTag=await phoneTag(first.delivery.phone);
     pick=await run(sub,editSlot,{i,phone:phones[i]});
-   }else pick=await run(sub,addressPicker);
+   }else{
+    step='배송지 추가 버튼';
+    pick=await run(sub,addressPicker);
+   }
    if(!pick.opened){step=pick.error||step;throw Error();}
    step=slot?'전용 배송지 고유번호':'새 배송지 화면 연결';
    sub=await waitFrame(path);
@@ -377,7 +381,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   if(!first.preview)await bindPaidTab(center,id,p,j,spec.cost);
   if(money)return show('지출증빙 신청 선택 확인 · 배송지 및 결제금액 최종 확인');
   return show(spec.option+' · '+spec.cost.toLocaleString('ko-KR')+'원 · 배송지 입력 완료'+memoNote+' · 저장 및 결제 안 함');
- }catch{if(first.cart)throw Error(step+' 확인 필요');return show('중지 · '+step+' 확인 필요 · 저장 및 결제 안 함');}
+ }catch(e){if(first.cart)throw Error(step+' · '+(['작업 탭 변경','배송·증빙 변경','주문서 또는 계정 변경','배정 또는 주문 변경'].includes(e.message)?e.message:'확인 필요'));return show('중지 · '+step+' 확인 필요 · 저장 및 결제 안 함');}
 }
 function addressPickerCheck(path){
  return {form:location.origin==='https://id.coupang.com'&&location.pathname===path};

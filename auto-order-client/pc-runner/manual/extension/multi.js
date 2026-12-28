@@ -147,12 +147,17 @@ async function multiCheckout(center,id,p,order,lines,url,cost,owned){
 async function multiRun(center,p,order,guard,progress,clearTest=false){
  const lines=multiSpecs(order),key='multi-cart:'+profileKey(p),cart='https://cart.coupang.com/cartView.pang';
  const must=(ok,msg)=>{if(!ok)throw Error(msg)};
- let phase='계정 대조',id;
+ let phase='계정 대조',id,checkoutUrl=null;
  const step=async s=>{phase=s;await progress(s)};
  const run=async(func,...args)=>inject(id,func,...args);
  const owned=async()=>{
-  const t=await chrome.tabs.get(id);
-  must(!t.active&&!t.pinned&&!t.pendingUrl&&t.status==='complete'&&(await chrome.storage.session.get('dispatch-work:CPKR'))['dispatch-work:CPKR']?.id===id,'작업 탭 변경');
+  let t=await chrome.tabs.get(id);
+  // Adding a cross-origin address picker temporarily marks the tab as loading.
+  for(let i=0;checkoutUrl&&i<32&&t.status==='loading'&&t.url===checkoutUrl&&t.active&&!t.pendingUrl&&!t.pinned;i++){
+   await delay(250);
+   t=await chrome.tabs.get(id);
+  }
+  must((checkoutUrl?t.active&&t.url===checkoutUrl:!t.active)&&!t.pinned&&!t.pendingUrl&&t.status==='complete'&&(await chrome.storage.session.get('dispatch-work:CPKR'))['dispatch-work:CPKR']?.id===id,'작업 탭 변경');
   await guard();
  };
  const go=async url=>{
@@ -266,8 +271,12 @@ async function multiRun(center,p,order,guard,progress,clearTest=false){
     must(await multiReady(id,cart,true)===url,'주문서 이동 확인');
     must((await run(multiStop)).ok,'주문서 보호');
     await step(lines.length+'품목 · 배송지·지정 결제수단 검증 중 · 결제 금지');
-    const funding=await multiCheckout(center,id,p,order,lines,url,result.total,owned);
+    checkoutUrl=url;
     await chrome.tabs.update(id,{active:true});
+    await delay(500);
+    await owned();
+    const funding=await multiCheckout(center,id,p,order,lines,url,result.total,owned);
+
     await step(lines.length+'품목 · 배송지·문 앞·공동현관·'+funding+' 선택 확인 · 결제 금지');return;
    }
   }
