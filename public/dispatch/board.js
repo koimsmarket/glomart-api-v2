@@ -94,6 +94,7 @@
    const items=o.items||[],prod=cell('','product');
    if(items.length){
     const fold=el(prod,'details');el(fold,'summary',(items[0][0]||'상품')+(items.length>1?' 외 '+(items.length-1)+'건':''));
+    if(items[0][1])el(prod,'strong',(items.length>1?'첫 상품 선택 옵션 · ':'선택 옵션 · ')+items[0][1]+' / 주문 수량 '+items[0][2]);
     fold.open=expanded.has(o.auto_order_no);
     fold.ontoggle=()=>{if(fold.isConnected)fold.open?expanded.add(o.auto_order_no):expanded.delete(o.auto_order_no)};
     for(const [n,opt,qty] of items)el(fold,'div',[n,opt,qty+'개'].filter(Boolean).join(' · '));
