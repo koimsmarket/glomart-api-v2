@@ -93,6 +93,7 @@ function displayStatus(order, items){
     SHIPPING:'배송중', DELIVERED:'배송완료', CANCELLED:'주문취소'
   };
   if(seller==='PREPARING' && upper(order.shipping_status)==='PENDING')return '배송준비중';
+  if(seller==='SHIPPING'&&upper(order.shipping_status)==='SHIPPED')return '배송시작';
   if(sellerMap[seller]) return sellerMap[seller];
   const shipping = text(order.shipping_status || (items[0] && items[0].item_shipping_status)).toLowerCase();
   const shippingMap = { pending:'배송준비중', preparing:'상품준비중', shipping:'배송중', delivered:'배송완료', completed:'배송완료' };
@@ -139,6 +140,7 @@ function normalizeItem(item){
     thumb_url: text(item.thumb_file_name || item.thumb_url),
     carrier_name: text(item.carrier_name),
     tracking_number: text(item.tracking_number),
+    expected_arrival: text(item.expected_arrival),
     item_order_status: text(item.item_order_status),
     item_shipping_status: text(item.item_shipping_status)
   };
@@ -258,6 +260,21 @@ function historyRow(order,items,mode){
   return result;
 }
 
+// Only consult shipment records for invoices in the authenticated member's result.
+async function attachArrivals(pool,items){
+  const tracked=items.filter(i=>i.carrier_name==='로켓배송'&&text(i.tracking_number)&&upper(i.item_shipping_status)!=='DELIVERED');
+  if(!tracked.length)return;
+  const {rows}=await pool.query(`SELECT DISTINCT ON (details->>'order', details->>'invoice')
+      details->>'order' AS no,details->>'invoice' AS invoice,details->>'arrival' AS eta
+    FROM gm_dispatch_log WHERE action='shipment' AND details->>'order'=ANY($1::text[])
+      AND details->>'invoice'=ANY($2::text[])
+    ORDER BY details->>'order',details->>'invoice',id DESC`,
+    [tracked.map(i=>i.order_no),tracked.map(i=>i.tracking_number)]);
+  for(const i of tracked){
+    const row=rows.find(r=>r.no===i.order_no&&r.invoice===i.tracking_number);
+    if(row&&/^\d{4}-\d\d-\d\d$/.test(row.eta))i.expected_arrival=row.eta;
+  }
+}
 async function list(pool, options){
   if(!pool) throw new Error('DB pool is not attached');
   const memberId = text(options && options.member_id);
@@ -287,6 +304,7 @@ async function list(pool, options){
   if(!orderRows.length) return { version: VERSION, page, limit, total, counts, total_pages: Math.max(1, Math.ceil(total / limit)), orders: [] };
   const orderNos = orderRows.map((row) => row.order_no);
   const itemRows = (await pool.query(`SELECT * FROM gm_order_item WHERE order_no = ANY($1::text[]) ORDER BY created_at ASC, pi_ii_vi ASC`, [orderNos])).rows;
+  await attachArrivals(pool,itemRows);
   const byOrder = new Map();
   itemRows.forEach((item) => { if(!byOrder.has(item.order_no)) byOrder.set(item.order_no, []); byOrder.get(item.order_no).push(item); });
   return { version: VERSION, page, limit, total, counts, total_pages: Math.max(1, Math.ceil(total / limit)), orders: orderRows.map((order) => historyRow(order, byOrder.get(order.order_no) || [],mode)) };
@@ -301,6 +319,7 @@ async function detail(pool, options){
   const orderRows = (await pool.query(`SELECT * FROM gm_order WHERE member_id=$1 AND order_no=$2 LIMIT 1`, [memberId, orderNo])).rows;
   if(!orderRows.length) throw new Error('order_not_found');
   const itemRows = (await pool.query(`SELECT * FROM gm_order_item WHERE order_no=$1 ORDER BY created_at ASC, pi_ii_vi ASC`, [orderNo])).rows;
+  await attachArrivals(pool,itemRows);
   const out=normalizeOrder(orderRows[0], itemRows);
   const member=(await pool.query(
     `SELECT refund_bank_name,refund_account_no,refund_account_holder

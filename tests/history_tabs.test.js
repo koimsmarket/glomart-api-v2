@@ -22,4 +22,24 @@ test('history tabs filter before pagination, isolate members and split partial c
  assert.equal((await run('active',{page:2,limit:2})).orders[0].order_no,'1');
  assert.equal((await run('',{cs_only:'1'})).total,5);
  assert.equal((await run('')).total,6);
+ await db.exec(`ALTER TABLE gm_order ADD COLUMN shipping_status text;
+ ALTER TABLE gm_order_item ADD COLUMN tracking_number text, ADD COLUMN carrier_name text, ADD COLUMN item_shipping_status text;
+ CREATE TABLE gm_dispatch_log(id serial, action text, details jsonb);
+ CREATE TABLE gm_member(member_id text,refund_bank_name text,refund_account_no text,refund_account_holder text);
+ CREATE TABLE gm_deposit_transaction(transaction_id serial,order_no text,member_id text,transaction_type text,withdraw_amount int);
+ CREATE TABLE gm_cancel_refund(order_no text,member_id text,origin text,method text,cash int,points int,deposit int,state text);
+ UPDATE gm_order SET seller_status='SHIPPING',shipping_status='shipped' WHERE order_no='1';
+ INSERT INTO gm_order_item VALUES ('1','sku',now(),1,'12345678','로켓배송','shipped');
+ INSERT INTO gm_dispatch_log(action,details) VALUES
+ ('shipment','{"order":"1","invoice":"12345678","arrival":"2026-12-29"}'),
+ ('shipment','{"order":"1","invoice":"23456789","arrival":"2026-12-30"}'),
+ ('shipment','{"order":"7","invoice":"12345678","arrival":"2026-12-31"}');`);
+ const opts={member_id:'a',order_no:'1'};
+ for(const row of [(await run('active')).orders.find(x=>x.order_no==='1'),await require('../services/order_history_service').detail(db,opts)]){
+  assert.equal(row.display_status,'배송시작');
+  assert.equal(row.items[0].expected_arrival,'2026-12-29');
+  assert.equal(row.items[0].tracking_number,'12345678');
+  assert.equal(row.items[0].carrier_name,'로켓배송');
+  assert.equal(row.actions.shipping_trace,true);
+ }
 });
