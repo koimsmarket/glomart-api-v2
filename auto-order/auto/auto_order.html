@@ -100,7 +100,8 @@
     </nav>
 
     <section class="panel">
-      <div class="panel-head"><h2>후속 처리 계획</h2></div>
+      <div id="dispatchBoard" data-role="hq"></div>
+      <details id="legacyTools"><summary style="padding:14px;cursor:pointer;font-weight:650">주문 상세 조회 · 동기화 · 담당자 관리</summary>
       <div class="tower-cards">
         <div class="tower-card"><div class="label">전체 작업</div><div id="cTotal" class="value">0</div></div>
         <div class="tower-card"><div class="label">결제대기</div><div id="cWait" class="value">0</div></div>
@@ -153,6 +154,7 @@
           <tbody id="rows"><tr><td colspan="14" class="empty">조회 중...</td></tr></tbody>
         </table>
       </div>
+      </details>
     </section>
     <section id="gmAutoCsPanel" class="panel" hidden>
       <div id="gmAutoCsRoot"></div>
@@ -204,6 +206,7 @@
   }
 
   async function load(){
+    if(!$('legacyTools').open)return;
     $('summary').textContent='컨트롤타워 동기화 및 조회 중...';
     $('rows').innerHTML='<tr><td colspan="14" class="empty">조회 중...</td></tr>';
 
@@ -470,7 +473,8 @@
     if(pay){confirmPayment(pay.getAttribute('data-order-no'),pay);return;}
   });
 
-  $('refreshBtn').addEventListener('click',load);window.addEventListener('gm-hq-refresh',load);
+  $('legacyTools').addEventListener('toggle',load);
+  $('refreshBtn').addEventListener('click',()=>window.dispatchEvent(new Event('gm-hq-refresh')));window.addEventListener('gm-hq-refresh',load);
   $('searchBtn').addEventListener('click',load);
   $('syncBtn').addEventListener('click',sync);
   $('assignBtn').addEventListener('click',()=>window.open('./dispatch_admin.html','_blank','noopener'));
@@ -553,5 +557,5 @@
 <script src="./GM_AUTO_CANCEL_LIST.js?v=gm_v1"></script>
 <script src="./GM_AUTO_RETURN_LIST.js?v=gm_v1"></script>
 
-<script src="/dispatch/live.js?v=176"></script></body>
+<script src="/dispatch/board.js?v=210"></script><script src="/dispatch/live.js?v=176"></script></body>
 </html>

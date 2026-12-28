@@ -26,6 +26,10 @@ router.post('/:action',async(req,res)=>{
    const {rows}=await pool.query("SELECT shop,state FROM gm_cancel_delegation ORDER BY shop");
    return res.json({ok:true,shops:rows});
   }
+  if(action==='hqBoard'){
+   check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
+   return res.json(await require('../services/dispatch_board')(pool,null,b));
+  }
   if(action==='hqAttention'){
    check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
    return res.json(await require('../services/dispatch_attention')(pool));
@@ -111,7 +115,7 @@ router.post('/:action',async(req,res)=>{
    const member=await grant(pool,s.id);
    if(b.standby===true&&b.probe!==true)req.app.locals.wakeDispatch?.();
    const digest=hash(tokenCookie),shop=member.shop;
-   return require('../services/dispatch_live').subscribe(res,{id:s.id,shop},async()=>{
+   return require('../services/dispatch_live').subscribe(res,{id:s.id,shop,digest},async()=>{
     const ok=await pool.query(`SELECT 1 FROM gm_dispatch_session s JOIN gm_dispatch_grant g USING(member_id)
      WHERE s.digest=$1 AND s.browser_hash=$2 AND g.enabled AND g.changed_at=s.grant_version
       AND g.member_id=$3 AND g.shop=$4`,[digest,browserHash,s.id,shop]);
@@ -121,6 +125,13 @@ router.post('/:action',async(req,res)=>{
   if(action==='identity')return res.json({ok:true,id:s.id,hq:false,operator:true});
   db=await pool.connect();
   await db.query('BEGIN');
+  if(action==='board'){
+   const member=await grant(db,s.id);
+   check(String(member.changed_at)===actor.version,'다시 로그인하세요.',401);
+   const result=await require('../services/dispatch_board')(db,member,b);
+   await db.query('COMMIT');
+   return res.json(result);
+  }
   const data=await run(db,actor,action,b);
   await db.query('COMMIT');
   return res.json({...data,ok:true});

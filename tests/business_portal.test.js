@@ -12,11 +12,12 @@ test('business host isolation, application compatibility and operator resources'
    let text='';r.setEncoding('utf8').on('data',x=>text+=x).on('end',()=>resolve({code:r.statusCode,text,headers:r.headers}));
   }).on('error',reject).end();
  });
- for(const path of ['/','/dispatch/','/dispatch/manual.js','/shop-translation/','/shop-translation/run.js','/shop-translation/style.css']){
+ for(const path of ['/','/dispatch/','/dispatch/manual.js','/dispatch/board.js','/shop-translation/','/shop-translation/run.js','/shop-translation/style.css']){
   const r=await query(path);assert.equal(r.code,200);assert.doesNotMatch(r.text,/cloudtype\.app/i);
   assert.equal(r.headers['referrer-policy'],'no-referrer');
  }
- for(const action of ['shopCertificate','certificateStatus','expenseNumber','shopPayment','prepareNext','cardJobs','cardTax','receipt','bindCheckout'])assert.equal((await query('/api/dispatch/'+action,'POST')).code,202);
+ for(const action of ['board','shopCertificate','certificateStatus','expenseNumber','shopPayment','prepareNext','cardJobs','cardTax','receipt','bindCheckout'])assert.equal((await query('/api/dispatch/'+action,'POST')).code,202);
+ assert.equal((await query('/api/dispatch/hqBoard','POST')).code,404);
  assert.equal((await query('/dispatch?profile=7')).headers.location,'/dispatch/?profile=7');
  for(const path of ['/builder/','/auto-order/','/gm-admin-auth/login','/api/gm/orders','/public/dispatch/','/dispatch/../server.js']){
   assert.equal((await query(path)).code,404);

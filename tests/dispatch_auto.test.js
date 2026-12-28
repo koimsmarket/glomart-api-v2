@@ -245,3 +245,40 @@ test('committed sale wakes real scheduler, shop claims once, customer request bl
  assert.equal((await db.query("SELECT * FROM gm_auto_order WHERE mall_order_no IS NOT NULL")).rows.length,0);
 });
 require('./delegate_cases.cjs')(setupDispatch);
+
+test('board separates HQ, parent, assigned staff, dates, cancellation and runner status',async t=>{
+ const {db}=await setupDispatch(t);
+ await db.exec(fs.readFileSync('migrations/172_dispatch_session.sql','utf8'));
+ await db.exec(`INSERT INTO gm_order(order_no,payment_status,ordered_at,customer_status)
+ SELECT k,'PAID',(now() AT TIME ZONE 'Asia/Seoul')::date-d,s FROM (values
+ ('one',0,null),('two',0,null),('child',1,null),('cancel',3,'CANCEL_REQUESTED'),('closed',4,'CANCEL_COMPLETED'),('done',0,null)) v(k,d,s);
+ INSERT INTO gm_order_shop_attribution(order_no,buyer,state,shop,seller_id,purchase_id)
+ SELECT order_no,'buyer','assigned',CASE WHEN order_no='child' THEN 'AG000003' ELSE 'AG000002' END,'owner','1' FROM gm_order WHERE order_no NOT IN ('one','old');
+ INSERT INTO gm_auto_order(auto_order_no,order_no,ordered_at,member_id,mall_code,received_item_count,order_status)
+ SELECT order_no,order_no,ordered_at,'buyer','CPKR',1,CASE WHEN order_no='done' THEN 'ORDERED' ELSE 'NOT_ORDERED' END FROM gm_order WHERE order_no<>'old';
+ INSERT INTO gm_dispatch_presence SELECT 2,now(),changed_at FROM gm_dispatch_grant WHERE member_id='owner';`);
+ const query=require('../auto-order/services/dispatch_board');
+ const who=(await db.query("SELECT * FROM gm_dispatch_grant WHERE member_id='owner'")).rows[0];
+ const all=await query(db,null,{}),own=await query(db,who,{}),staff=await query(db,{...who,kind:'HQ'},{});
+ assert.equal(+all.pending,2);assert.equal(+own.matches,1);assert.equal(+own.done,1);
+ assert.equal(own.orders[0].order_no,'two');assert.equal(+staff.matches,0);
+ assert.ok(own.people[0].online);assert.equal(own.people.length,1);
+ const live=require('../auto-order/services/dispatch_live');
+ const res=new (require('node:events').EventEmitter)();res.set=()=>{};res.write=()=>true;
+ await db.exec("INSERT INTO gm_dispatch_session(digest,browser_hash,member_id,grant_version) SELECT 'test-token','two',member_id,changed_at FROM gm_dispatch_grant WHERE member_id='owner'");
+ live.subscribe(res,{id:'owner',digest:'test-token'},async()=>true);
+ try{
+  const p=(await query(db,who,{})).people[0];assert.ok(p.logged&&p.connected&&p.online);
+ }finally{res.emit('close')}
+ await db.exec("UPDATE gm_dispatch_presence SET seen=now()-interval '91 seconds'");
+ const offline=(await query(db,who,{})).people[0];
+ assert.ok(offline.logged&&!offline.connected&&!offline.online);
+ assert.equal(+own.cancel,1);assert.equal(+own.earlier,1);
+ assert.equal((await query(db,who,{section:'earlier'})).orders[0].order_no,'child');
+ assert.equal((await query(db,who,{section:'cancel'})).orders[0].order_no,'cancel');
+ assert.equal(+(await query(db,who,{period:'yesterday'})).matches,1);
+ assert.equal(+(await query(db,who,{period:'week'})).matches,2);
+ assert.equal(+(await query(db,who,{period:'month',month:all.today.slice(0,7),state:'done'})).matches,1);
+ assert.equal(+(await query(db,who,{shop:'AG000001'})).matches,0);
+ await assert.rejects(query(db,who,{period:'month',month:'2026-13'}));
+});

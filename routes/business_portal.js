@@ -5,6 +5,7 @@ const files = new Map([
   ['/dispatch/', 'public/dispatch/index.html'],
   ['/dispatch/payments.js', 'public/dispatch/payments.js'],
   ['/dispatch/live.js', 'public/dispatch/live.js'],
+  ['/dispatch/board.js','public/dispatch/board.js'],
   ['/dispatch/manual.js', 'public/dispatch/manual.js'],
   ['/shop-translation/', 'public/shop-translation/index.html'],
   ['/shop-translation/parts.js', 'public/builder/translation_parts.js'],
@@ -14,7 +15,7 @@ const files = new Map([
 const aliases = new Map([['/dispatch','/dispatch/'],['/translation','/shop-translation/'],
   ['/translation/','/shop-translation/'],['/shop-translation','/shop-translation/']]);
 const actions = new Set([
-  ...'login logout identity live liveAttention profiles view orders bind profileEdit profileReconnect profileDelete poll preflight verify claim report done bindCheckout receipt prepareNext cardJobs cardTax shopPayment shopCertificate certificateStatus expenseNumber'.split(' ').map(a=>'/api/dispatch/'+a),
+  ...'login logout identity board live liveAttention profiles view orders bind profileEdit profileReconnect profileDelete poll preflight verify claim report done bindCheckout receipt prepareNext cardJobs cardTax shopPayment shopCertificate certificateStatus expenseNumber'.split(' ').map(a=>'/api/dispatch/'+a),
   ...'login logout info paused error next save'.split(' ').map(a=>'/api/shop-translation/'+a)
 ]);
 module.exports = function businessPortal(req,res,next){

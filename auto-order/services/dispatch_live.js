@@ -59,4 +59,5 @@ async function listen(pool,wake){
   for(const c of clients)void c.notify('sync');
  }catch{retry();}
 }
-module.exports={subscribe,listen,deliver};
+function connections(){return [...new Set([...clients].map(c=>c.member?.digest).filter(Boolean))]}
+module.exports={subscribe,listen,deliver,connections};

@@ -18,7 +18,7 @@ async function api(action,body={}){
   throw e;
  }
  if(waiting&&[502,503,504].includes(r.status))return {retryWait:true};
- if(r.status===401){window.dispatchLive?.stop();$('auth').hidden=false;$('work').replaceChildren();}
+ if(r.status===401){window.dispatchEvent(new Event('gm-board-stop'));window.dispatchLive?.stop();$('auth').hidden=false;$('work').replaceChildren();}
  const data=await r.json();
  if(!r.ok)throw Error(data.error||'로그인과 권한을 확인하세요.');
  return data;
@@ -26,6 +26,7 @@ async function api(action,body={}){
 function mall(x){return x==='CPKR'?'쿠팡':'알리';}
 function shop(code){return code==='AG000001'?'더존샵 · '+code:code;}
 function reset(){
+ window.dispatchEvent(new Event('gm-board-stop'));
  for(const k of ['work','who'])$(k).replaceChildren();
  $('auth').hidden=true;
 }
@@ -68,7 +69,7 @@ async function refresh(action,body){
    $('work').prepend(note);
    }
   }
-  if(!selected)orderList(view.shop);
+  if(!selected){orderList(view.shop);window.dispatchEvent(new Event('gm-board-ready'));}
   window.dispatchLive?.start();
   $('msg').textContent=action==='done'?'공급처 주문번호와 금액을 기록했습니다. 내 배정 주문에서 대금 부담 확정 여부를 확인하세요.':'';
  }catch(e){$('msg').textContent=e.message+' · 상태 확인 전 중복 결제 금지';}
