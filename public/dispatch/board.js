@@ -95,6 +95,7 @@
  function status(o){
   if(o.closed)return '취소·종료';if(o.cancel)return '취소 요청';if(o.done)return '발주완료';
   if(!o.paid)return '입금·결제 대기';if(o.job==='VERIFY')return '결제 확인 필요';
+  if(o.manual_check&&o.work==='RUNNING')return '수동 확인 대기';
   if(o.waiting)return '공급처 결제 대기';if(o.held||o.work==='FAILED')return '발주 중단';
   if(o.job==='CHECKING'||o.work==='RUNNING')return '발주 진행';
   if(!o.operator)return '미배정';

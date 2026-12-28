@@ -257,7 +257,7 @@ function render({shopRunner,salesShop,payers,automation,shop:code,profile:p,queu
   }
   return;
  }
- add(root,'h3',j.order_no+' · '+(j.state==='VERIFY'?'결제 결과 확인 필요':automation?.held?'발주 중단':!delivery?'처리 중지':automation?.note?.startsWith('결제 대기')?'공급처 결제 대기':'상품 확인 중'));
+ add(root,'h3',j.order_no+' · '+(j.state==='VERIFY'?'결제 결과 확인 필요':automation?.held?'발주 중단':!delivery?'처리 중지':!automation?'수동 확인 대기':automation?.note?.startsWith('결제 대기')?'공급처 결제 대기':'상품 확인 중'));
  add(root,'p','판매 샵 '+(salesShop?shop(salesShop):'미지정')+' · 발주 배정 '+shop(j.shop)+' · 담당자 '+j.member_id+' · 대금 부담 사업자 미확정');
  if(automation?.held){add(root,'h3',automation.note+' · 발주가 '+Number(automation.quote).toLocaleString('ko-KR')+'원');return;}
  if(!delivery){add(root,'p','주문 상태 변경으로 처리가 중지됐습니다. 추가 결제 없이 본사에 문의하세요.');return;}

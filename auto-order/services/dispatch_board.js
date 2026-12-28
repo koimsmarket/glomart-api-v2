@@ -18,7 +18,7 @@ module.exports=async function board(db,member,b){
  coalesce(j.member_id,d.member_id,w.admin_id) operator,r.payer_shop payer,
  EXISTS(SELECT 1 FROM gm_dispatch_grant h WHERE h.member_id=coalesce(j.member_id,d.member_id,w.admin_id) AND h.kind='HQ') manager,
  a.actual_payment_amount amount,j.cost,coalesce(j.vendor_no,nullif(trim(a.mall_order_no),'')) vendor,
- j.state job,w.work_status work,x.held,x.note like '결제 대기%' waiting,
+ j.state job,w.work_status work,x.held,(j.state='CHECKING' AND x.job_id IS DISTINCT FROM j.id) manual_check,x.note like '결제 대기%' waiting,
  (coalesce(j.state='DONE',false) OR nullif(trim(a.mall_order_no),'') IS NOT NULL OR a.order_status='ORDERED') done,
  upper(trim(coalesce(g.payment_status,''))) IN ('PAID','PAYMENT_COMPLETE','PAYMENT_COMPLETED','COMPLETED','COMPLETE','DONE','SUCCESS','SETTLED') paid,
  upper(concat_ws(' ',g.customer_status,g.order_status,g.seller_status,g.payment_status,a.order_status,w.work_status))
