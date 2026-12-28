@@ -53,10 +53,11 @@ async function route(db,mall){
   const candidates=hq.filter(p=>p!==fallback);
   const primary=find(w.sales_shop)||(w.sales_shop===DEFAULT?fallback:null)||parent;
   const staff=candidates.filter(p=>p.shop===w.sales_shop||p.shop===DEFAULT||p.shop===parent?.shop);
-  const first=primary||staff.find(p=>p.online)||fallback||staff[0];
+  const first=primary||staff.find(p=>p.online)||fallback;
   if(!first)continue;
   const old=[primary,parent,...staff,fallback].find(p=>p&&p.member_id===w.assignee);
   const active=old||first;
+  const immediate=!active.online&&!!(parent?.online||staff.some(p=>p.online)||fallback?.online);
   if(old?.online&&(!primary?.online||primary===old)){
    await db.query('UPDATE gm_dispatch_auto SET offline_since=NULL WHERE work_id=$1 AND offline_since IS NOT NULL',[w.work_id]);
    continue;
@@ -66,8 +67,8 @@ async function route(db,mall){
     RETURNING offline_since<=now()-make_interval(mins=>$3) AS overdue`,[w.work_id,!!active.online,cfg.minutes]);
   let chosen=active;
   if(primary?.online)chosen=primary;
-  else if(x.overdue)chosen=(parent?.online&&parent)||staff.find(p=>p.free)||staff.find(p=>p.online)||(fallback?.online&&fallback)||first;
-  if(chosen.member_id===w.assignee)continue;
+  else if(immediate||x.overdue)chosen=(parent?.online&&parent)||staff.find(p=>p.free)||staff.find(p=>p.online)||(fallback?.online&&fallback)||first;
+  if(chosen.member_id===w.assignee||(!chosen.online&&chosen.kind==='HQ'&&chosen!==fallback))continue;
   await manual().run(db,{id:'AUTO',hq:true},'assign',{order:w.order_no,mall,work:w.work_id,revision:w.revision,member:chosen.member_id,shop:chosen.shop,confirmed:true});
   await db.query('UPDATE gm_dispatch_auto SET owner_id=$2,offline_since=CASE WHEN $3 THEN NULL ELSE offline_since END WHERE work_id=$1',[w.work_id,chosen.member_id,!!chosen.online]);
  }
@@ -82,16 +83,32 @@ async function poll(db,actor,p,j,b){
   ON CONFLICT(profile_id) DO UPDATE SET seen=now(),grant_version=excluded.grant_version`,[p.id,actor.id]);
  // A heartbeat must never release a hold, claim work or start a checkout.
  if(b.heartbeat===true)return {heartbeat:true,busy:!!j};
- if(j)return {busy:true};
+ if(j){
+  // A separate, pre-existing preview can resume without releasing the primary job.
+  if(!b.previewOnly||p.mall!=='CPKR'||j.state!=='CHECKING'||j.vendor_no)return {busy:true};
+  const row=await get(db,ready+` AND a.received_item_count=1 AND a.actual_payment_amount>0
+   AND EXISTS(SELECT FROM gm_dispatch_auto x WHERE x.work_id=w.work_id AND x.held AND x.owner_id=d.member_id
+    AND x.job_id IS NULL AND x.quote IS NULL AND x.note='주문서 준비 중 · 결제 금지')
+   AND NOT EXISTS(SELECT FROM gm_dispatch_job z WHERE z.work_id=w.work_id)
+   AND NOT EXISTS(SELECT FROM gm_dispatch_log l WHERE l.action='bindCheckout' AND l.details->>'job'=$4)
+   AND EXISTS(SELECT FROM gm_dispatch_log l WHERE l.actor=$3 AND l.action='prepareNext' AND l.details->>'order'=a.order_no
+    AND l.details->>'profile'=$5 AND l.details->>'revision'=d.assigned_at::text)
+   ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 1 FOR UPDATE OF w,g,a SKIP LOCKED`,[p.mall,b.shop,actor.id,String(j.id),String(p.id)]);
+  if(!row)return {busy:true};
+  const {amount}=await get(db,'SELECT actual_payment_amount amount FROM gm_auto_order WHERE auto_order_no=$1',[row.auto_order_no]);
+  return {busy:true,preview:{order:row.order_no,current:String(j.id),revision:row.revision,amount:Number(amount)}};
+ }
+ if(b.previewOnly)return {busy:false};
  // Legacy explicit assignments carried a blank hold. Only restore clean ones,
  // never price, verification, cancellation or released-work holds.
  await db.query(`UPDATE gm_dispatch_auto x SET held=false,owner_id=$1
   FROM gm_dispatch_assignment d JOIN gm_auto_order_work w USING(work_id)
   JOIN gm_auto_order a USING(auto_order_no)
-  WHERE x.work_id=d.work_id AND d.member_id=$1 AND d.shop=$2 AND w.admin_id=$1 AND d.assigned_by<>'AUTO'
+  WHERE x.work_id=d.work_id AND d.member_id=$1 AND d.shop=$2 AND w.admin_id=$1 AND (d.assigned_by<>'AUTO' OR x.owner_id=d.member_id)
    AND a.mall_code=$3 AND a.order_status='NOT_ORDERED' AND a.cancel_status='NONE' AND w.work_status='READY'
    AND x.held AND x.quote IS NULL AND x.note IS NULL AND x.job_id IS NULL
-   AND NOT EXISTS(SELECT FROM gm_dispatch_job z WHERE z.work_id=w.work_id)`,[actor.id,b.shop,p.mall]);
+   AND NOT EXISTS(SELECT FROM gm_dispatch_job z WHERE z.order_no=a.order_no AND z.mall=a.mall_code)
+   AND EXISTS(SELECT FROM gm_order g WHERE g.order_no=a.order_no AND upper(coalesce(g.customer_status,'')) !~ 'CANCEL|RETURN|REFUND|EXCHANGE' AND upper(g.payment_status)='PAID')`,[actor.id,b.shop,p.mall]);
  const w=await get(db,ready+` AND EXISTS(SELECT FROM gm_dispatch_auto x WHERE x.work_id=w.work_id AND owner_id=d.member_id AND NOT held AND job_id IS NULL)
   ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 1 FOR UPDATE OF w,a,g SKIP LOCKED`,[p.mall,b.shop,actor.id]);
  if(!w)return {};

@@ -345,9 +345,10 @@ function autoControls(root,p,shopRunner,hasJob=false){
   if(localStorage.getItem(preference)==='off'){armed=null;draw();health.textContent='';line.textContent='중지됨';return;}
   if(!supported()){health.textContent='도우미 연결 대기 중';return;}
   checking=true;
-  const beatOnly=heartbeat||!!runningJob||hasJob;
+  const previewOnly=!heartbeat&&!runningJob&&hasJob&&document.documentElement.getAttribute?.('data-dispatch-preview')==='1';
+  const beatOnly=heartbeat||!!runningJob||hasJob&&!previewOnly;
   try{
-   const data=await api('poll',beatOnly?{...args,heartbeat:true}:args);
+   const data=await api('poll',beatOnly?{...args,heartbeat:true}:previewOnly?{...args,previewOnly:true}:args);
    if(!controls.isConnected||armed!==key)return;
    health.textContent='';
    if(data.registrationRequired){line.textContent=data.note;return;}
@@ -358,6 +359,14 @@ function autoControls(root,p,shopRunner,hasJob=false){
    if(data.disabled){armed=null;line.textContent='본사 자동발주 중지';draw();return;}
    lastBeat=Date.now();
    health.textContent='실행기 연결 · '+new Date().toLocaleTimeString('ko-KR');
+   if(previewOnly){
+    if(!data.busy)hasJob=false;
+    if(data.preview){
+     line.textContent=data.preview.order+' · 예약 주문 중복 확인 및 결제 전 준비';
+     window.dispatchEvent(new CustomEvent('gm-preview-resume',{detail:JSON.stringify(data.preview)}));
+    }else line.textContent=data.busy?'기존 주문 확인 대기 · 다음 예약 감시 중':'배정 주문 대기 중';
+    return;
+   }
    if(data.heartbeat){
     if(hasJob&&!data.busy)hasJob=false;
     if(!runningJob)line.textContent=data.busy?'진행 건 완료 후 다음 주문을 준비합니다.':'배정 주문 대기 중';

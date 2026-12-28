@@ -15,10 +15,15 @@ module.exports=async function attention(pool,member=null){
  AND l.action IN ('price_push_sent','price_push_pending','price_push_failed','price_push_skipped') ORDER BY l.id DESC LIMIT 1),'푸시 이력 없음')
  WHEN j.state='VERIFY' THEN '결제 결과 확인 필요 · 재결제 금지'
  WHEN j.state='CHECKING' AND x.note LIKE '결제 대기%' THEN '결제 대기 · 주문서 확인 필요'
+ WHEN j.state='CHECKING' AND x.job_id IS DISTINCT FROM j.id THEN '수동 확인 대기 · 기존 주문서 보호 중'
  WHEN j.state='CHECKING' AND (x.held OR x.note LIKE '보류%') THEN '발주 중단 · '||left(coalesce(x.note,'상품 확인 필요'),100)
  WHEN j.state='CHECKING' AND j.changed_at<now()-interval '2 minutes' THEN '상품 확인 지연 · 진행 상태 확인 필요'
  WHEN w.work_status='FAILED' THEN '발주 실패 · 처리 기록 확인 필요'
- WHEN w.work_status='READY' AND x.held THEN '자동 배정 보류 · 담당자 확인 필요'
+ WHEN w.work_status='READY' AND x.held AND x.note='주문서 준비 중 · 결제 금지' THEN '주문서 준비 예약 · 중복 확인 후 결제 전까지만 재시도'
+ WHEN w.work_status='READY' AND x.held THEN coalesce(nullif(left(x.note,120),''),CASE
+ WHEN x.job_id IS NOT NULL THEN '이전 발주 작업 이력 · 결제 결과 확인 필요'
+ WHEN d.member_id IS NULL THEN '배정 해제 · 담당자 지정 필요'
+ ELSE '배정 보류 · 실행기에서 재개 조건 확인 대기' END)
  WHEN w.work_status='READY' AND d.assigned_at<now()-interval '2 minutes' AND x.owner_id IS NOT NULL
  THEN '발주 대기 지연 · 실행센터 연결 또는 선행 주문 확인 필요'
  END AS reason, coalesce(g.cancel_requested_at,j.changed_at,d.assigned_at,w.requested_at) AS stamp

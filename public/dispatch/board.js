@@ -96,6 +96,7 @@
   if(o.closed)return '취소·종료';if(o.cancel)return '취소 요청';if(o.done)return '발주완료';
   if(!o.paid)return '입금·결제 대기';if(o.job==='VERIFY')return '결제 확인 필요';
   if(o.manual_check&&o.work==='RUNNING')return '수동 확인 대기';
+  if(o.hold_reason==='주문서 준비 중 · 결제 금지')return '주문서 준비 예약';
   if(o.waiting)return '공급처 결제 대기';if(o.held||o.work==='FAILED')return '발주 중단';
   if(o.job==='CHECKING'||o.work==='RUNNING')return '발주 진행';
   if(!o.operator)return '미배정';
@@ -129,6 +130,7 @@
    el(top,'strong',won(o.amount),'amount');
    const flags=el(top,'span');
    el(flags,'span',status(o),'badge '+(o.closed?'muted':o.cancel||o.held||o.job==='VERIFY'||o.work==='FAILED'?'attention':o.done?'yes':''));
+   if(o.pending&&o.hold_reason)el(flags,'small',o.hold_reason,'no');
    const seen=d.people.some(p=>p.member_id===o.operator&&p.shop===o.assigned&&p.mall===o.mall_code&&p.online);
    if(o.pending&&o.operator&&d.people.some(p=>p.member_id===o.operator)&&!seen)el(flags,'small','실행기 미접속','no');
    const detail=el(fold,'div','','detail');

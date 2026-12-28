@@ -32,6 +32,16 @@ window.addEventListener('gm-prepare',async e=>{
  finally{window.dispatchEvent(new CustomEvent('gm-prepared',{detail:id}));}
 });
 
+document.documentElement.setAttribute('data-dispatch-preview','1');
+const pendingPreviews=new Set();
+window.addEventListener('gm-preview-resume',async e=>{
+ if(typeof e.detail!=='string'||pendingPreviews.has(e.detail))return;
+ pendingPreviews.add(e.detail);
+ try{
+  const result=await chrome.runtime.sendMessage({previewResume:JSON.parse(e.detail)});
+  if(result?.wait)pendingPreviews.delete(e.detail);
+ }catch{pendingPreviews.delete(e.detail);}
+});
 async function trackHistory(){
  if(!chrome.runtime?.id)return;
  try{

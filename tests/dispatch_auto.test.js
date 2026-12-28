@@ -92,6 +92,11 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   await assert.rejects(run(c,b,'prepareNext',{...next,reserve:true,cost:8401,revision:stage.revision}));
   await run(c,b,'prepareNext',{...next,reserve:true,cost:7000,revision:stage.revision});
   await assert.rejects(run(c,b,'prepareNext',next));
+  const previewPoll=()=>run(c,b,'poll',{...pb,previewOnly:true});
+  assert.equal((await previewPoll()).preview.order,order);
+  await c.query("UPDATE gm_order SET customer_status='CANCEL_REQUESTED' WHERE order_no=$1",[order]);
+  assert.equal((await previewPoll()).preview,undefined);
+  await c.query("UPDATE gm_order SET customer_status=NULL WHERE order_no=$1",[order]);
   assert.equal((await run(c,b,'prepareNext',{...next,reserved:true,revision:stage.revision})).work,stage.work);
   await c.query('UPDATE gm_dispatch_policy SET enabled=false');
   await assert.rejects(run(c,b,'prepareNext',next));
