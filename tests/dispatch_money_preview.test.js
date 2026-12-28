@@ -10,6 +10,11 @@ function checkout({blocked=false,oneTouch=false,unchanged=false}={}){
  const select=vm.runInNewContext(source+'\nmoneyOnly',{document,location:new URL('https://checkout.coupang.com/direct/checkout/123456789'),setTimeout:f=>f()});
  return {select,count:()=>clicks};
 }
+test('expanded money with balance below cashback is detected without clicks',async()=>{
+ const document={querySelectorAll(){throw Error('should not click');},body:{innerText:'결제수단\n구매안전 서비스\n쿠페이 머니\n최대 캐시적립\n18,000원\n잔액이 부족할 경우\n쿠페이 머니 충전 계좌는 마이쿠팡\n법인카드'}};
+ const select=vm.runInNewContext(source+'\nmoneyOnly',{document,location:new URL('https://checkout.coupang.com/direct/checkout/123456789')});
+ assert.equal((await select()).note,'쿠페이머니 선택됨');
+});
 test('zero balance: select money once, never click charge or pay',async()=>{
  const t=checkout();assert.equal((await t.select()).note,'쿠페이머니 선택됨');assert.equal(t.count(),1);
 });

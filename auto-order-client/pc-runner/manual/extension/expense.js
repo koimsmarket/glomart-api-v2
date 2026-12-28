@@ -13,7 +13,8 @@ function installPurchaseCheck(order,delivery,money,number,preview,cartUrl){
  const digits=x=>String(x||'').replace(/\D/g,'');
  const state=globalThis.glomartOrderCheck;
  if(state)return {ok:state.order===order&&state.url===url&&state.number===number&&state.money===money&&state.preview===preview&&state.snapshot===JSON.stringify(delivery)};
- const note=document.createElement('div');
+ const note=document.getElementById?.('gm-trial-protection')||document.createElement('div');
+ if(preview)note.id='gm-trial-protection';
  note.setAttribute('role','status');
  note.style.cssText='position:sticky;top:0;z-index:990;background:#fff3ce;color:#513700;padding:10px;text-align:center;font-weight:bold';
  document.body.prepend(note);
@@ -67,7 +68,7 @@ function openExpenseForm(order){
 async function fillExpenseForm(order){
  for(let retry=0;retry<3;retry++){
   const result=await fill().catch(()=>({}));
-  if(result.ok)return result;
+  if(result.ok||result.note&&retry===2)return result;
   await new Promise(resolve=>setTimeout(resolve,500));
  }
  return {};
@@ -82,33 +83,44 @@ async function fillExpenseForm(order){
   await wait();
  }
  const apply=doc?.getElementById('cash-receipt__checkbox');
- if(!apply||apply.disabled)return {};
+ if(!apply||apply.disabled)return {note:'현금영수증 체크박스'};
  if(!apply.checked){apply.click();await wait();}
  const exp=doc.querySelector('input[type=radio][id^="cash-receipt__type-of-EXPENS"]');
- if(!exp||exp.disabled)return {};
+ if(!exp||exp.disabled)return {note:'지출증빙 선택란'};
  if(!exp.checked){exp.click();await wait();}
  const sels=[...doc.querySelectorAll('select')].filter(x=>!x.disabled&&[...x.options].some(o=>o.text.trim()==='사업자등록번호'));
- if(sels.length!==1)return {};
+ if(sels.length!==1)return {note:'사업자등록번호 선택란'};
  const sel=sels[0],win=doc.defaultView;
  const option=[...sel.options].find(o=>o.text.trim()==='사업자등록번호');
- sel.value=option.value;sel.dispatchEvent(new win.Event('change',{bubbles:true}));await wait();
- const input=doc.getElementById('cash-receipt__number-input');
- if(!input||input.disabled||input.readOnly)return {};
- input.focus();
+ if(sel.value!==option.value){sel.value=option.value;sel.dispatchEvent(new win.Event('change',{bubbles:true}));await wait();}
+ const field=()=>doc.getElementById('cash-receipt__number-input');
+ let input=field();
+ if(!input||input.disabled)return {note:'사업자번호 입력란 비활성'};
+ if(input.value.includes('*')){
+  input.focus();input.click();await wait();
+  input=field();
+ }
+ if(!input||input.disabled||input.readOnly)return {note:'사업자번호 수정 불가'};
+ input.focus();await wait();
+ if(!input.isConnected)return {note:'번호 입력란 변경'};
  const set=Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set;
+ input.select();
  set.call(input,'');
- input.dispatchEvent(new win.Event('input',{bubbles:true}));
+ input.dispatchEvent(new win.InputEvent('input',{bubbles:true,inputType:'deleteContentBackward'}));
+ await wait();
  for(const digit of guard.number){
   set.call(input,input.value+digit);
   input.dispatchEvent(new win.InputEvent('input',{bubbles:true,inputType:'insertText',data:digit}));
   input.dispatchEvent(new win.KeyboardEvent('keyup',{key:digit,code:'Digit'+digit,bubbles:true}));
  }
  input.dispatchEvent(new win.Event('change',{bubbles:true}));
- input.blur();
  await wait();
  const valid=()=>apply.isConnected&&apply.checked&&exp.isConnected&&exp.checked&&sel.isConnected&&sel.value===option.value&&
   input.isConnected&&input.value.replace(/\D/g,'')===guard.number&&input.validity.valid;
- if(!valid())return {};
+ if(!valid())return {note:input.value.includes('*')?'지출증빙 번호 마스킹':'사업자등록번호 전체 일치 여부'};
+ guard.verifiedReceiptInput=input;
+ input.blur();
+ await wait();
  doc.addEventListener('click',e=>{
   if(e.isTrusted&&e.target.closest('button')?.innerText.trim()==='선택완료')guard.submitted=valid();
  },true);
@@ -126,7 +138,8 @@ async function applyExpense(order){
  const ready=()=>doc===find()&&location.href===g.url&&doc.getElementById('cash-receipt__checkbox')?.checked&&
   doc.querySelector('input[id^="cash-receipt__type-of-EXPENS"]:checked')&&
   doc.querySelector('select')?.selectedOptions[0]?.text.trim()==='사업자등록번호'&&
-  doc.getElementById('cash-receipt__number-input')?.value.replace(/\D/g,'')===g.number;
+  ((el)=>el?.value.replace(/\D/g,'')===g.number||
+   (g.verifiedReceiptInput===el&&el?.value===g.number.slice(0,2)+'******'+g.number.slice(-2)))(doc.getElementById('cash-receipt__number-input'));
  if(!ready())return {note:'지출증빙 번호 대조'};
  const checks=[...doc.querySelectorAll('input[type=checkbox]')].filter(e=>e.id!=='cash-receipt__checkbox'&&!e.checked);
  if(checks.length){
@@ -141,6 +154,8 @@ async function applyExpense(order){
  await wait();
  if(!ready()||checks.some(c=>!c.checked)||buttons[0].isConnected===false||buttons[0].disabled)return {note:'지출증빙 양식 변경'};
  buttons[0].focus?.();
+ await wait();
+ if(!ready()||buttons[0].disabled||buttons[0].isConnected===false)return {note:'사업자번호 선택 확인'};
  buttons[0].click();
  for(let n=0;n<16;n++){
   await wait();

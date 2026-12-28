@@ -154,27 +154,34 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   }).then(respond,()=>respond({note:'진행 상태 확인 필요'}));return true;
  }
  if(msg.previewResume&&sender.tab&&sender.id===chrome.runtime.id&&sender.frameId===0&&sender.origin===site&&new URL(sender.url).pathname==='/dispatch/'){
+  let stage='프로필 조회';
   serial(async()=>{
    const center=sender.tab.id;
    const api=(action,b={})=>inject(center,request,action,b);
    const view=await api('view'),p=view.profile,j=view.job;
+   stage='샵·쿠페이머니 계정';
    if(!view.shopRunner||p?.mall!=='CPKR'||j?.state!=='CHECKING'||j.vendor_no||
     view.payment?.preferred!=='MONEY'||String(view.payment.money_profile)!==String(p.id))throw Error();
+   stage='예약 조회';
    const {preview}=await api('poll',{profile:p.id,login:p.login,previewOnly:true});
-   if(!preview||JSON.stringify(preview)!==JSON.stringify(msg.previewResume))throw Error();
+   stage='예약 일치 여부';
+   if(!preview||!['order','amount','revision','current'].every(k=>preview[k]===msg.previewResume[k])||String(j.id)!==preview.current)throw Error();
    const show=note=>inject(center,displayReview,preview.order+' · '+note);
-   if((await chrome.tabs.query({url:['https://checkout.coupang.com/*','https://order.coupang.com/checkout/*']})).length){
-    await show('다른 주문서가 열려 있어 재시도 대기 중');return {wait:true};
-   }
    const key='preview-resume:'+p.id+':'+preview.order+':'+preview.revision;
-   if((await chrome.storage.local.get(key))[key]){await show('기존 준비 이력 확인 필요 · 재실행 차단');return {};}
+   const marker=(await chrome.storage.local.get(key))[key];
+   const tabs=await previewCheckouts();
+   if(tabs.length&&!marker){await show('다른 주문서가 열려 있어 재시도 대기 중');return {wait:true};}
+   if(marker&&(marker!=='checkout'||tabs.length!==1)){await show('기존 준비 이력 확인 필요 · 재실행 차단');return {};}
    const args={...preview,profile:p.id,login:p.login,reserved:true};
+   stage='상품·배송지 확인';
    const v=await api('prepareNext',args);
    const target={job:{order_no:preview.order,id:'preview-'+v.work},items:[v.item],delivery:v.delivery,saleAmount:preview.amount,preview:true,moneyReview:true};
    await show('구매 내역 대조 중');
-   const result=await previewPair(center,p,j,[view,target],api,args,v,key);
+   const result=marker?await resumePreview(center,p,j,api,args,v,target,tabs[0],view.shop):
+    await previewPair(center,p,j,[view,target],api,args,v,key);
+   if(result.ready)await chrome.storage.local.set({[key]:'ready'});
    await show(result.note);return result;
-  }).then(respond,async()=>{await inject(sender.tab.id,displayReview,'예약 주문 재확인 실패 · 결제 금지').catch(()=>{});respond({});});
+  }).then(respond,async err=>{await inject(sender.tab.id,displayReview,'예약 주문 · '+stage+' 실패 · '+(err?.refusal?.status||'결제 금지')).catch(()=>{});respond({});});
   return true;
  }
  if(msg.recover&&sender.tab&&sender.frameId===0&&sender.origin===site&&sender.url.startsWith(site+'/dispatch/?profile=')&&sender.url.endsWith('#recover')){
@@ -196,7 +203,7 @@ async function request(action,body){
  if(typeof location!=='undefined'&&location.origin!=='https://biz.glomart.kr')return null;
  const r=await fetch('/api/dispatch/'+action,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',redirect:'error',body:JSON.stringify(body)});
  if(!r.ok&&action==='shipmentNext')return {status:r.status};
- if(!r.ok&&action==='preflight'){
+ if(!r.ok&&(action==='preflight'||action==='prepareNext')){
   const {error}=await r.json().catch(()=>({}));
   return {refused:true,status:r.status,note:r.status===409?String(error||'').slice(0,110):''};
  }
@@ -529,10 +536,59 @@ function weightQuote(spec,line){
  if(!Number.isSafeInteger(price)||price<1)return {};
  return {cost:price*spec.quantity};
 }
-async function absentFromOrders(p,vendor,name,option){
+const previewCheckouts=()=>chrome.tabs.query({url:['https://checkout.coupang.com/*','https://order.coupang.com/checkout/*']});
+async function resumePreview(center,p,j,api,args,v,target,tab,shop){
+ let step='기존 시험 주문서';
+ try{
+  const {id,url}=tab,order=args.order,amount=args.amount;
+  const item=v.item,spec=productSpec('CPKR',item);
+  if(!url?.startsWith('https://checkout.coupang.com/direct/checkout/')||tab.pendingUrl||tab.pinned||tab.discarded||spec.quantity!==1)throw Error();
+  const mark=await inject(id,no=>({same:[...document.querySelectorAll('[role=status]')].some(n=>n.innerText===no+' · 시험 주문서 · 결제 금지')}),order);
+  if(!mark.same)throw Error();
+  const quote=await inject(id,directPage,{amount,vendor:spec.vendor,quantity:1,name:item.product_name,option:item.option_value},'verify');
+  if(!quote.cost||quote.cost*10000>amount*(10000-v.margin))throw Error();
+  step='구매 계정 및 중복';
+  const {vendors}=await api('cardJobs');
+  const vendor=vendors?.find(n=>/^[1-9]\d{8,24}$/.test(n));
+  if(!vendor)throw Error();
+  const history='https://mc.coupang.com/ssr/desktop/order/list';
+  const detail=history.slice(0,-4)+vendor;
+  const audit=await chrome.tabs.create({url:history,active:false});
+  try{
+   if(!await absentFromOrders(p,spec.vendor,item.product_name,item.option_value,audit))throw Error();
+   const page=await chrome.tabs.get(audit.id);
+   if(page.active||page.url!==history)throw Error();
+   await chrome.tabs.update(audit.id,{url:detail});await loaded(audit.id);
+   let match=false;
+   for(let n=0;n<12&&!match;n++){match=(await inject(audit.id,historyMatch,vendor)).matched;if(!match)await delay(300);}
+   if(!match)throw Error();
+   await accountState(p,'matched');
+  }finally{
+   const page=await chrome.tabs.get(audit.id).catch(()=>null);
+   if(page&&!page.active&&[detail,history].includes(page.url))await chrome.tabs.remove(audit.id);
+  }
+  step='현재 배정 및 증빙';
+  const expense=async()=> (await api('expenseNumber',{shop,profile:p.id,job:j.id,order:j.order_no})).certificate;
+  const registered=await expense();
+  if(!businessId(registered?.registration))throw Error();
+  const fresh=async()=>{
+   const open=await previewCheckouts();
+   if(open.length!==1||open[0].id!==id||open[0].url!==url||open[0].pendingUrl||
+    JSON.stringify(await api('prepareNext',args))!==JSON.stringify(v)||JSON.stringify(await expense())!==JSON.stringify(registered))throw Error();
+   const now=await api('view');
+   if(!now.shopRunner||now.shop!==shop||profileKey(now.profile)!==profileKey(p)||now.job?.id!==j.id||now.job.state!=='CHECKING'||
+    now.payment?.preferred!=='MONEY'||String(now.payment.money_profile)!==String(p.id))throw Error();
+  };
+  await fresh();
+  await chrome.tabs.update(id,{active:true});await delay(600);
+  const result=await finishDirect(center,id,p,{...target,shop,pairPreview:true,registered},amount,fresh,true,quote.cost);
+  return result?.ready?{ready:true,note:'기존 주문서 입력 확인 · 결제 금지 · 미결제'}:{note:'주문서 입력 중단 · 결제 안 함'};
+ }catch{return {note:step+' 확인 필요 · 결제 금지'};}
+}
+async function absentFromOrders(p,vendor,name,option,audit){
  if(!/^\d+$/.test(vendor))return false;
  const url='https://mc.coupang.com/ssr/desktop/order/list';
- const {id}=await orderTab(p,url);
+ const {id}=audit||await orderTab(p,url);
  try{
   await loaded(id);
   const check=async()=>inject(id,(vendor,name,option)=>{
@@ -681,7 +737,7 @@ async function previewPair(center,p,j,jobs,api,args,reservation,resumeKey=null){
    if(!result?.ready)return {note:phase+' · 결과 확인 필요 · 자동 결제 없음'};
    previous={url,spec:result.spec};
   }
-  if(resumeKey)return {note:'주문서 입력 확인 · 결제 금지 · 미결제'};
+  if(resumeKey)return {ready:true,note:'주문서 입력 확인 · 결제 금지 · 미결제'};
   return {note:'두 건 입력 확인 · 배송지 저장 및 결제 안 함 · 증빙 결과는 각 주문 참조'};
  }catch(e){return {note:phase+' 확인 필요 · '+recoveryError(e)};}
 }

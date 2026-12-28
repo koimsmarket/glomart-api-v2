@@ -92,6 +92,10 @@ async function selectCorporate(cartUrl,issuer,last4){
 }
 async function moneyOnly(cartUrl){
  if(location.origin!=='https://checkout.coupang.com'||(cartUrl?cartUrl!==location.href||!/^\/cart\/checkout\/\d+\/?$/.test(location.pathname):!/^\/direct\/checkout\/\d+\/?$/.test(location.pathname)))return {};
+ // The expanded money panel displays its balance below the cashback badge.
+ const payment=document.body.innerText.split(/결제수단\s*구매안전 서비스/)[1]?.split(/법인카드|다른 결제 수단|현금영수증|최종 결제 금액/)[0]?.replace(/\s/g,'')||'';
+ if(/^\uFFFC*쿠페이머니(?:최대캐시적립)?:?[\d,]+원/.test(payment)&&payment.includes('잔액이부족할경우')&&
+    payment.includes('쿠페이머니충전계좌')&&!/원터치\s*결제/.test(document.body.innerText))return {note:'쿠페이머니 선택됨'};
  const radios=[...document.querySelectorAll('input[type=radio]')].filter(el=>{
   const labels=[...(el.labels||[])].map(l=>l.innerText);
   labels.push(el.parentElement?.innerText);
