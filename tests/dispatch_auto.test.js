@@ -55,9 +55,14 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
  await call(h,'assign',{...x,member:null,confirmed:true});
  const pa={profile:'1',login:a.id},pb={profile:'2',login:b.id};
  assert.ok(!(await call(a,'poll',pa)).jobId);
+ const beforeBeat=(await view(b)).queue;
+ const beat=await call(b,'poll',{...pb,heartbeat:true});
+ assert.deepEqual(beat,{heartbeat:true,busy:false});
+ assert.deepEqual((await view(b)).queue,beforeBeat);
  const j=await call(b,'poll',pb);
  assert.ok(j.jobId);
  assert.ok((await call(b,'poll',pb)).busy);
+ assert.deepEqual(await call(b,'poll',{...pb,heartbeat:true}),{heartbeat:true,busy:true});
  await db.exec("DELETE FROM gm_dispatch_presence WHERE profile_id=2; UPDATE gm_dispatch_auto SET offline_since=now()-interval '7 minutes'");
  await db.transaction(c=>route(c,'CPKR'));
  assert.equal((await view(a)).queue.length,1);

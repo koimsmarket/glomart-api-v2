@@ -58,7 +58,11 @@
   },delay);
  }
  function notify(kind){
-  if(kind==='ping')return;
+  if(kind==='ping'){
+   if(shop)document.querySelector('.liveControls')?.heartbeat?.();
+   window.dispatchEvent(new Event('gm-presence-tick'));
+   return;
+  }
   if(!kind.startsWith('probe:'))scheduleCheck();
   if(kind==='attention')return;
   if(probe&&kind==='ready')record('수신 연결됨');
@@ -134,6 +138,10 @@
   }
  }
  window.addEventListener('pagehide',stop);
+ window.addEventListener('online',()=>{
+  if(shop&&!document.querySelector('.liveControls'))return;
+  active?.abort();active=null;start();
+ });
  if(shop)window.dispatchLive={start,stop};
  else window.addEventListener('pageshow',start);
 })();

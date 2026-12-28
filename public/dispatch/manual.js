@@ -17,9 +17,13 @@ async function api(action,body={}){
   if(waiting&&['TypeError','TimeoutError','AbortError'].includes(e.name))return {retryWait:true};
   throw e;
  }
- if(waiting&&[502,503,504].includes(r.status))return {retryWait:true};
+ if(waiting&&(r.status>=500||[408,429].includes(r.status)))return {retryWait:true};
  if(r.status===401){window.dispatchEvent(new Event('gm-board-stop'));window.dispatchLive?.stop();$('auth').hidden=false;$('work').replaceChildren();}
- const data=await r.json();
+ let data;
+ try{data=await r.json();}catch(e){
+  if(waiting&&r.ok)return {retryWait:true};
+  throw e;
+ }
  if(!r.ok)throw Error(data.error||'로그인과 권한을 확인하세요.');
  return data;
 }
@@ -228,7 +232,7 @@ function render({shopRunner,salesShop,payers,automation,shop:code,profile:p,queu
   for(const k of ['CPKR','ALKR'])add(select,'option',mall(k)).value=k;
   return;
  }
- if(!order&&!new URL(location.href).searchParams.has('demo')&&!new URL(location.href).searchParams.has('receipts'))autoControls(root,p,shopRunner);
+ if(!order&&!new URL(location.href).searchParams.has('demo')&&!new URL(location.href).searchParams.has('receipts'))autoControls(root,p,shopRunner,!!j);
  const tools=add(root,'details','','supplierTools');
  add(tools,'summary',mall(p.mall)+' · '+p.profile+' · 계정 및 도구');
  add(tools,'p',[p.pc,p.profile,mall(p.mall),p.login].join(' · '));
@@ -307,43 +311,58 @@ window.addEventListener('gm-dispatch-live',()=>{
 });
 window.addEventListener('pagehide',()=>{clearTimeout(liveTimer);liveTimer=null;});
 let armed=null,checking=false,runningJob=null,liveTimer;
-function autoControls(root,p,shopRunner){
+function autoControls(root,p,shopRunner,hasJob=false){
  const key=JSON.stringify([p.id,p.login,p.mall]);
  if(armed&&armed!==key)armed=null;
  const controls=add(root,'div','','row liveControls'),line=add(controls,'span',shopRunner?'샵 우선 준비':'본사 모니터링 · 인계 대기');
  const preference='gm_auto168_'+p.id;
  const supported=()=>document.documentElement.hasAttribute('data-dispatch-168');
  const start=()=>{
-  if(controls.isConnected&&supported()&&shopRunner&&!armed&&localStorage.getItem(preference)!=='off'){
-   armed=key;draw();poll();
+  if(!started&&controls.isConnected&&supported()&&shopRunner&&!armed&&localStorage.getItem(preference)!=='off'){
+   started=true;armed=key;draw();poll();
   }
  };
  const toggle=add(controls,'button','');
- const draw=()=>{toggle.textContent=armed?'자동 준비 중지':'이 계정 자동 준비 시작';};
+ const reconnect=add(controls,'button','실행기 재연결');
+ const health=add(controls,'span','');
+ let lastBeat=0,started=false;
+ const draw=()=>{reconnect.disabled=!armed;toggle.textContent=armed?'자동 준비 중지':'이 계정 자동 준비 시작';};
  draw();
  const args={profile:p.id,login:p.login};
  toggle.onclick=async()=>{
   if(armed){
-   localStorage.setItem(preference,'off');armed=null;draw();line.textContent='중지됨';
+   localStorage.setItem(preference,'off');armed=null;draw();health.textContent='';line.textContent='중지됨';
    try{await api('poll',{...args,stop:true});}catch(e){line.textContent=e.message;}
    return;
   }
   if(!document.documentElement.hasAttribute('data-dispatch-168'))return alert('발주 도우미 1.1.0을 다시 로드하세요.');
   if(!confirm(mall(p.mall)+'에서 '+p.login+' 계정으로 로그인했습니까? 이 탭을 열어 두면 배정된 상품과 배송지를 준비합니다. 결제는 직접 합니다.'))return;
   if(window.Notification&&Notification.permission==='default')Notification.requestPermission().catch(()=>{});
-  localStorage.removeItem(preference);armed=key;draw();poll();
+  localStorage.removeItem(preference);started=true;armed=key;draw();poll();
  };
- const poll=async()=>{
-  if(!controls.isConnected||armed!==key||checking||runningJob)return;
+ const poll=async(heartbeat=false)=>{
+  if(!controls.isConnected||armed!==key||checking)return;
+  if(localStorage.getItem(preference)==='off'){armed=null;draw();health.textContent='';line.textContent='중지됨';return;}
+  if(!supported()){health.textContent='도우미 연결 대기 중';return;}
   checking=true;
+  const beatOnly=heartbeat||!!runningJob||hasJob;
   try{
-   const data=await api('poll',args);
+   const data=await api('poll',beatOnly?{...args,heartbeat:true}:args);
+   if(!controls.isConnected||armed!==key)return;
+   health.textContent='';
    if(data.registrationRequired){line.textContent=data.note;return;}
    if(data.retryWait){
     if(controls.isConnected&&armed===key)line.textContent='연결 대기 중 · 15초마다 주문 대기 상태를 다시 확인합니다.';
     return;
    }
    if(data.disabled){armed=null;line.textContent='본사 자동발주 중지';draw();return;}
+   lastBeat=Date.now();
+   health.textContent='실행기 연결 · '+new Date().toLocaleTimeString('ko-KR');
+   if(data.heartbeat){
+    if(hasJob&&!data.busy)hasJob=false;
+    if(!runningJob)line.textContent=data.busy?'진행 건 완료 후 다음 주문을 준비합니다.':'배정 주문 대기 중';
+    return;
+   }
    if(data.jobId){
     if(armed!==key){await refresh();return;}
     runningJob=String(data.jobId);
@@ -351,12 +370,17 @@ function autoControls(root,p,shopRunner){
     window.dispatchEvent(new CustomEvent('gm-prepare',{detail:runningJob}));
     setTimeout(()=>{if(runningJob===String(data.jobId)){runningJob=null;refresh();}},120000);
    }else line.textContent=data.busy?'진행 건 완료 후 다음 주문을 준비합니다.':'배정 주문 대기 중';
-  }catch(e){armed=null;draw();line.textContent=e.message;}
+  }catch(e){if(controls.isConnected&&armed===key){armed=null;draw();health.textContent='';line.textContent=e.message;}}
   finally{checking=false;}
  };
- controls.livePoll=poll;
- const timer=setInterval(()=>{if(!controls.isConnected)clearInterval(timer);else poll();},15000);
- if(armed)poll();else if(shopRunner){start();setTimeout(start,1500);}
+ reconnect.onclick=()=>poll(true);
+ controls.livePoll=()=>{if(!runningJob)return poll();};
+ controls.heartbeat=()=>{
+  if(!armed)return;
+  if(Date.now()-lastBeat>=14000)return poll(true);
+ };
+ const timer=setInterval(()=>{if(!controls.isConnected)clearInterval(timer);else if(armed)poll();else if(!started)start();},15000);
+ if(armed){started=true;poll();}else if(shopRunner){start();setTimeout(start,1500);}
 }
 window.addEventListener('gm-prepared',async e=>{
  if(!runningJob||e.detail!==runningJob)return;

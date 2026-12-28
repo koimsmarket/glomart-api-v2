@@ -194,6 +194,7 @@
   window.addEventListener('gm-live-auth',stop);window.addEventListener('gm-board-stop',stop);
  }
  window.addEventListener(hq?'gm-hq-refresh':'gm-dispatch-live',()=>load());
+ window.addEventListener('gm-presence-tick',()=>{if(document.hidden&&!running)load()});
  setInterval(()=>{if(!document.hidden&&!running)load()},15000);
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
 })();

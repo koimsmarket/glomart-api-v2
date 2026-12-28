@@ -42,7 +42,8 @@ test('open shop receives a burst and wakes the assigned worker once without open
  const document={getElementById:()=>work,documentElement:{hasAttribute:()=>true},createElement:()=>({...root,isConnected:true,children:[]})};
  const window={addEventListener:(k,v)=>listeners[k]=v,dispatchEvent:e=>started.push(e.detail)};
  let ready=false,update;
- const fetch=async url=>{calls.push(url);return {ok:true,json:async()=>ready?{jobId:8}:{}};};
+ const payloads=[];
+ const fetch=async (url,opts)=>{payloads.push(JSON.parse(opts.body));calls.push(url);return {ok:true,json:async()=>ready?{jobId:8}:{}};};
  vm.runInNewContext(source.slice(0,source.indexOf('function mall('))+source.slice(source.indexOf("window.addEventListener('gm-live-auth'"),source.indexOf("window.addEventListener('gm-prepared'"))+
  "autoControls(root,{id:1,login:'shop',mall:'CPKR'},true)",{document,root,fetch,window,AbortSignal,localStorage:{getItem:()=>null},CustomEvent:class{constructor(k,o){this.detail=o.detail}},setInterval(){},clearTimeout(){},setTimeout(fn,ms){if(ms===100)update=fn;}});
  await new Promise(setImmediate);
@@ -51,6 +52,13 @@ test('open shop receives a burst and wakes the assigned worker once without open
  await new Promise(setImmediate);
  listeners['gm-dispatch-live']();update();
  assert.deepEqual(calls,['/api/dispatch/poll','/api/dispatch/poll']);
+ assert.deepEqual(started,['8']);
+ const controls=root.children[0];
+ // The button must not dispatch another prepare event, even while the worker is busy.
+ ready=false;
+ await controls.children[2].onclick();
+ assert.equal(calls.length,3);
+ assert.equal(payloads[2].heartbeat,true);
  assert.deepEqual(started,['8']);
 });
 test('live probes cannot reach production scheduler or other screens',async t=>{

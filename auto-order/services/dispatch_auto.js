@@ -80,6 +80,8 @@ async function poll(db,actor,p,j,b){
  if(!cfg)return {disabled:true};
  await db.query(`INSERT INTO gm_dispatch_presence SELECT $1,now(),changed_at FROM gm_dispatch_grant WHERE member_id=$2
   ON CONFLICT(profile_id) DO UPDATE SET seen=now(),grant_version=excluded.grant_version`,[p.id,actor.id]);
+ // A heartbeat must never release a hold, claim work or start a checkout.
+ if(b.heartbeat===true)return {heartbeat:true,busy:!!j};
  if(j)return {busy:true};
  // Legacy explicit assignments carried a blank hold. Only restore clean ones,
  // never price, verification, cancellation or released-work holds.
