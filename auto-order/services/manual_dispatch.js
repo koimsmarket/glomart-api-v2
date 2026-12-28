@@ -302,6 +302,44 @@ async function run(db,actor,action,b={}){
    check(false,reason,409);
   }
  }
+ // A second order can own a checkout without releasing an unrelated manual review.
+ // Keep the work RUNNING until a receipt matches the immutable checkout binding.
+ if((action==='bindCheckout'||action==='receipt')&&b.secondary===true){
+  check(!actor.hq&&p?.mall==='CPKR'&&String(p.id)===String(b.profile)&&p.login===b.login&&
+   (g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')));
+  const {order,checkout,cost,revision,work}=b;
+  conflict(typeof checkout==='string'&&/^[1-9]\d{6,24}$/.test(checkout)&&Number.isSafeInteger(cost)&&cost>0);
+  await rows("SELECT pg_advisory_xact_lock(hashtext('gm-checkout'),hashtext($1))",[checkout]);
+  const binding=await one("SELECT details FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'checkout'=$1 ORDER BY id DESC LIMIT 1",[checkout]);
+  if(action==='bindCheckout'){
+   conflict(!binding&&j&&String(j.id)===b.current);
+   const r=await run(db,actor,'prepareNext',{profile:b.profile,login:p.login,order,revision,current:b.current,amount:b.amount,
+    autoNext:true,reserved:true,entryForRunner:true});
+   conflict(String(r.work)===String(work)&&r.item.pi_ii_vi===b.sku&&Number(r.item.quantity)===1&&
+    BigInt(cost)*10000n<=BigInt(b.amount)*BigInt(10000-r.margin));
+   const saved=await one("SELECT details FROM gm_dispatch_log WHERE actor=$1 AND action='prepareNext' AND details->>'order'=$2 ORDER BY id DESC LIMIT 1",[id,order]);
+   conflict(saved?.details.cost===cost&&String(saved.details.work)===String(work)&&saved.details.revision===revision&&String(saved.details.profile)===String(p.id));
+   const w=await one("UPDATE gm_auto_order_work SET work_status='RUNNING',mall_account_id=$2,started_at=now(),updated_at=now() WHERE work_id=$1 AND work_status='READY' RETURNING auto_order_no",[work,'profile:'+p.id]);
+   conflict(w&&await one("UPDATE gm_auto_order SET process_status='RUNNING',admin_id=$2,mall_account_id=$3,updated_at=now() WHERE auto_order_no=$1 AND process_status='READY' RETURNING auto_order_no",[w.auto_order_no,id,'profile:'+p.id]));
+   await rows("UPDATE gm_dispatch_auto SET quote=$2,note='결제 결과 확인 대기' WHERE work_id=$1",[work,cost]);
+   await log({secondary:true,checkout,order,cost,work,revision,profile:p.id,shop,owner:id,preferred:'MONEY',arrival:require('./dispatch_arrival')(b.arrival)});
+   return {linked:true};
+  }
+  const d=binding?.details;
+  conflict(d?.secondary&&d.order===order&&d.owner===id&&d.shop===shop&&d.profile===p.id&&d.cost===cost&&d.revision===revision&&
+   String(d.work)===String(work)&&typeof b.vendor==='string'&&/^[1-9]\d{8,24}$/.test(b.vendor));
+  const w=await one('SELECT w.auto_order_no'+source+` JOIN gm_dispatch_auto x USING(work_id)
+   JOIN gm_dispatch_assignment da USING(work_id) WHERE w.work_id=$1 AND a.order_no=$2 AND a.mall_code='CPKR'
+   AND w.work_status='RUNNING' AND a.process_status='RUNNING' AND da.member_id=$3 AND da.shop=$4 AND da.assigned_at::text=$5
+   AND x.held AND x.owner_id=$3 AND x.job_id IS NULL AND x.quote=$6 AND `+eligible+' FOR UPDATE OF g,w,a,x,da',[work,order,id,shop,revision,cost]);
+  conflict(w&&!await one('SELECT 1 FROM gm_auto_order WHERE mall_code=$1 AND mall_order_no=$2',[p.mall,b.vendor]));
+  const done=await one(`INSERT INTO gm_dispatch_job(work_id,profile_id,order_no,mall,shop,member_id,state,vendor_no,cost)
+    VALUES($1,$2,$3,$4,$5,$6,'DONE',$7,$8) RETURNING *`,[work,p.id,order,p.mall,shop,id,b.vendor,cost]);
+  await finish(done,w,b.vendor,shop,g.kind==='BUSINESS','쿠팡 주문완료 화면 대조 '+checkout);
+  await rows("UPDATE gm_dispatch_auto SET held=false,job_id=$2,note=NULL WHERE work_id=$1",[work,done.id]);
+  await log({job:done.id,order,vendor:b.vendor,cost,checkout,arrival:require('./dispatch_arrival')(b.receiptArrival)||d.arrival});
+  return {order,vendor:b.vendor};
+ }
  if(action==='prepareNext'){
   // Read-only second address form while the current checkout remains locked.
   check(!actor.hq&&p?.mall==='CPKR'&&String(p.id)===String(b.profile)&&p.login===b.login&&j?.state==='CHECKING'&&

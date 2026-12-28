@@ -21,13 +21,21 @@ function installPurchaseCheck(order,delivery,money,number,preview,cartUrl){
  const guard={url,order,number,money,preview,snapshot:JSON.stringify(delivery),filled:false,submitted:false};
  globalThis.glomartOrderCheck=guard;
  const reason=()=>{
-  if(preview)return '시험 주문서 · 결제 금지';
+  if(preview&&!guard.bound&&!guard.probing)return '시험 주문서 · 결제 금지';
+  if(guard.bound||guard.probing){
+   if(Date.now()>guard.until||location.href!==url)return '결제 대기 만료 · 다시 확인 필요';
+   const body=document.body.innerText;
+   const amounts=[...body.matchAll(/총\s*결제\s*금액\s*([\d,]+)원/g)];
+   if(amounts.length!==1||Number(amounts[0][1].replaceAll(',',''))!==(guard.bound||guard.probing)||
+    !/쿠페이\s*머니/.test(body)||/원터치\s*결제/.test(body))return '결제 금액 또는 수단 확인 필요';
+  }
   if(location.href!==url||!guard.filled)return '이번 주문의 새 배송지 입력 필요';
   const text=document.body.innerText;
   const address=tidy(text.split(/배송\s*요청사항/)[0].split(/배송지\s*변경/)[1]);
   const normalize=v=>tidy(v).replace(/^경기(?!도)/,'경기도');
   const expected=normalize(delivery.receiver_address1)+tidy(delivery.receiver_address2);
-  const actual=normalize(address.split(/휴대폰|연락처/)[0].replace(/^(최근배송지|기본배송지)/,''));
+  const street=address.split(/휴대폰|연락처/)[0].replace(/^(최근배송지|기본배송지)/,'');
+  const actual=normalize(guard.bound||guard.probing?tidy(String(text.split(/배송\s*요청사항/)[0].split(/배송지\s*변경/)[1]||'').split(/휴대폰|연락처/)[0].replace(/\s+\([^()]*,[^()]*\)\s*$/,'')).replace(/^(최근배송지|기본배송지)/,''):street);
   const recipient=tidy(text.split(/배송지\s*변경/)[0]).split('배송지').pop();
   const phone=digits(delivery.phone);
   const name=tidy(delivery.receiver_name);
@@ -35,7 +43,7 @@ function installPurchaseCheck(order,delivery,money,number,preview,cartUrl){
      (recipient!==name&&recipient!==name[0]+'*'.repeat(Math.max(0,name.length-2))+name.at(-1))||
      !expected||actual!==expected)return '이번 주문 배송지 저장·선택 및 대조 필요';
   const memo=tidy(text.split('배송 요청사항')[1]?.split('배송 1건')[0]);
-  if(!delivery.delivery_memo||memo.replace(/^변경/,'')!==tidy(/^(infrontofthedoor|atthedoor|leaveitatthedoor|leaveatthedoor)$/i.test(tidy(delivery.delivery_memo))?'문 앞':delivery.delivery_memo))return '배송 메모 확인 필요';
+  if(!delivery.delivery_memo&&!guard.bound&&!guard.probing||memo.replace(/^변경/,'')!==tidy(/^(infrontofthedoor|atthedoor|leaveitatthedoor|leaveatthedoor)$/i.test(tidy(delivery.delivery_memo))?'문 앞':delivery.delivery_memo||'문 앞'))return '배송 메모 확인 필요';
   if(money||/잔액이 부족할 경우/.test(text)){
    if(!number)return '발주 도우미에 사업자등록번호 등록 필요';
    const section=tidy(text.split(/\n\s*현금영수증\s*\n/).at(1)?.slice(0,110));
@@ -47,10 +55,21 @@ function installPurchaseCheck(order,delivery,money,number,preview,cartUrl){
  const block=e=>{
   const btn=e.target.closest?.('button,a,[role=button],input[type=submit]');
   if(e.type!=='submit'&&(!btn||!tidy(btn.innerText||btn.value).endsWith('결제하기')))return;
-  if(render()){e.preventDefault();e.stopImmediatePropagation();note.scrollIntoView({block:'center'});}
+  if(guard.bound&&e.type==='click'&&!e.isTrusted||render()){e.preventDefault();e.stopImmediatePropagation();note.scrollIntoView({block:'center'});}
  };
  window.addEventListener('click',block,true);
  window.addEventListener('submit',block,true);
+ if(preview&&!cartUrl)guard.arm=(expected,amount,probe)=>{
+  if(expected!==url||location.href!==url||!guard.filled||!guard.submitted||!money||guard.bound||!Number.isSafeInteger(amount)||amount<1)return false;
+  guard.until=Date.now()+300000;
+  if(probe){
+   guard.probing=amount;
+   try{return !reason();}finally{delete guard.probing;}
+  }
+  guard.bound=amount;
+  if(!render())return true;
+  guard.bound=null;return false;
+ };
  render();
  const timer=setInterval(()=>{if(!note.isConnected||location.href!==url)clearInterval(timer);else render();},1000);
  return {ok:true};
@@ -168,4 +187,9 @@ async function applyExpense(order){
   }
  }
  return {note:find()?'지출증빙 양식 미완료':'지출증빙 신청 결과 대조'};
+}
+
+function armBoundCheckout(order,url,amount,probe=false){
+ const guard=globalThis.glomartOrderCheck;
+ return {ok:guard?.order===order&&guard.arm?.(url,amount,probe)===true};
 }

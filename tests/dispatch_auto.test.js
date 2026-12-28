@@ -109,6 +109,17 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   await assert.rejects(run(c,b,'prepareNext',both));
   assert.deepEqual((await run(c,b,'prepareNext',{...both,reserved:true})).reservation,paired.reservation);
   assert.equal((await run(c,b,'view')).job.id,j.jobId);
+  const link={...intent,secondary:true,work:paired.reservation.work,sku:paired.reservation.item.pi_ii_vi,checkout:'12345678901',cost:7000};
+  await assert.rejects(run(c,b,'bindCheckout',{...link,cost:6999}));
+  await assert.rejects(run(c,b,'bindCheckout',{...link,revision:'stale'}));
+  assert.ok((await run(c,b,'bindCheckout',link)).linked);
+  await assert.rejects(run(c,b,'bindCheckout',link));
+  const receipt={...link,vendor:'987654321012'};
+  await assert.rejects(run(c,b,'receipt',{...receipt,cost:6999}));
+  await assert.rejects(run(c,b,'receipt',{...receipt,checkout:'12345678902'}));
+  assert.equal((await run(c,b,'receipt',receipt)).vendor,receipt.vendor);
+  await assert.rejects(run(c,b,'receipt',receipt));
+  assert.equal((await run(c,b,'view')).job.id,j.jobId);
   await c.query('ROLLBACK TO SAVEPOINT manual_wait');
   const stage=await run(c,b,'prepareNext',next);
   assert.equal(stage.item.product_url,product_url);

@@ -7,7 +7,7 @@ function fixture(){
  const c=vm.createContext({document:{body,createElement:()=>note},location:new URL('https://checkout.coupang.com/direct/checkout/12345'),setInterval(){},window:{addEventListener:(e,f)=>handlers[e]=f},profileKey:p=>p.id});
  vm.runInContext(source,c);
  const start=(num='1234569015',preview=false)=>c.installPurchaseCheck('a',{receiver_name:'김영수',phone:'01012345678',receiver_address1:'경기 테스트로 10',receiver_address2:'203호',delivery_memo:'문 앞'},true,num,preview);
- const denied=()=>{let blocked=false;handlers.click({type:'click',target:{closest:()=>({innerText:'결제하기'})},preventDefault(){blocked=true},stopImmediatePropagation(){}});return blocked};
+ const denied=()=>{let blocked=false;handlers.click({type:'click',isTrusted:true,target:{closest:()=>({innerText:'결제하기'})},preventDefault(){blocked=true},stopImmediatePropagation(){}});return blocked};
  return {start,denied,body,c,note};
 }
 test('malformed business registration numbers rejected',()=>{
@@ -65,4 +65,20 @@ test('only receipt processing consent is applied in preview and live checkout',a
   assert.equal(!!(await c.applyExpense('a')).ok,!optional);
   assert.equal(box.checked,!optional);assert.equal(open,optional);
  }
+});
+
+test('bound order remains locked until checkout verification and relocks on change',()=>{
+ const {c,body,start,denied}=fixture();
+ start('1234569015',true);
+ body.innerText+='\n쿠페이머니\n총 결제 금액\n14,900원';
+ const guard=c.glomartOrderCheck;
+ guard.filled=guard.submitted=true;
+ assert.ok(denied());
+ assert.ok(c.armBoundCheckout('a',c.location.href,14900,true).ok);
+ assert.ok(denied());
+ assert.equal(c.armBoundCheckout('wrong',c.location.href,14900).ok,false);
+ assert.ok(c.armBoundCheckout('a',c.location.href,14900).ok);
+ assert.equal(denied(),false);
+ body.innerText=body.innerText.replace('14,900','15,000');
+ assert.ok(denied());
 });

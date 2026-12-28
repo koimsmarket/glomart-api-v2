@@ -26,3 +26,15 @@ test('already loaded, rejected and timed out pages clean up listeners',async()=>
  await assert.rejects(wait(1,()=>false,10),/지연/);
  assert.equal(listeners.size,0);
 });
+
+test('nested runner snapshots ignore property order but not changed values',()=>{
+ const snap=vm.runInNewContext(worker.slice(worker.indexOf('function dispatchSnapshot'),worker.indexOf('async function previewPair'))+';dispatchSnapshot');
+ assert.equal(snap({item:{a:1,b:2}}),snap({item:{b:2,a:1}}));
+ assert.notEqual(snap({item:{a:1,b:2}}),snap({item:{b:3,a:1}}));
+});
+test('retain original tracking parameters only for matched orders',()=>{
+ const link=vm.runInNewContext(worker.slice(worker.indexOf('function trackingLink'),worker.indexOf('async function lookupShipment'))+';trackingLink',{URL});
+ const url='https://mc.coupang.com/ssr/desktop/shiptrack?vendorItemIds=124&orderId=456&invoiceNumber=123456789&context=store';
+ assert.equal(link(url,{vendor:'456',item:'124'}),url);
+ assert.equal(link(url,{vendor:'457',item:'124'}),undefined);
+});
