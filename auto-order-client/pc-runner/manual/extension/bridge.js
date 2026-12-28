@@ -33,6 +33,7 @@ window.addEventListener('gm-prepare',async e=>{
 });
 
 document.documentElement.setAttribute('data-dispatch-preview','1');
+document.documentElement.setAttribute('data-dispatch-next','1');
 const pendingPreviews=new Set();
 window.addEventListener('gm-preview-resume',async e=>{
  if(typeof e.detail!=='string'||pendingPreviews.has(e.detail))return;

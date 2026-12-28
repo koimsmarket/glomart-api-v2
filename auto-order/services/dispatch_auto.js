@@ -86,6 +86,23 @@ async function poll(db,actor,p,j,b){
  if(j){
   // A separate, pre-existing preview can resume without releasing the primary job.
   if(!b.previewOnly||p.mall!=='CPKR'||j.state!=='CHECKING'||j.vendor_no)return {busy:true};
+  // Leave a manual review untouched. Only offer fresh work to a capable,
+  // armed runner. No job claim, lock release or payment in this read.
+  if(b.nextWhileManual===true&&!j.cost){
+   const next=await get(db,ready+` AND a.order_no<>$4 AND w.requested_at>(SELECT created_at FROM gm_dispatch_job WHERE id=$5)
+    AND a.received_item_count=1 AND a.actual_payment_amount>0
+    AND NOT EXISTS(SELECT FROM gm_dispatch_auto WHERE job_id=$5)
+    AND EXISTS(SELECT FROM gm_dispatch_payment WHERE shop=$2 AND preferred='MONEY' AND money_profile=$6)
+    AND EXISTS(SELECT FROM gm_dispatch_auto x WHERE x.work_id=w.work_id AND x.owner_id=d.member_id
+     AND NOT x.held AND x.job_id IS NULL AND x.quote IS NULL AND x.note IS NULL)
+    AND NOT EXISTS(SELECT FROM gm_dispatch_job z WHERE z.order_no=a.order_no AND z.mall=a.mall_code)
+    ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 1 FOR UPDATE OF w,g,a SKIP LOCKED`,
+    [p.mall,b.shop,actor.id,j.order_no,j.id,p.id]);
+   if(next){
+    const {amount}=await get(db,'SELECT actual_payment_amount amount FROM gm_auto_order WHERE auto_order_no=$1',[next.auto_order_no]);
+    return {busy:true,preview:{order:next.order_no,current:String(j.id),revision:next.revision,amount:Number(amount),autoNext:true}};
+   }
+  }
   const row=await get(db,ready+` AND a.received_item_count=1 AND a.actual_payment_amount>0
    AND EXISTS(SELECT FROM gm_dispatch_auto x WHERE x.work_id=w.work_id AND x.held AND x.owner_id=d.member_id
     AND x.job_id IS NULL AND x.quote IS NULL AND x.note='주문서 준비 중 · 결제 금지')

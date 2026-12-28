@@ -312,7 +312,15 @@ async function run(db,actor,action,b={}){
   const multi=b.multiPreview===true;
   conflict(w&&(multi?Number(w.received_item_count)>1:Number(w.received_item_count)===1));
   const hold=await one('SELECT * FROM gm_dispatch_auto WHERE work_id=$1 FOR UPDATE',[w.work_id]);
-  conflict(!hold?.job_id&&!hold?.quote&&(!hold?.note||hold.note==='주문서 준비 중 · 결제 금지'));
+  const note=b.autoNext===true?'자동 준비 · 결제 금지':'주문서 준비 중 · 결제 금지';
+  conflict(!hold?.job_id&&!hold?.quote&&(!hold?.note||hold.note===note));
+  if(b.autoNext===true){
+   conflict(!multi&&b.revision===w.revision&&hold?.owner_id===id&&!j.cost&&
+    !await one('SELECT 1 FROM gm_dispatch_auto WHERE job_id=$1',[j.id])&&
+    !!await one("SELECT 1 FROM gm_dispatch_payment WHERE shop=$1 AND preferred='MONEY' AND money_profile=$2 FOR SHARE",[shop,p.id]));
+   if(b.reserved===true)conflict(hold.held&&hold.note===note);
+   else conflict(!hold.held&&!hold.note);
+  }
   const result=await one(`SELECT a.actual_payment_amount AS amount,g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
     g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+' WHERE w.work_id=$1',[w.work_id]);
   const {amount,...delivery}=result;
@@ -332,8 +340,8 @@ async function run(db,actor,action,b={}){
   conflict(item&&Number(item.quantity)>0);
   if(b.reserve===true){
    conflict(!hold?.note&&b.revision===w.revision&&Number.isSafeInteger(b.cost)&&b.cost>0&&BigInt(b.cost)*10000n<=BigInt(Number(amount))*BigInt(10000-policy.margin_bp));
-   await rows(`INSERT INTO gm_dispatch_auto(work_id,held,owner_id,note) VALUES($1,true,$2,'주문서 준비 중 · 결제 금지')
-    ON CONFLICT(work_id) DO UPDATE SET held=true,owner_id=$2,note=EXCLUDED.note`,[w.work_id,id]);
+   await rows(`INSERT INTO gm_dispatch_auto(work_id,held,owner_id,note) VALUES($1,true,$2,$3)
+    ON CONFLICT(work_id) DO UPDATE SET held=true,owner_id=$2,note=EXCLUDED.note`,[w.work_id,id,note]);
    await log({work:w.work_id,order:w.order_no,profile:p.id,cost:b.cost,revision:w.revision});
   }
   if(hold?.note)conflict(b.revision===w.revision&&String(hold.owner_id)===id&&b.reserved===true);
