@@ -364,7 +364,7 @@ function autoControls(root,p,shopRunner,hasJob=false){
     if(data.preview){
      line.textContent=data.preview.order+' · 예약 주문 중복 확인 및 결제 전 준비';
      window.dispatchEvent(new CustomEvent('gm-preview-resume',{detail:JSON.stringify(data.preview)}));
-    }else line.textContent=data.busy?'기존 주문 확인 대기 · 다음 예약 감시 중':'배정 주문 대기 중';
+    }else line.textContent=data.blocked|| (data.busy?'기존 주문 확인 대기 · 다음 예약 감시 중':'배정 주문 대기 중');
     return;
    }
    if(data.heartbeat){

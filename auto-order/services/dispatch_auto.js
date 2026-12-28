@@ -89,12 +89,26 @@ async function poll(db,actor,p,j,b){
   const row=await get(db,ready+` AND a.received_item_count=1 AND a.actual_payment_amount>0
    AND EXISTS(SELECT FROM gm_dispatch_auto x WHERE x.work_id=w.work_id AND x.held AND x.owner_id=d.member_id
     AND x.job_id IS NULL AND x.quote IS NULL AND x.note='주문서 준비 중 · 결제 금지')
-   AND NOT EXISTS(SELECT FROM gm_dispatch_job z WHERE z.work_id=w.work_id)
-   AND NOT EXISTS(SELECT FROM gm_dispatch_log l WHERE l.action='bindCheckout' AND l.details->>'job'=$4)
+   AND NOT EXISTS(SELECT FROM gm_dispatch_job z WHERE z.order_no=a.order_no AND z.mall=a.mall_code)
+   AND a.order_no<>$4
    AND EXISTS(SELECT FROM gm_dispatch_log l WHERE l.actor=$3 AND l.action='prepareNext' AND l.details->>'order'=a.order_no
     AND l.details->>'profile'=$5 AND l.details->>'revision'=d.assigned_at::text)
-   ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 1 FOR UPDATE OF w,g,a SKIP LOCKED`,[p.mall,b.shop,actor.id,String(j.id),String(p.id)]);
-  if(!row)return {busy:true};
+   ORDER BY w.priority DESC,w.requested_at,w.work_id LIMIT 1 FOR UPDATE OF w,g,a SKIP LOCKED`,[p.mall,b.shop,actor.id,j.order_no,String(p.id)]);
+  if(!row){
+   const blocked=await get(db,`SELECT CASE
+    WHEN EXISTS(SELECT FROM gm_dispatch_job z WHERE z.order_no=a.order_no AND z.mall=a.mall_code) THEN '기존 발주 작업 이력 확인 필요'
+    WHEN x.owner_id IS DISTINCT FROM d.member_id THEN '예약 담당자 변경'
+    WHEN x.quote IS NOT NULL OR x.job_id IS NOT NULL THEN '이전 발주 금액 또는 작업 확인 필요'
+    WHEN NOT EXISTS(SELECT FROM gm_dispatch_log l WHERE l.actor=$3 AND l.action='prepareNext'
+      AND l.details->>'order'=a.order_no AND l.details->>'profile'=$4 AND l.details->>'revision'=d.assigned_at::text)
+      THEN '예약 당시 계정 또는 배정 시각 불일치'
+    ELSE '주문 상태·배정·수량 확인 필요' END reason
+   FROM gm_dispatch_auto x JOIN gm_dispatch_assignment d USING(work_id) JOIN gm_auto_order_work w USING(work_id)
+   JOIN gm_auto_order a USING(auto_order_no)
+   WHERE d.shop=$2 AND d.member_id=$3 AND a.mall_code=$1 AND x.held AND x.note='주문서 준비 중 · 결제 금지'
+   AND w.work_status='READY' LIMIT 1`,[p.mall,b.shop,actor.id,String(p.id)]);
+   return blocked?{busy:true,blocked:blocked.reason}:{busy:true};
+  }
   const {amount}=await get(db,'SELECT actual_payment_amount amount FROM gm_auto_order WHERE auto_order_no=$1',[row.auto_order_no]);
   return {busy:true,preview:{order:row.order_no,current:String(j.id),revision:row.revision,amount:Number(amount)}};
  }

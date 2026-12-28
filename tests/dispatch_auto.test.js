@@ -93,7 +93,9 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   await run(c,b,'prepareNext',{...next,reserve:true,cost:7000,revision:stage.revision});
   await assert.rejects(run(c,b,'prepareNext',next));
   const previewPoll=()=>run(c,b,'poll',{...pb,previewOnly:true});
+  await c.query("INSERT INTO gm_dispatch_log(actor,action,details) VALUES('owner','bindCheckout',$1)",[JSON.stringify({job:String(j.jobId)})]);
   assert.equal((await previewPoll()).preview.order,order);
+  assert.equal((await run(c,b,'view')).job.id,j.jobId);
   await c.query("UPDATE gm_order SET customer_status='CANCEL_REQUESTED' WHERE order_no=$1",[order]);
   assert.equal((await previewPoll()).preview,undefined);
   await c.query("UPDATE gm_order SET customer_status=NULL WHERE order_no=$1",[order]);
