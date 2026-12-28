@@ -114,7 +114,10 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   await assert.rejects(run(c,b,'bindCheckout',{...link,revision:'stale'}));
   assert.ok((await run(c,b,'bindCheckout',link)).linked);
   await assert.rejects(run(c,b,'bindCheckout',link));
-  const receipt={...link,vendor:'987654321012'};
+  const recovered=await run(c,b,'receiptBinding',{checkout:link.checkout});
+  assert.equal(recovered.binding.order,link.order);
+  assert.equal(recovered.binding.cost,link.cost);
+  const receipt={...recovered.binding,vendor:'987654321012'};
   await assert.rejects(run(c,b,'receipt',{...receipt,cost:6999}));
   await assert.rejects(run(c,b,'receipt',{...receipt,checkout:'12345678902'}));
   assert.equal((await run(c,b,'receipt',receipt)).vendor,receipt.vendor);

@@ -227,6 +227,7 @@ async function request(action,body){
  if(action==='view'||action==='prepareNext')body={...body,entryForRunner:true};
  if(typeof location!=='undefined'&&location.origin!=='https://biz.glomart.kr')return null;
  const r=await fetch('/api/dispatch/'+action,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',redirect:'error',body:JSON.stringify(body)});
+ if(!r.ok&&['paymentPrompt','receiptBinding'].includes(action))return {status:r.status};
  if(!r.ok&&action==='shipmentNext')return {status:r.status};
  if(!r.ok&&(action==='preflight'||action==='prepareNext')){
   const {error}=await r.json().catch(()=>({}));
@@ -1285,18 +1286,30 @@ async function attachReceipt(id,checkout,prompt){
   if(t.discarded||t.pendingUrl||t.status!=='complete')continue;
   const result=await inject(t.id,request,prompt?'paymentPrompt':'receiptBinding',{checkout}).catch(()=>null);
   const body=result?.binding;
+  if(prompt&&!body)await inject(id,authStatus,'인증 대기 연결 확인 필요 · '+(result?.status||'실행센터 미연결')).catch(()=>{});
   if(!body||body.checkout!==checkout||existing&&(existing.body.order!==body.order||existing.body.cost!==body.cost))continue;
   await chrome.storage.session.set({[key]:{body,center:t.id,expires:Date.now()+7200000}});
+  if(prompt)await inject(id,authStatus,body.order+' · 추가 인증 대기 · 결과 자동 확인 연결됨').catch(()=>{});
   if(prompt)await inject(t.id,displayWatch,body.order+' · 쿠팡 추가 인증 대기 · 기존 창에서 인증만 진행하세요').catch(()=>{});
   return true;
  }
  return false;
 }
 // Restore the listener on update without reloading the checkout or sending any payment request.
+function authStatus(note){
+ if(location.origin!=='https://checkout.coupang.com')return;
+ const el=document.getElementById('gm-auth-status')||document.createElement('div');
+ el.id='gm-auth-status';el.setAttribute('role','status');el.textContent=note;
+ el.style.cssText='position:fixed;bottom:4px;left:4px;pointer-events:none;color:#fff;background:#164264;padding:6px;z-index:10000';
+ if(!el.isConnected)document.body.append(el);
+ return true;
+}
 async function resumeAuthWatch(){
  const tabs=await chrome.tabs.query({url:'https://checkout.coupang.com/direct/checkout/*'});
- for(const t of tabs)if(!t.discarded&&!t.pendingUrl)
-  await chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},files:['auth-watch.js']}).catch(()=>{});
+ for(const t of tabs)if(!t.discarded&&!t.pendingUrl){
+  const result=await chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},files:['auth-watch.js']}).catch(()=>[]);
+  if(!result.some(r=>r.result==='listening'))await inject(t.id,authStatus,'기존 주문서 인증 감지 연결 확인 필요 · '+result.length).catch(()=>{});
+ }
 }
 async function capturePaidTab(id){
  const key='receipt:'+id;

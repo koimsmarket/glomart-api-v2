@@ -15,4 +15,5 @@
  observer.observe(document.documentElement,{childList:true,subtree:true,characterData:true});
  const timer=setInterval(check,5000);
  check();
+ return 'listening';
 })();
