@@ -1,0 +1,21 @@
+'use strict';
+const test=require('node:test'), assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+for(const action of ['shopPayment','savePayment'])test(action+' shows and submits only chosen fields',()=>{
+ const node=(tag,text)=>({tag,text,children:[],style:{},setAttribute(){},replaceChildren(){this.children=[]}});
+ const root=node('main'),sent=[];
+ const add=(p,t,s)=>{const el=node(t,s);p.children.push(el);return el};
+ const ctx=vm.createContext({add,shop:x=>x,btn:(p,s,fn)=>{add(p,'button',s).onclick=fn},refresh:(a,b)=>{assert.equal(a,action);sent.push(b)}});
+ vm.runInContext(fs.readFileSync('public/dispatch/payments.js','utf8'),ctx);
+ ctx.paymentEditor(root,{payers:[{shop:'s'}],payments:[],profiles:[{shop:'s',mall:'CPKR',id:'7',member_id:'owner'}]},action);
+ const all=p=>[p,...p.children.flatMap(all)],find=s=>all(root).find(x=>x.text===s);
+ const click=s=>find(s).onclick(),save=()=>click('기본 결제수단으로 저장');
+ assert.equal(all(root).filter(e=>e.tag==='input'||e.tag==='select').length,0);
+ click('카드');save();assert.equal(sent.length,0);
+ click('쿠페이머니');assert.ok(!find('카드사'));save();
+ assert.equal(sent[0].money,'7');assert.ok(!('card' in sent[0]));
+ click('계좌이체');save();assert.equal(sent.length,1);
+ find('은행명').children[0].value='하나은행';find('계좌 끝 4자리').children[0].value='0123';save();
+ assert.equal(sent[1].transfer,'7');assert.equal(sent[1].accountLast4,'0123');
+ click('카드');assert.ok(!find('은행명'));find('카드사').children[0].value='하나';find('카드 끝 4자리').children[0].value='4321';save();
+ assert.equal(sent[2].card,'7');assert.equal(sent[2].preferred,'CARD');
+});

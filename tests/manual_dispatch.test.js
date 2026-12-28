@@ -13,7 +13,7 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  CREATE TABLE gm_order_item(order_no text,pi_ii_vi text,mall_code text,product_url text,created_at timestamp);
  CREATE TABLE gm_order(order_no text primary key,member_id text,payment_status text,order_status text,customer_status text,seller_status text,shipping_status text default 'pending',updated_at timestamp,cs_status text,cancel_status text,refund_status text,refund_amount int,refund_completed_at timestamp,purchase_confirmed_at timestamp,purchase_confirmed_yn text,
  receiver_name text,receiver_mobile text,receiver_phone text,receiver_safe_phone text,receiver_zipcode text,receiver_address1 text,receiver_address2 text,delivery_memo text);`);
- for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','164_manual_dispatch','167_dispatch_assignment','167_dispatch_assignment','171_dispatch_payment','168_dispatch_auto','168_dispatch_auto'])
+ for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','164_manual_dispatch','167_dispatch_assignment','167_dispatch_assignment','171_dispatch_payment','209_dispatch_transfer','209_dispatch_transfer','168_dispatch_auto','168_dispatch_auto'])
   await db.exec(fs.readFileSync('migrations/'+f+'.sql','utf8').replace(/^\uFEFF/,''));
  const grant={member:b.id,shop:'AG000002',kind:'BUSINESS',enabled:true};
  await assert.rejects(call(b,'grant',grant),/권한/);
@@ -184,6 +184,17 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  await assert.rejects(call(b,'shopPayment',{...setting,revision:'1',preferred:'MONEY'}));
  await call(operator,'shopPayment',{...setting,revision:'1',preferred:'MONEY'});
  assert.equal((await view()).payment.preferred,'MONEY');
+ assert.equal(String((await view()).payment.card_profile),String(prof.id));
+ const bank={shop:setting.shop,revision:'2',preferred:'TRANSFER',transfer:String(prof.id),bank:'하나은행',accountLast4:'0123'};
+ for(const patch of [{bank:'123456789'},{accountLast4:'12345'},{transfer:null},{preferred:'INVALID'}])
+  await assert.rejects(call(operator,'shopPayment',{...bank,...patch}));
+ await call(operator,'shopPayment',bank);
+ const transfer=(await view()).payment;
+ assert.equal(transfer.bank,bank.bank);
+ assert.equal(transfer.account_last4,'0123');
+ assert.equal(transfer.preferred,'TRANSFER');
+ await call(operator,'shopPayment',{...setting,revision:'3',preferred:'MONEY',issuer:'',last4:''});
+ assert.equal((await view()).payment.last4,'1234');
  assert.ok((await call(operator,'cardJobs')).vendors.includes(paid.vendor));
  const tax={vendor:paid.vendor,total:21100,taxable:3636,vat:364,nonTaxable:17100};
  await assert.rejects(call(b,'cardTax',tax));

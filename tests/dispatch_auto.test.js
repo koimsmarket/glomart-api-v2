@@ -15,7 +15,7 @@ async function setupDispatch(t){
  CREATE TABLE gm_order_item(order_no text,pi_ii_vi text,mall_code text,product_url text,created_at timestamp,product_name text default 'test',quantity int default 1,product_amount int default 10000);
  CREATE TABLE gm_order(order_no text primary key,member_id text,payment_status text,order_status text,customer_status text,seller_status text,shipping_status text default 'pending',updated_at timestamp,cs_status text,cancel_status text,refund_status text,refund_amount int,refund_completed_at timestamp,purchase_confirmed_at timestamp,purchase_confirmed_yn text,
  receiver_name text,receiver_mobile text,receiver_phone text,receiver_safe_phone text,receiver_zipcode text,receiver_address1 text,receiver_address2 text,delivery_memo text,ordered_at timestamp default now(),total_payment_price int default 10000);`);
- for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','167_dispatch_assignment','171_dispatch_payment','168_dispatch_auto','173_dispatch_live','174_cancel_delegation','174_cancel_delegation','115_gm_order_tax_amount'])
+ for(const f of ['101_gm_auto_order','161_order_shop_attribution','164_manual_dispatch','167_dispatch_assignment','171_dispatch_payment','209_dispatch_transfer','209_dispatch_transfer','168_dispatch_auto','173_dispatch_live','174_cancel_delegation','174_cancel_delegation','115_gm_order_tax_amount'])
   await db.exec(fs.readFileSync('migrations/'+f+'.sql','utf8').replace(/^\uFEFF/,''));
  await call(h,'grant',{member:b.id,kind:'BUSINESS',shop:'AG000002',enabled:true});
  for(const u of [a,b])await call(u,'bind',{confirmed:true,pc:'PC',profile:u.id,mall:'CPKR',login:u.id});

@@ -58,10 +58,15 @@ async function refresh(action,body){
    paymentEditor(panel,{payers:[{shop:view.shop}],payments:view.payment?[{...view.payment,shop:view.shop}]:[],profiles:profiles.map(x=>({...x,shop:view.shop,member_id:view.id}))},'shopPayment');
   }
   if(view.payment?.preferred){
+   if(view.payment.preferred==='TRANSFER'){
+    const x=view.payment;
+    $('work').prepend(add($('work'),'p','기본 결제수단 · 계좌이체 · '+x.bank+' · 끝 '+x.account_last4+' · 자동발주 중지'));
+   }else{
    const x=view.payment,isCard=x.preferred==='CARD',key=isCard?x.card_profile:x.money_profile;
    const note=add($('work'),'p','기본 결제수단 · '+(isCard?x.issuer+' 법인카드 · 끝 '+x.last4+' · 일시불':'쿠페이머니 · 사업자 지출증빙 확인')+
      (String(key)===String(view.profile.id)?' · 결제는 직접 진행하세요.':' · 연결 프로필이 다릅니다. 결제 전 본사 확인 필요'));
    $('work').prepend(note);
+   }
   }
   if(!selected)orderList(view.shop);
   window.dispatchLive?.start();

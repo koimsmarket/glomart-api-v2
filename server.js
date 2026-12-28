@@ -332,6 +332,7 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/168_dispatch_auto.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/169_dispatch_fee.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/171_dispatch_payment.sql'),'utf8'));
+  await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/209_dispatch_transfer.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/172_dispatch_session.sql'),'utf8'));
   const wakeDispatch=require('./auto-order/services/dispatch_auto').start(pool);
   app.locals.wakeDispatch=wakeDispatch;

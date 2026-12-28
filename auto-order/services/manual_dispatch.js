@@ -80,15 +80,27 @@ async function run(db,actor,action,b={}){
   }else check(actor.hq);
   const code=field(b.shop,24);
   conflict((await payers()).some(x=>x.shop===code));
-  const {card,money,preferred,issuer,last4}=b;
-  check([card,money].every(x=>x===null||typeof x==='string'&&/^[1-9]\d{0,17}$/.test(x))&&
-   (card?['하나','우리','신한','KB국민','BC','삼성','롯데','현대','NH농협','기업','기타'].includes(issuer)&&typeof last4==='string'&&/^\d{4}$/.test(last4):issuer===null&&last4===null)&&
-   (preferred==='CARD'&&card||preferred==='MONEY'&&money||preferred===null&&!money&&!card),'결제수단과 기본값을 확인하세요.',400);
-  for(const pid of new Set([card,money].filter(Boolean)))conflict(await one("SELECT id FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall='CPKR' AND id=$2 AND ($3::text IS NULL OR member_id=$3) FOR SHARE",[code,pid,local?actor.id:null]));
-  const params=[code,card,issuer,last4,money,preferred];
-  if(String(b.revision)==='0')await rows('INSERT INTO gm_dispatch_payment(shop,card_profile,issuer,last4,money_profile,preferred) VALUES($1,$2,$3,$4,$5,$6)',params);
-  else conflict(await one('UPDATE gm_dispatch_payment SET card_profile=$2,issuer=$3,last4=$4,money_profile=$5,preferred=$6,revision=revision+1 WHERE shop=$1 AND revision=$7 RETURNING shop',[...params,b.revision]));
-  await log({shop:code,preferred,card,money});return {};
+  const {preferred}=b;
+  const card=preferred==='CARD'?b.card:null,money=preferred==='MONEY'?b.money:null,transfer=preferred==='TRANSFER'?b.transfer:null;
+  const issuer=card?b.issuer:null,last4=card?b.last4:null;
+  const bank=transfer?field(b.bank,24):null,suffix=transfer?b.accountLast4:null;
+  const pid=card||money||transfer;
+  check(preferred===null?(!b.money&&!b.card&&!b.transfer):typeof pid==='string'&&/^[1-9]\d{0,17}$/.test(pid),'선택한 결제수단의 쿠팡 계정을 확인하세요.',400);
+  if(card)check(['하나','우리','신한','KB국민','BC','삼성','롯데','현대','NH농협','기업','기타'].includes(issuer)&&typeof last4==='string'&&/^\d{4}$/.test(last4),'카드사와 카드 끝 4자리를 확인하세요.',400);
+  if(transfer)check(/^[가-힣a-zA-Z ]{1,24}$/.test(bank)&&typeof suffix==='string'&&/^\d{4}$/.test(suffix),'은행명과 계좌 끝 4자리를 확인하세요.',400);
+  if(pid)conflict(await one("SELECT id FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall='CPKR' AND id=$2 AND ($3::text IS NULL OR member_id=$3) FOR SHARE",[code,pid,local?actor.id:null]));
+  const params=[code,card,issuer,last4,money,preferred,transfer,bank,suffix];
+  if(String(b.revision)==='0')await rows('INSERT INTO gm_dispatch_payment(shop,card_profile,issuer,last4,money_profile,preferred,transfer_profile,bank,account_last4) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',params);
+  else conflict(await one(`UPDATE gm_dispatch_payment SET
+   card_profile=CASE WHEN $6::text IS NULL OR $6='CARD' THEN $2 ELSE card_profile END,
+   issuer=CASE WHEN $6::text IS NULL OR $6='CARD' THEN $3 ELSE issuer END,
+   last4=CASE WHEN $6::text IS NULL OR $6='CARD' THEN $4 ELSE last4 END,
+   money_profile=CASE WHEN $6::text IS NULL OR $6='MONEY' THEN $5 ELSE money_profile END,
+   preferred=$6::text,transfer_profile=CASE WHEN $6::text IS NULL OR $6='TRANSFER' THEN $7 ELSE transfer_profile END,
+   bank=CASE WHEN $6::text IS NULL OR $6='TRANSFER' THEN $8 ELSE bank END,
+   account_last4=CASE WHEN $6::text IS NULL OR $6='TRANSFER' THEN $9 ELSE account_last4 END,
+   revision=revision+1 WHERE shop=$1 AND revision=$10 RETURNING shop`,[...params,b.revision]));
+  await log({shop:code,preferred,profile:pid});return {};
  }
  if(action==='payerConfirm'){
   check(actor.hq);
@@ -262,6 +274,15 @@ async function run(db,actor,action,b={}){
   return require('./dispatch_certificate')(db,{action,b,shop,id,check,log,p,j});
  }
  if(p?.mall==='CPKR'&&((action==='poll'&&!b.stop)||['verify','bindCheckout','claim','prepareNext'].includes(action))){
+  const transfer=await one("SELECT 1 FROM gm_dispatch_payment WHERE shop=$1 AND preferred='TRANSFER' FOR SHARE",[shop]);
+  if(transfer){
+   const reason='계좌이체는 쿠팡에서 직접 확인해 주세요. 자동 결제는 지원하지 않습니다.';
+   if(action==='poll'){
+    await rows('DELETE FROM gm_dispatch_presence WHERE profile_id=$1',[p.id]);
+    return {registrationRequired:true,note:reason};
+   }
+   check(false,reason,409);
+  }
   const money=await one("SELECT money_profile FROM gm_dispatch_payment WHERE shop=$1 AND preferred='MONEY' FOR SHARE",[shop]);
   if(money&&(String(p.id)!==String(money.money_profile)||!await one("SELECT 1 FROM gm_dispatch_certificate WHERE shop=$1 AND owner_id=$2 FOR SHARE",[shop,id]))){
    const reason='쿠페이머니 발주 중지 · 샵 사업자등록번호와 결제 프로필을 확인하세요.';
@@ -344,7 +365,7 @@ async function run(db,actor,action,b={}){
  }
  if(action==='view'){
   const result={id,shop,profile:p,job:j,queue:[],shopRunner:g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')};
-  if(p?.mall==='CPKR')result.payment=await one('SELECT revision,preferred,card_profile,money_profile,issuer,last4 FROM gm_dispatch_payment WHERE shop=$1',[shop]);
+  if(p?.mall==='CPKR')result.payment=await one('SELECT revision,preferred,card_profile,money_profile,issuer,last4,transfer_profile,bank,account_last4 FROM gm_dispatch_payment WHERE shop=$1',[shop]);
   if(j)result.salesShop=(await one("SELECT shop FROM gm_order_shop_attribution WHERE order_no=$1 AND state='assigned'",[j.order_no]))?.shop;
   if(b.order){
    const order=field(b.order);
@@ -406,7 +427,7 @@ async function run(db,actor,action,b={}){
    conflict(Number(item.n)===1);
    await rows("SELECT pg_advisory_xact_lock(hashtext('gm-checkout'),hashtext($1))",[b.checkout]);
    conflict(!await one("SELECT 1 FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'checkout'=$1 AND details->>'job'<>$2",[b.checkout,String(j.id)]));
-   const payment=await one('SELECT preferred,card_profile,money_profile,issuer,last4 FROM gm_dispatch_payment WHERE shop=$1 AND preferred IS NOT NULL FOR SHARE',[shop]);
+   const payment=await one('SELECT preferred,card_profile,money_profile,issuer,last4,transfer_profile,bank,account_last4 FROM gm_dispatch_payment WHERE shop=$1 AND preferred IS NOT NULL FOR SHARE',[shop]);
    if(payment)conflict(String(payment.preferred==='CARD'?payment.card_profile:payment.money_profile)===String(p.id));
    await log({job:String(j.id),checkout:b.checkout,cost:b.cost,preferred:payment?.preferred,arrival:require('./dispatch_arrival')(b.arrival)});
    return {payment};
