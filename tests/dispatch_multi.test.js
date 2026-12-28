@@ -2,10 +2,60 @@
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
 function setup(){
  const ctx=vm.createContext({URL,window:{},document:{body:{innerText:'장바구니에 담은 상품이 없습니다.'}},location:new URL('https://cart.coupang.com/cartView.pang')});
- for(const file of ['CPKR_CART.js','prepare.js','multi.js'])vm.runInContext(fs.readFileSync('auto-order-client/pc-runner/manual/extension/'+file,'utf8'),ctx);
+ for(const file of ['CPKR_CART.js','prepare.js','multi.js','direct.js','expense.js'])vm.runInContext(fs.readFileSync('auto-order-client/pc-runner/manual/extension/'+file,'utf8'),ctx);
  return ctx;
 }
+test('cart checkout must keep all four seller ids, quantities, checkout and exact amount',()=>{
+ const c=setup(),lines=c.multiSpecs(order);
+ const url='https://checkout.coupang.com/cart/checkout/100?item%5B%5D='+lines.map(x=>x.vendor+':'+x.quantity).reverse().join('%2C');
+ c.location=new URL(url);
+ c.document.body.innerText=['주문/결제',...lines.map(x=>'수량 '+x.quantity+'개 / 무료배송'),'총 결제 금액','91,190원'].join('\n');
+ const spec={cart:{url,lines},amount:121100,cost:91190};
+ assert.equal(c.directPage(spec,'verify').cost,91190);
+ for(const patch of [{cost:91191},{amount:91189},{cart:{url,lines:lines.slice(1)}},{cart:{url,lines:[...lines.slice(1),lines[1]]}}])
+  assert.ok(c.directPage({...spec,...patch},'verify').error);
+ c.location=new URL(url.replace('30001','30005'));
+ assert.ok(c.directPage({...spec,cart:{url:c.location.href,lines}},'verify').error);
+});
 const order={stage:'PENDING',total_payment_price:121100,mall_code:'CPKR',products:[1,2,3,4].map(i=>({pi_ii_vi:'10000_20000_3000'+i,name:'test',link_source:'fallback',mall:'CPKR',quantity:i}))};
+test('four-line dry run uses only the assigned delivery, business receipt and a new unsaved address',async()=>{
+ for(const mode of ['open','code','changed','noCertificate','noEntry']){
+  const c=setup(),p={id:'1',mall:'CPKR'},steps=[],url='https://checkout.coupang.com/cart/checkout/123';
+  const row={...order,order_no:'test',assigned_shop:'shop',operator_id:'runner'},lines=c.multiSpecs(row);
+  let frame='',reads=0;
+  Object.assign(c,{request(){},displayFollowing(){},delay:async()=>{},profileKey:x=>x.id,remembered:async()=>true,
+   chrome:{tabs:{get:async()=>({url})},scripting:{executeScript:async({target,func,args})=>{
+    if(target.allFrames)return frame?[{frameId:1,documentId:'doc',result:frame}]:[];
+    let result;
+    if(func===c.addressPicker){frame='/addressbook/new';result={opened:true};steps.push('new')}
+    else if(func===c.addressPickerCheck)result={form:true};
+    else if(func===c.prepare){assert.equal(args[0].delivery.receiver_name,'test');steps.push('address');result={ok:true}}
+    else if(args.length){steps.push(args[0].mode);result={ok:true,access:mode!=='noEntry'}}
+    else result={ready:true};
+    return [{result}];
+   }}},
+   inject:async(id,fn,a,b)=>{
+    if(fn===c.request){
+     if(a==='view')return {shopRunner:true,profile:p,id:'runner',shop:'shop',job:{id:9,state:'CHECKING'}};
+     if(a==='certificateStatus')return {certificate:mode==='noCertificate'?null:{registration:'1234567891'}};
+     assert.equal(a,'prepareNext');assert.equal(b.lines.length,4);assert.equal(b.multiPreview,true);
+     return {revision:'r',margin:0,delivery:{receiver_name:mode==='changed'&&reads++?'other':'test',phone:'test',receiver_address1:'test',delivery_memo:'문 앞',entry:mode==='code'?{mode,code:'test'}:null}};
+    }
+    if(fn===c.directPage){if(b==='change')frame='/addressbook/picker';return {cost:91190}}
+    if(fn===c.displayFollowing)return true;
+    if(fn===c.moneyOnly){steps.push('money');return {note:'쿠페이머니 선택됨'}}
+    if(fn===c.applyExpense)steps.push('receipt');
+    return {ok:true};
+   }});
+  const run=c.multiCheckout(1,2,p,row,lines,url,91190,async()=>{});
+  if(['open','code'].includes(mode)){
+   await run;assert.deepEqual(steps,['money','receipt','new','address',mode]);
+  }else{
+   await assert.rejects(run);
+   if(mode!=='noEntry')assert.deepEqual(steps,[]);
+  }
+ }
+});
 test('multi requires unique assigned supplier lines before any cart action',()=>{
  const ctx=setup();
  assert.equal(ctx.multiSpecs(order).length,4);
@@ -37,6 +87,22 @@ test('catalog alias requires exact seller option, matching title and every optio
  assert.ok((await c.multiCartPage('verify',ls,0)).error);
 });
 
+test('multi waits only for owned cart transitions and fails closed on changed tabs',async()=>{
+ const c=setup(),cart=c.location.href,checkout='https://checkout.coupang.com/direct/checkout/123';
+ let t={status:'loading',url:cart,pendingUrl:checkout},slot=15;
+ c.chrome={tabs:{get:async()=>t},storage:{session:{get:async k=>({[k]:{id:slot}})}}};
+ c.delay=async()=>{t={status:'complete',url:checkout}};
+ await assert.rejects(c.multiReady(15,cart,false),/주소 변경/);
+ assert.equal(await c.multiReady(15,cart,true),checkout);
+ for(const change of [{active:true},{pinned:true},{pendingUrl:'https://example.org/'},{url:'https://checkout.coupang.com.example.org/'}]){
+  t={status:'complete',url:cart,...change};
+  await assert.rejects(c.multiReady(15,cart,true),/작업 탭/);
+ }
+ t={status:'complete',url:cart};slot=16;
+ await assert.rejects(c.multiReady(15,cart,true),/연결 변경/);
+ slot=15;t.status='loading';c.delay=async()=>{};
+ await assert.rejects(c.multiReady(15,cart,true),/전환 지연/);
+});
 test('ordinary purchase only when the non-membership total matches',()=>{
  const c=setup(),d=c.document;
  let clicks=0;

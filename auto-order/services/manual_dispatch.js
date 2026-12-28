@@ -279,13 +279,22 @@ async function run(db,actor,action,b={}){
   const policy=await one('SELECT margin_bp FROM gm_dispatch_policy WHERE enabled FOR SHARE');
   conflict(policy);
   const w=await one(ready+' AND a.order_no=$4 FOR UPDATE OF g,w,a',[p.mall,shop,id,field(b.order)]);
-  conflict(w&&Number(w.received_item_count)===1);
+  const multi=b.multiPreview===true;
+  conflict(w&&(multi?Number(w.received_item_count)>1:Number(w.received_item_count)===1));
   const hold=await one('SELECT * FROM gm_dispatch_auto WHERE work_id=$1 FOR UPDATE',[w.work_id]);
   conflict(!hold?.job_id&&!hold?.quote&&(!hold?.note||hold.note==='주문서 준비 중 · 결제 금지'));
   const result=await one(`SELECT a.actual_payment_amount AS amount,g.receiver_name,coalesce(nullif(g.receiver_safe_phone,''),nullif(g.receiver_mobile,''),g.receiver_phone) phone,
     g.receiver_zipcode,g.receiver_address1,g.receiver_address2,g.delivery_memo`+source+' WHERE w.work_id=$1',[w.work_id]);
   const {amount,...delivery}=result;
   conflict(Number.isSafeInteger(b.amount)&&Number(amount)>0&&Number(amount)===b.amount);
+  if(multi){
+   conflict(!b.reserve&&!b.reserved&&!hold?.note&&b.entryForRunner===true);
+   const lines=await rows('SELECT pi_ii_vi,quantity FROM gm_auto_order_item WHERE auto_order_no=$1 ORDER BY pi_ii_vi',[w.auto_order_no]);
+   conflict(lines.length===Number(w.received_item_count)&&Array.isArray(b.lines)&&b.lines.length===lines.length&&
+    lines.every((x,i)=>x.pi_ii_vi&&x.pi_ii_vi===b.lines[i]?.pi_ii_vi&&Number(x.quantity)===b.lines[i].quantity));
+   await require('../../services/order_entry').read(db,w.order_no,delivery);
+   return {delivery,revision:w.revision,margin:policy.margin_bp,work:w.work_id};
+  }
   const item=await one(`SELECT product_name,option_name,option_value,quantity,source_uid,pi_ii_vi,COALESCE(NULLIF(to_jsonb(i)->>'product_url',''),
    (SELECT CASE WHEN count(*)=1 THEN min(o.product_url) END FROM gm_order_item o WHERE o.order_no=i.order_no AND o.pi_ii_vi=i.pi_ii_vi AND o.mall_code=i.mall_code)) AS product_url
     FROM gm_auto_order_item i WHERE auto_order_no=$1`,[w.auto_order_no]);

@@ -72,6 +72,15 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   await c.query('UPDATE gm_auto_order SET actual_payment_amount=8400 WHERE order_no=$1',[order]);
   await c.query('UPDATE gm_order_item SET product_url=$2 WHERE order_no=$1',[order,product_url]);
   const next={...pb,current:j.jobId,order,amount:8400};
+  await c.query('SAVEPOINT multi_preview');
+  await c.query("UPDATE gm_auto_order SET received_item_count=2 WHERE order_no=$1",[order]);
+  await c.query("INSERT INTO gm_auto_order_item(auto_order_no,order_no,pi_ii_vi,mall_code) SELECT auto_order_no,order_no,'80000_20000_30000',mall_code FROM gm_auto_order WHERE order_no=$1",[order]);
+  const preview={...next,multiPreview:true,entryForRunner:true,lines:[sku,'80000_20000_30000'].map(pi_ii_vi=>({pi_ii_vi,quantity:1}))};
+  assert.ok((await run(c,b,'prepareNext',preview)).delivery);
+  for(const patch of [{reserve:true},{lines:[]},{amount:1},{entryForRunner:false}])
+   await assert.rejects(run(c,b,'prepareNext',{...preview,...patch}));
+  await assert.rejects(run(c,a,'prepareNext',preview));
+  await c.query('ROLLBACK TO SAVEPOINT multi_preview');
   const stage=await run(c,b,'prepareNext',next);
   assert.equal(stage.item.product_url,product_url);
   await assert.rejects(run(c,a,'prepareNext',next));

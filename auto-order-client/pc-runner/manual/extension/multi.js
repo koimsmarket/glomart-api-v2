@@ -91,6 +91,51 @@ function multiStop(){
  box.textContent='다품목 주문서 검증 · 결제 금지';document.body.prepend(box);
  return {ok:true};
 }
+// The cart can reload while the order button opens the checkout. Never re-click it.
+async function multiReady(id,cart,allowCheckout){
+ const allowed=url=>url===cart||(allowCheckout&&/^https:\/\/(?:checkout|order)\.coupang\.com\//.test(url));
+ for(let i=0;i<20;i++){
+  const t=await chrome.tabs.get(id);
+  if(t.active||t.pinned)throw Error('작업 탭 활성화 또는 고정');
+  if((await chrome.storage.session.get('dispatch-work:CPKR'))['dispatch-work:CPKR']?.id!==id)throw Error('작업 탭 연결 변경');
+  if(!allowed(t.url)||(t.pendingUrl&&!allowed(t.pendingUrl)))throw Error('작업 탭 주소 변경');
+  if(!t.pendingUrl&&t.status==='complete')return t.url;
+  await delay(250);
+ }
+ throw Error('장바구니 화면 전환 지연');
+}
+async function multiCheckout(center,id,p,order,lines,url,cost,owned){
+ const api=(action,b={})=>inject(center,request,action,b);
+ const amount=Number(order.total_payment_price),orderNo=order.order_no;
+ const identities=lines.map(({pi_ii_vi,quantity})=>({pi_ii_vi,quantity}));
+ const snapshot=async()=>{
+  await owned();
+  if((await chrome.tabs.get(id)).url!==url||!await remembered(p))throw Error('주문서 또는 계정 변경');
+  const v=await api('view'),j=v.job,shop=v.shop;
+  if(!v.shopRunner||v.id!==order.operator_id||shop!==order.assigned_shop||profileKey(v.profile)!==profileKey(p)||
+   j?.state!=='CHECKING'||j.vendor_no||v.payment?.preferred&&
+   (v.payment.preferred!=='MONEY'||String(v.payment.money_profile)!==String(p.id)))throw Error('배정·쿠페이머니 설정 확인');
+  let data;
+  if(order.stage==='PENDING'){
+   data=await api('prepareNext',{profile:p.id,current:j.id,login:p.login,order:orderNo,amount,multiPreview:true,lines:identities});
+   if(!data?.revision||!Number.isInteger(data.margin)||cost*10000>amount*(10000-data.margin))throw Error('다품목 배송지 권한 또는 마진 확인');
+  }else{
+   if(j.order_no!==orderNo||Number(v.saleAmount)!==amount||v.automation?.held)throw Error('발주 작업 변경');
+   data={delivery:v.delivery};
+  }
+  const registered=(await api('certificateStatus',{shop,showRegistration:true}))?.certificate;
+  if(!businessId(registered?.registration)||!data.delivery?.receiver_name||!data.delivery.phone||!data.delivery.receiver_address1)
+   throw Error('사업자등록번호 또는 배송정보 확인');
+  return {current:j.id,shop,registered,data};
+ };
+ const before=await snapshot();
+ const fresh=async()=>{if(JSON.stringify(await snapshot())!==JSON.stringify(before))throw Error('배송·증빙 변경')};
+ const first={job:{order_no:orderNo,id:'preview-'+orderNo},items:identities,delivery:before.data.delivery,
+  registered:before.registered,shop:before.shop,preview:true,pairPreview:true,moneyReview:true,
+  cart:{url,lines:lines.map(({vendor,quantity})=>({vendor,quantity}))}};
+ const result=await finishDirect(center,id,p,first,amount,fresh,true,cost);
+ if(result?.ready!==true)throw Error('배송 요청사항 또는 증빙 확인 필요');
+}
 async function multiRun(center,p,order,guard,progress,clearTest=false){
  const lines=multiSpecs(order),key='multi-cart:'+profileKey(p),cart='https://cart.coupang.com/cartView.pang';
  const must=(ok,msg)=>{if(!ok)throw Error(msg)};
@@ -194,20 +239,27 @@ async function multiRun(center,p,order,guard,progress,clearTest=false){
    done=next;
   }
   await step(lines.length+'품목 대조 완료 · 일괄 주문서 이동');
-  await owned();
+  await guard();
+  await multiReady(id,cart,false);
   const result=await run(multiCartPage,'checkout',lines,+order.total_payment_price);
   must(result.total,result.error);
   let regular=false;
   for(let i=0;i<50;i++){
-   await delay(400);const t=await chrome.tabs.get(id);
-   if(!regular&&t.url===cart&&t.status==='complete'&&!t.pendingUrl){
-    await owned();
+   await delay(400);
+   const url=await multiReady(id,cart,true);
+   if(!regular&&url===cart){
+    await guard();
+    if(await multiReady(id,cart,true)!==cart)continue;
     regular=!!(await run(multiRegular,result.total).catch(()=>({}))).clicked;
    }
-   if(t.status==='complete'&&/^https:\/\/(?:checkout|order)\.coupang\.com\//.test(t.url)){
+   if(url!==cart){
+    await guard();
+    must(await multiReady(id,cart,true)===url,'주문서 이동 확인');
     must((await run(multiStop)).ok,'주문서 보호');
+    await step(lines.length+'품목 · 배송지·쿠페이머니·지출증빙 검증 중 · 결제 금지');
+    await multiCheckout(center,id,p,order,lines,url,result.total,owned);
     await chrome.tabs.update(id,{active:true});
-    await step(lines.length+'품목 · 일괄 주문서 진입 · 결제 금지');return;
+    await step(lines.length+'품목 · 배송지·문 앞·공동현관·쿠페이머니·지출증빙 신청 선택 확인 · 결제 금지');return;
    }
   }
   throw Error('주문서 미확인');

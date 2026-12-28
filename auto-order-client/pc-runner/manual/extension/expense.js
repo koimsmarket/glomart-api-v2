@@ -6,8 +6,8 @@ function businessId(value){
  return sum%10?'':id;
 }
 // Runs only in this checkout document. No saving addresses, consenting or submitting payment.
-function installPurchaseCheck(order,delivery,money,number,preview){
- if(location.origin!=='https://checkout.coupang.com'||!/^\/direct\/checkout\/\d+\/?$/.test(location.pathname))return {};
+function installPurchaseCheck(order,delivery,money,number,preview,cartUrl){
+ if(location.origin!=='https://checkout.coupang.com'||(cartUrl?!preview||cartUrl!==location.href||!/^\/cart\/checkout\/\d+\/?$/.test(location.pathname):!/^\/direct\/checkout\/\d+\/?$/.test(location.pathname)))return {};
  const url=location.href;
  const tidy=x=>String(x||'').replace(/[\s,()-]/g,'');
  const digits=x=>String(x||'').replace(/\D/g,'');
