@@ -264,9 +264,14 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  const eta=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
  body.arrival=eta.slice(5).replace('-','/');
  await call(operator,'bindCheckout',body);
+ await db.exec(fs.readFileSync('migrations/211_dispatch_push.sql','utf8'));
+ await assert.rejects(call(operator,'paymentPrompt',{checkout:'1234567890124'}));
+ for(let i=0;i<2;i++)assert.equal((await call(operator,'paymentPrompt',{checkout:body.checkout})).binding.order,nextOrder);
+ assert.equal((await db.query("SELECT * FROM gm_dispatch_push WHERE kind='auth'")).rows.length,1);
  for(const bad of [{cost:22000},{vendor:paid.vendor},{order:paidOrder},{checkout:'1234567890124'}])
   await assert.rejects(call(operator,'receipt',{...body,...bad}));
  await call(operator,'receipt',body);
+ await assert.rejects(call(operator,'paymentPrompt',{checkout:body.checkout}));
  const tracked=(await call(operator,'orders',{filter:'DONE',query:nextOrder})).orders[0];
  assert.equal(tracked.mall_order_no,body.vendor);
  assert.equal(tracked.expected_arrival,eta);

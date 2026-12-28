@@ -27,10 +27,14 @@ const labels={
  es:['Nuevo pedido pagado','Solicitud urgente de cancelación','Consulta el centro de pedidos.','Aviso de prueba'],
  fr:['Nouvelle commande payée','Demande urgente d’annulation','Consultez le centre de commandes.','Notification de test']
 };
-function render(language,kind,shop,probe=false){
+const auth={
+ ko:'쿠팡 결제 추가 인증 필요',en:'Complete payment verification in Coupang',zh:'请在酷澎完成支付验证',tw:'請在酷澎完成付款驗證',vi:'Cần xác thực thanh toán trên Coupang',ja:'Coupangで決済の追加認証が必要です',th:'ต้องยืนยันการชำระเงินใน Coupang',uz:'Coupang to‘lovini tasdiqlang',ne:'Coupang मा भुक्तानी प्रमाणित गर्नुहोस्',km:'សូមផ្ទៀងផ្ទាត់ការទូទាត់នៅ Coupang',id:'Verifikasi pembayaran di Coupang',tl:'Kumpirmahin ang pagbabayad sa Coupang',mn:'Coupang төлбөрөө баталгаажуулна уу',my:'Coupang တွင် ငွေပေးချေမှုကို အတည်ပြုပါ',kk:'Coupang төлемін растаңыз',si:'Coupang ගෙවීම තහවුරු කරන්න',ru:'Подтвердите платёж в Coupang',bn:'Coupang-এ পেমেন্ট যাচাই করুন',ur:'Coupang پر ادائیگی کی تصدیق کریں',lo:'ຢືນຢັນການຈ່າຍເງິນໃນ Coupang',hi:'Coupang में भुगतान सत्यापित करें',tr:'Coupang ödemesini doğrulayın',fa:'پرداخت را در Coupang تأیید کنید',es:'Verifica el pago en Coupang',fr:'Vérifiez le paiement sur Coupang'
+};
+function render(language,kind,shop,probe=false,order=''){
  const raw=String(language||'').trim().toLowerCase().replaceAll('_','-'),base=raw.split('-')[0];
  const key=/^zh-(tw|hk|hant|mo)/.test(raw)?'tw':({kr:'ko',vn:'vi',cn:'zh',jp:'ja',ph:'tl',fil:'tl',in:'id'}[base]||base);
  const source_lang=Object.hasOwn(labels,key)?key:'en';
+ if(kind==='auth')return {source_lang,title:auth[source_lang],body:shop+' · '+order+' · '+labels[source_lang][2]};
  const [paid,cancel,body,test]=labels[source_lang];
  return {source_lang,title:(probe?'['+test+'] ':'')+(kind==='cancel'?cancel:paid),body:shop+' · '+(probe?test:body)};
 }

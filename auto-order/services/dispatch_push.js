@@ -34,8 +34,8 @@ function packet(row,target,probe=false){
  const event_type='DISPATCH_'+(probe?'TEST_':'')+row.kind.toUpperCase();
  const member_id=target.member_id;
  const message_no='GP'+crypto.createHash('sha256').update(JSON.stringify([event_type,String(row.id),member_id])).digest('hex').slice(0,30);
- const variants=Object.fromEntries(Object.keys(labels).map(lang=>[lang,render(lang,row.kind,row.shop,probe)]));
- return {member_id,message_no,event_type,variants,request_id:Number(row.id),...render(target.language_code,row.kind,row.shop,probe)};
+ const variants=Object.fromEntries(Object.keys(labels).map(lang=>[lang,render(lang,row.kind,row.shop,probe,row.order_no)]));
+ return {member_id,message_no,event_type,variants,request_id:Number(row.id),...render(target.language_code,row.kind,row.shop,probe,row.order_no)};
 }
 async function processRow(pool,row,deliver){
  const {rows:[order]}=await pool.query(`SELECT coalesce(t.shop,'AG000001') shop,g.customer_status,
@@ -44,15 +44,23 @@ async function processRow(pool,row,deliver){
  FROM gm_order g LEFT JOIN gm_order_shop_attribution t USING(order_no) WHERE g.order_no=$1`,[row.order_no]);
  if(!order?.has_items)throw Error('items');
  if(row.kind==='paid'&&/^CANCEL|^REFUND/i.test(order.customer_status))return 'superseded';
- row.shop=order.shop;
+ if(row.kind==='auth'){
+  if(/^CANCEL|^REFUND/i.test(order.customer_status))return 'superseded';
+  const active=await pool.query(`SELECT 1 FROM gm_auto_order_work w JOIN gm_auto_order a USING(auto_order_no)
+   WHERE w.work_id=$1 AND a.order_no=$2 AND w.work_status='RUNNING' AND a.process_status='RUNNING'
+   AND nullif(a.mall_order_no,'') IS NULL AND a.cancel_status='NONE'
+   AND now()<$3::timestamptz+interval '5 minutes'`,[row.auth_work,row.order_no,row.created_at]);
+  if(!active.rows.length)return 'superseded';
+ }
+ row.shop=row.kind==='auth'?row.auth_shop:order.shop;
  const targets=await recipients(pool,row.shop);
  if(!targets.length)throw Error('recipient');
  const results=await Promise.allSettled(targets.filter(t=>!row.delivered.includes(t.member_id)).map(async target=>{
   const p=packet(row,target);
   await pool.query(`INSERT INTO gm_message_personal(message_no,member_id,message_type,title,message,move_type,move_value,action_json,priority)
   VALUES($1,$2,'NOTICE',$3,$4,'URL',$5,$6::jsonb,$7) ON CONFLICT(message_no) DO NOTHING`,
-  [p.message_no,p.member_id,p.title,p.body+' · '+row.order_no,target.kind==='HQ'?'https://mng.glomart.kr/auto-order/auto/auto_order.html':'https://biz.glomart.kr/dispatch/',
-   JSON.stringify({event_type:p.event_type,order_no:row.order_no,shop:row.shop}),row.kind==='cancel'?'HIGH':'NORMAL']);
+  [p.message_no,p.member_id,p.title,row.kind==='auth'?p.body:p.body+' · '+row.order_no,target.kind==='HQ'?'https://mng.glomart.kr/auto-order/auto/auto_order.html':'https://biz.glomart.kr/dispatch/',
+   JSON.stringify({event_type:p.event_type,order_no:row.order_no,shop:row.shop}),row.kind==='paid'?'NORMAL':'HIGH']);
   await deliver(p);
   await pool.query('UPDATE gm_dispatch_push SET delivered=array_append(delivered,$2::text) WHERE id=$1',[row.id,p.member_id]);
  }));

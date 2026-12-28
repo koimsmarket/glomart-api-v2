@@ -5,6 +5,8 @@ CREATE TABLE IF NOT EXISTS gm_dispatch_push(
  created_at timestamptz NOT NULL DEFAULT now(),due timestamptz DEFAULT now(),
  tries int NOT NULL DEFAULT 0,delivered text[] NOT NULL DEFAULT '{}',status text NOT NULL DEFAULT 'pending'
 );
+ALTER TABLE gm_dispatch_push ADD COLUMN IF NOT EXISTS auth_checkout text, ADD COLUMN IF NOT EXISTS auth_shop text, ADD COLUMN IF NOT EXISTS auth_work text;
+CREATE UNIQUE INDEX IF NOT EXISTS gm_dispatch_auth_once ON gm_dispatch_push(auth_checkout) WHERE kind='auth';
 CREATE INDEX IF NOT EXISTS gm_dispatch_push_due ON gm_dispatch_push(due) WHERE due IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS gm_dispatch_push_paid ON gm_dispatch_push(order_no) WHERE kind='paid';
 CREATE OR REPLACE FUNCTION gm_capture_dispatch_push() RETURNS trigger LANGUAGE plpgsql AS $$

@@ -28,6 +28,7 @@ test('committed orders and cancellation requests fan out once, excluding revoked
  INSERT INTO gm_order_shop_attribution VALUES('a','AG000002');INSERT INTO gm_order_item VALUES('a'),('b');`);
  const sql=require('fs').readFileSync('migrations/211_dispatch_push.sql','utf8');
  await db.exec(sql);await db.exec(sql);
+ for(const lang of Object.keys(labels))assert.ok(render(lang,'auth','AG000001').title);
  const seen=[],send=async p=>{seen.push(p);return 1};
  assert.equal((await probe(db,'other',send)).ok,false);
  assert.deepEqual((await probe(db,'derzon',send)).roles,['HQ','SHOP']);
@@ -42,4 +43,15 @@ test('committed orders and cancellation requests fan out once, excluding revoked
  await drain(db,send);assert.equal(seen.length,5);
  assert.equal(new Set(seen.map(p=>p.message_no)).size,5);
  assert.equal((await db.query('SELECT * FROM gm_message_personal')).rows.length,5);
+ await db.exec(`ALTER TABLE gm_auto_order ADD COLUMN auto_order_no text, ADD COLUMN process_status text, ADD COLUMN mall_order_no text, ADD COLUMN cancel_status text;
+ CREATE TABLE gm_auto_order_work(auto_order_no text,work_id bigint,work_status text);
+ INSERT INTO gm_auto_order VALUES('b','ao','RUNNING',NULL,'NONE');
+ INSERT INTO gm_auto_order_work VALUES('ao',42,'RUNNING');
+ INSERT INTO gm_dispatch_push(order_no,kind,auth_checkout,auth_shop,auth_work) VALUES('b','auth','123456789','AG000002','42')`);
+ seen.length=0;
+ await drain(db,send);await drain(db,send);
+ assert.deepEqual(seen.map(p=>p.member_id).sort(),['branch','derzon']);
+ assert.ok(seen.every(p=>p.event_type==='DISPATCH_AUTH'&&p.body.includes('AG000002')));
+ await db.exec("UPDATE gm_auto_order_work SET work_status='COMPLETED';INSERT INTO gm_dispatch_push(order_no,kind,auth_checkout,auth_shop,auth_work) VALUES('b','auth','222222222','AG000002','42')");
+ await drain(db,send);assert.equal(seen.length,2);
 });

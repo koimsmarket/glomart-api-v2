@@ -41,3 +41,16 @@ test('Korean arrival date handles year boundary, expired and invalid dates',()=>
  assert.equal(parse('1/2',now),'2027-01-02');
  for(const value of ['12/27','2/30','12/32',null,''])assert.equal(parse(value,now),null);
 });
+
+test('only an actual RocketPay challenge signals once, without input data',async()=>{
+ const sent=[];let change;
+ const body={innerText:'쿠페이 머니'};
+ const context={window:{},top:{},location:new URL('https://rocketpay.coupang.com/rocketpay/pay/authentication'),
+  innerWidth:320,innerHeight:400,document:{body},MutationObserver:class{constructor(cb){change=cb}observe(){}disconnect(){}},
+  setInterval:()=>1,clearInterval(){},chrome:{runtime:{sendMessage:async msg=>{sent.push(Object.keys(msg));return {accepted:true}}}}};
+ vm.runInNewContext(require('fs').readFileSync('auto-order-client/pc-runner/manual/extension/auth-watch.js','utf8'),context);
+ assert.equal(sent.length,0);
+ body.innerText='결제 비밀번호 6자리를 입력해주세요.';
+ await change();await change();
+ assert.deepEqual(sent,[['gmPaymentPrompt']]);
+});

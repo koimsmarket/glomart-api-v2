@@ -272,6 +272,28 @@ async function run(db,actor,action,b={}){
  if(action==='profiles')return {profiles:await rows('SELECT id,pc,profile,mall,login,xmin::text AS revision FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND member_id=$2 ORDER BY id',[shop,id])};
  const p=recovery?await one("SELECT id,mall FROM gm_dispatch_profile WHERE id=$1 FOR UPDATE",[b.profile]):await one(`SELECT id,mall,login,pc,profile FROM gm_dispatch_profile
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
+ // Restore only an existing receipt listener. This action never authorizes a charge.
+ if(action==='paymentPrompt'||action==='receiptBinding'){
+  check(!actor.hq&&p?.mall==='CPKR'&&typeof b.checkout==='string'&&/^[1-9]\d{6,24}$/.test(b.checkout));
+  const d=(await one("SELECT details FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'checkout'=$1 ORDER BY id DESC LIMIT 1",[b.checkout]))?.details;
+  conflict(d&&Number.isSafeInteger(d.cost)&&d.cost>0);
+  let work,order,extra;
+  if(d.secondary){
+   conflict(d.owner===id&&d.shop===shop&&String(d.profile)===String(p.id));
+   const active=await one(`SELECT 1 FROM gm_dispatch_auto x JOIN gm_dispatch_assignment da USING(work_id)
+    WHERE work_id=$1 AND x.held AND x.quote=$2 AND x.owner_id=$3 AND x.job_id IS NULL
+    AND da.member_id=$3 AND da.shop=$4 AND da.assigned_at::text=$5 FOR UPDATE OF x,da`,[d.work,d.cost,id,shop,d.revision]);
+   conflict(active);
+   work=d.work;order=d.order;extra={secondary:true,work,revision:d.revision};
+  }else{
+   const j=await one("SELECT * FROM gm_dispatch_job WHERE id=$1 AND profile_id=$2 AND member_id=$3 AND shop=$4 AND state IN ('CHECKING','VERIFY') AND vendor_no IS NULL FOR UPDATE",[d.job,p.id,id,shop]);
+   conflict(j&&(await one("SELECT details FROM gm_dispatch_log WHERE action='bindCheckout' AND details->>'job'=$1 ORDER BY id DESC LIMIT 1",[String(j.id)])).details.checkout===b.checkout);
+   work=j.work_id;order=j.order_no;extra={job:j.id};
+  }
+  conflict(await one('SELECT 1'+source+" WHERE w.work_id=$1 AND a.order_no=$2 AND a.mall_code='CPKR' AND w.work_status='RUNNING' AND a.process_status='RUNNING' AND "+eligible+' FOR UPDATE OF w,a,g',[work,order]));
+  if(action==='paymentPrompt')await rows("INSERT INTO gm_dispatch_push(order_no,kind,auth_checkout,auth_shop,auth_work) VALUES($1,'auth',$2,$3,$4) ON CONFLICT DO NOTHING",[order,b.checkout,shop,String(work)]);
+  return {binding:{...extra,order,checkout:b.checkout,cost:d.cost,profile:p.id,login:p.login}};
+ }
  if(action==='ledgerSync'){
   check(!actor.hq&&p?.mall==='CPKR'&&String(p.id)===String(b.profile)&&p.login===b.login);
   return require('./dispatch_ledger').sync(db,g,p,b);

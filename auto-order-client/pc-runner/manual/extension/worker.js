@@ -48,6 +48,14 @@ async function watchAssigned({order,profile:p,center}){
  return show(order+' · 배정 대기 만료');
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+ if(msg.gmPaymentPrompt){
+  if(sender.id!==chrome.runtime.id||!sender.tab||!sender.frameId||sender.origin!=='https://rocketpay.coupang.com'||
+     new URL(sender.url).pathname!=='/rocketpay/pay/authentication')return;
+  const t=sender.tab,u=new URL(t.url);
+  if(u.origin!=='https://checkout.coupang.com'||!/^\/direct\/checkout\/[1-9]\d{6,24}$/.test(u.pathname))return;
+  attachReceipt(t.id,checkoutNumber(u),true).then(ok=>respond({accepted:!!ok}),()=>respond({accepted:false}));
+  return true;
+ }
  if(msg.gmTracking)return onTracking(msg,sender,respond);
  if(msg.openProduct&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
   serial(async()=>{
@@ -1268,10 +1276,36 @@ function readPaidReceipt(checkout){
  const dates=[...text.matchAll(/(?:^|\s)(\d{1,2}\/\d{1,2})\s*도착\s*예정/g)];
  return {vendor,cost:Number(totals[0][1].replaceAll(',','')),...(dates.length===1?{receiptArrival:dates[0][1]}:{})};
 }
+async function attachReceipt(id,checkout,prompt){
+ if(!checkout)return false;
+ const key='receipt:'+id,existing=(await chrome.storage.session.get(key))[key];
+ if(existing&&existing.body.checkout!==checkout)return false;
+ const tabs=await chrome.tabs.query({url:site+'/dispatch/*'});
+ for(const t of tabs){
+  if(t.discarded||t.pendingUrl||t.status!=='complete')continue;
+  const result=await inject(t.id,request,prompt?'paymentPrompt':'receiptBinding',{checkout}).catch(()=>null);
+  const body=result?.binding;
+  if(!body||body.checkout!==checkout||existing&&(existing.body.order!==body.order||existing.body.cost!==body.cost))continue;
+  await chrome.storage.session.set({[key]:{body,center:t.id,expires:Date.now()+7200000}});
+  if(prompt)await inject(t.id,displayWatch,body.order+' · 쿠팡 추가 인증 대기 · 기존 창에서 인증만 진행하세요').catch(()=>{});
+  return true;
+ }
+ return false;
+}
+// Restore the listener on update without reloading the checkout or sending any payment request.
+async function resumeAuthWatch(){
+ const tabs=await chrome.tabs.query({url:'https://checkout.coupang.com/direct/checkout/*'});
+ for(const t of tabs)if(!t.discarded&&!t.pendingUrl)
+  await chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},files:['auth-watch.js']}).catch(()=>{});
+}
 async function capturePaidTab(id){
  const key='receipt:'+id;
- const binding=(await chrome.storage.session.get(key))[key];
- if(!binding)return;
+ let binding=(await chrome.storage.session.get(key))[key];
+ if(!binding||!(await chrome.tabs.get(binding.center).catch(()=>null))?.url?.startsWith(site+'/dispatch/')){
+  const u=new URL((await chrome.tabs.get(id)).url);
+  if(u.origin!=='https://mc.coupang.com'||u.pathname!=='/ssr/desktop/thank-you'||!await attachReceipt(id,checkoutNumber(u),false))return;
+  binding=(await chrome.storage.session.get(key))[key];
+ }
  const {body,center,expires}=binding;
  if(!(await chrome.tabs.get(center).catch(()=>null))?.url?.startsWith(site+'/dispatch/'))return;
  const show=msg=>inject(center,displayWatch,body.order+' · '+msg).catch(()=>{});
@@ -1384,6 +1418,7 @@ if(chrome.alarms){
  const pulse='gm-dispatch-background';
  const schedule=()=>chrome.alarms.create(pulse,{periodInMinutes:0.5});
  chrome.runtime.onInstalled.addListener(schedule);
+ resumeAuthWatch().catch(()=>{});
  chrome.runtime.onStartup.addListener(schedule);
  chrome.alarms.get(pulse).then(a=>{if(!a)schedule()});
  chrome.alarms.onAlarm.addListener(async a=>{
