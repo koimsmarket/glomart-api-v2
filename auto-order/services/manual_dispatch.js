@@ -346,7 +346,11 @@ async function run(db,actor,action,b={}){
   }
   if(hold?.note)conflict(b.revision===w.revision&&String(hold.owner_id)===id&&b.reserved===true);
   if(b.entryForRunner===true)await require('../../services/order_entry').read(db,w.order_no,delivery);
-  return {delivery,item,revision:w.revision,margin:policy.margin_bp,work:w.work_id};
+  const reservation={delivery,item,revision:w.revision,margin:policy.margin_bp,work:w.work_id};
+  // Recheck both assignments under the same profile/job locks. Never combine a write.
+  if(b.withCurrent===true&&b.autoNext===true&&!b.reserve&&b.entryForRunner===true)
+   return {reservation,current:await currentView()};
+  return reservation;
  }
  if(action==='shipmentNext'){
   check(!actor.hq&&p?.mall==='CPKR');
@@ -388,12 +392,13 @@ async function run(db,actor,action,b={}){
   if(b.detail)await log({work:w.work_id,profile:p.id,order:w.order_no,cost:b.cost,note:result.note});
   return result;
  }
- if(action==='view'){
+ if(action==='view')return currentView(b.order);
+ async function currentView(requestedOrder){
   const result={id,shop,profile:p,job:j,queue:[],shopRunner:g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')};
   if(p?.mall==='CPKR')result.payment=await one('SELECT revision,preferred,card_profile,money_profile,issuer,last4,transfer_profile,bank,account_last4 FROM gm_dispatch_payment WHERE shop=$1',[shop]);
   if(j)result.salesShop=(await one("SELECT shop FROM gm_order_shop_attribution WHERE order_no=$1 AND state='assigned'",[j.order_no]))?.shop;
-  if(b.order){
-   const order=field(b.order);
+  if(requestedOrder){
+   const order=field(requestedOrder);
    check(p && p.mall===b.mall && String(p.id)===String(b.profile),'지정한 발주 프로필을 확인하세요.',409);
    if(j)check(j.order_no===order,'이 프로필에 진행 중인 다른 주문이 있습니다. 본사에서 먼저 확인하세요.',409);
    else result.queue=await rows(ready+' AND a.order_no=$4',[p.mall,shop,id,order]);

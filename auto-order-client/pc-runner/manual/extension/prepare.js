@@ -92,8 +92,9 @@ async function prepare(spec){
    }
    const qty=one(selector);
    if(!matches()||!qty)stop('상품이 변경되었습니다.');
-   if(Number(qty.value)!==spec.quantity)fill(qty,spec.quantity);
-   await delay(550);
+   const unchanged=Number(qty.value)===spec.quantity;
+   if(!unchanged)fill(qty,spec.quantity);
+   if(!cp||!unchanged)await delay(550);
    if(!matches()||Number(one(selector)?.value)!==spec.quantity)stop('수량이 맞지 않습니다. 직접 확인하세요.');
    return {ok:true,message:'상품과 수량을 준비했습니다. 옵션과 가격을 대조한 뒤 주문서로 이동하세요.'};
   }

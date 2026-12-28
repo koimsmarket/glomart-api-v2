@@ -97,10 +97,17 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   assert.equal(candidate.autoNext,true);
   assert.equal((await run(c,b,'poll',{...pb,heartbeat:true,nextWhileManual:true})).preview,undefined);
   const intent={...candidate,...pb};
+  const both={...intent,entryForRunner:true,withCurrent:true};
+  const paired=await run(c,b,'prepareNext',both);
+  assert.deepEqual(paired.current,await run(c,b,'view',{entryForRunner:true}));
+  assert.deepEqual(paired.reservation,await run(c,b,'prepareNext',{...both,withCurrent:false}));
+  await assert.rejects(run(c,a,'prepareNext',both));
   await run(c,b,'prepareNext',{...intent,reserve:true,cost:7000});
   assert.equal((await peek()).preview,undefined);
   await assert.rejects(run(c,b,'prepareNext',{...intent,reserve:true,cost:7000}));
   assert.ok((await run(c,b,'prepareNext',{...intent,reserved:true})).delivery);
+  await assert.rejects(run(c,b,'prepareNext',both));
+  assert.deepEqual((await run(c,b,'prepareNext',{...both,reserved:true})).reservation,paired.reservation);
   assert.equal((await run(c,b,'view')).job.id,j.jobId);
   await c.query('ROLLBACK TO SAVEPOINT manual_wait');
   const stage=await run(c,b,'prepareNext',next);

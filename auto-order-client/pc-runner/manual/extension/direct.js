@@ -95,7 +95,7 @@ async function moneyOnly(cartUrl){
  // The expanded money panel displays its balance below the cashback badge.
  const payment=document.body.innerText.split(/결제수단\s*구매안전 서비스/)[1]?.split(/법인카드|다른 결제 수단|현금영수증|최종 결제 금액/)[0]?.replace(/\s/g,'')||'';
  if(/^\uFFFC*쿠페이머니(?:최대캐시적립)?:?[\d,]+원/.test(payment)&&payment.includes('잔액이부족할경우')&&
-    payment.includes('쿠페이머니충전계좌')&&!/원터치\s*결제/.test(document.body.innerText))return {note:'쿠페이머니 선택됨'};
+    payment.includes('쿠페이머니충전계좌')&&!/원터치\s*결제/.test(document.body.innerText))return {note:'쿠페이머니 선택됨',already:true};
  const radios=[...document.querySelectorAll('input[type=radio]')].filter(el=>{
   const labels=[...(el.labels||[])].map(l=>l.innerText);
   labels.push(el.parentElement?.innerText);
@@ -232,7 +232,7 @@ function verifyDelivery(d){
   (recipient===name||recipient===name[0]+'*'.repeat(Math.max(0,name.length-2))+name.at(-1))&&memo==='문앞';
  return {ok:!!ok,checks:[address===expected,clean(parts[1]).endsWith(phone.slice(-4)),recipient===name||recipient===name[0]+'*'.repeat(Math.max(0,name.length-2))+name.at(-1),memo==='문앞']};
 }
-async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expectedCost,approve){
+async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expectedCost,approve,mark=()=>{}){
  const j=first.job,line=first.items[0],key='prepared-'+j.id;
  const show=note=>inject(center,first.preview?displayFollowing:displayWatch,j.order_no+' · '+note);
  const spec={quantity:line.quantity,cost:expectedCost,name:line.product_name,option:line.option_value,amount,vendor:line.pi_ii_vi.split('_').pop()};
@@ -275,11 +275,13 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   let funding='';
   if(money){
    step='쿠페이머니 확인';
-   funding=(await inject(id,moneyOnly,first.cart?.url||null)).note||'쿠페이머니 확인 필요';
+   const selected=await inject(id,moneyOnly,first.cart?.url||null);
+   funding=selected.note||'쿠페이머니 확인 필요';
    step=funding;
    if(funding!=='쿠페이머니 선택됨')throw Error();
    await show(funding+' · 배송지 준비 중');
-   await delay(600);await check();
+   if(!selected.already)await delay(600);
+   await check();mark('쿠페이');
   }
   if(first.cardReview){
    step='법인카드·카드사·끝 4자리·일시불';
@@ -315,6 +317,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    await check();
   }
   if(!reviewOnly)await chrome.storage.local.set({[key]:'checkout'});
+  mark('증빙');
   const frame=async()=>{
    const rows=await chrome.scripting.executeScript({target:{tabId:id,allFrames:true},func:()=>{
     if(location.origin==='https://id.coupang.com'&&/^\/addressbook\/(picker|new|[0-9]+\/edit)$/.test(location.pathname))return location.pathname;
@@ -393,6 +396,8 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
      if(editId){path=f.result;break;}
     }
     if(!editId)throw Error();
+    sub=await frame();
+    if(sub?.result!==path)throw Error();
    }else if(slot){
     step='전용 배송지 목록 대조';
     const {phones}=await run(sub,editSlot);
@@ -412,7 +417,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    }
    if(!pick.opened){step=pick.error||step;throw Error();}
    step=slot?'전용 배송지 고유번호':'새 배송지 화면 연결';
-   sub=await waitFrame(path);
+   if(!editId)sub=await waitFrame(path);
   }
   await check();
   step=slot||editId?'전용 배송지 수정':'새 배송지 입력';
@@ -435,6 +440,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
   step='수정 양식 채우기';
   const done=resume?{ok:true}:await run(sub,prepare,{mall:p.mall,delivery,slotId:editId||slot?.id});
   if(!done.ok){step=done.message||step;throw Error();}
+  mark('주소입력');
   step='입력 후 배정 대조';
   await check();
   if(slot&&!first.pairPreview)await chrome.storage.local.set({[slotKey(p)]:{id:slot.id,tags:[...new Set([priorTag,nextTag])]}});
@@ -515,6 +521,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
     },j.order_no);
     if(!result.ok)throw Error();
    }
+   mark('배송메모');
    step='배송지 저장 전 배정';
    if(first.pairPreview){
     await check();
