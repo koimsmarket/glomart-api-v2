@@ -70,7 +70,7 @@ test('only receipt processing consent is applied in preview and live checkout',a
 test('bound order remains locked until checkout verification and relocks on change',()=>{
  const {c,body,start,denied}=fixture();
  start('1234569015',true);
- body.innerText+='\n쿠페이머니\n총 결제 금액\n14,900원';
+ body.innerText=body.innerText.replace('배송지 김','배송지 | 김')+'\n쿠페이머니\n총 결제 금액\n14,900\n원';
  const guard=c.glomartOrderCheck;
  guard.filled=guard.submitted=true;
  assert.ok(denied());

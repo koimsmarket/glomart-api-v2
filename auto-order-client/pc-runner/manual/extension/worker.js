@@ -582,15 +582,19 @@ function weightQuote(spec,line){
 const previewCheckouts=()=>chrome.tabs.query({url:['https://checkout.coupang.com/*','https://order.coupang.com/checkout/*']});
 async function linkBoundOrder({fresh,id,result,cost,job,p,expense,registered,url,j,order,reservation,amount,api,center,mark}){
     await fresh();
-    if((await inject(id,directPage,result.spec,'verify')).cost!==cost||
-     !(await inject(id,verifyDelivery,job.delivery)).ok||!await remembered(p)||
-     dispatchSnapshot(await expense())!==dispatchSnapshot(registered))throw Error('결제 연결 실패');
+    mark('최종배정');
+    if((await inject(id,directPage,result.spec,'verify')).cost!==cost)throw Error('결제 연결 실패 · 결제금액');
+    if(!(await inject(id,verifyDelivery,job.delivery)).ok)throw Error('결제 연결 실패 · 배송지');
+    if(!await remembered(p)||dispatchSnapshot(await expense())!==dispatchSnapshot(registered))throw Error('결제 연결 실패 · 증빙사업자');
     const checkout=checkoutNumber(new URL(url));
     if(!checkout)throw Error('결제 연결 실패');
     const body={secondary:true,current:String(j.id),order,profile:p.id,login:p.login,checkout,cost:cost,
      work:reservation.work,revision:reservation.revision,amount,sku:job.items[0].pi_ii_vi};
-    if(!(await inject(id,armBoundCheckout,order,url,cost,true)).ok)throw Error('결제 연결 실패 · 배송지·금액·증빙 대조');
+    const probe=await inject(id,armBoundCheckout,order,url,cost,true);
+    if(!probe.ok)throw Error('결제 연결 실패 · '+probe.reason);
+    mark('주문서검증');
     if(!(await api('bindCheckout',body)).linked)throw Error('결제 연결 실패');
+    mark('서버연결');
     await chrome.storage.session.set({['receipt:'+id]:{body,center,expires:Date.now()+7200000}});
     const armed=await inject(id,armBoundCheckout,order,url,cost);
     if(!armed.ok)throw Error('결제 연결 실패');
@@ -643,8 +647,20 @@ async function resumePreview(center,p,j,api,args,v,target,tab,shop,timing=()=>{}
   if(!url?.startsWith('https://checkout.coupang.com/direct/checkout/')||tab.pendingUrl||tab.pinned||tab.discarded||spec.quantity!==1)throw Error();
   const mark=await inject(id,no=>({same:[...document.querySelectorAll('[role=status]')].some(n=>n.innerText===no+' · 시험 주문서 · 결제 금지')}),order);
   if(target.autoNext){
-   if(mark.same||tab.active||tab.status!=='complete'||!checkoutNumber(new URL(url))||
+   if(tab.active||tab.status!=='complete'||!checkoutNumber(new URL(url))||
     (await chrome.storage.session.get('receipt:'+id))['receipt:'+id])throw Error();
+   if(mark.same){
+    // Restore the identical unsubmitted trial URL only. Never resubmit a form.
+    const verified=await inject(id,directPage,{amount,vendor:spec.vendor,quantity:1,name:item.product_name,option:item.option_value},'verify');
+    if(!verified.cost||verified.cost*10000>amount*(10000-v.margin))throw Error();
+    const safe=await inject(id,()=>({ok:!globalThis.glomartOrderCheck&&!!document.querySelector('#gm-trial-protection')&&
+     !/주문이 완료|결제 진행 중|결제가 완료/.test(document.body.innerText)}));
+    if(!safe.ok)throw Error();
+    await chrome.tabs.update(id,{url});
+    await loaded(id);
+    const current=await chrome.tabs.get(id);
+    if(current.url!==url||current.pendingUrl||current.active)throw Error();
+   }
    const clean=await inject(id,()=>({ok:!globalThis.glomartOrderCheck&&!document.querySelector('#gm-trial-protection')&&
     !/주문이 완료|결제 진행 중|결제가 완료/.test(document.body.innerText)}));
    if(!clean.ok)throw Error();
@@ -695,7 +711,7 @@ async function resumePreview(center,p,j,api,args,v,target,tab,shop,timing=()=>{}
    return {ready:true,applied:true,note:'기존 주문서 대조 완료 · 결제 전'};
   }
   return result?.ready?{ready:true,applied:!!result.applied,note:result.applied?'주문서 배송지 적용 대조 완료 · 결제 금지':'시험 입력만 완료 · 배송지 저장 및 선택 안 함'}:{note:'주문서 입력 중단 · 결제 안 함'};
- }catch{return {note:step+' 확인 필요 · 결제 금지'};}
+ }catch(e){return {note:step+' 확인 필요 · '+(e.message?.startsWith('결제 연결 실패')?e.message+' · ':'')+'결제 금지'};}
 }
 async function absentFromOrders(p,vendor,name,option,audit){
  if(!/^\d+$/.test(vendor))return false;
