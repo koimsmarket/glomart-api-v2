@@ -171,6 +171,7 @@ async function request(action,body){
  if(action==='view'||action==='prepareNext')body={...body,entryForRunner:true};
  if(typeof location!=='undefined'&&location.origin!=='https://biz.glomart.kr')return null;
  const r=await fetch('/api/dispatch/'+action,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',redirect:'error',body:JSON.stringify(body)});
+ if(!r.ok&&action==='shipmentNext')return {status:r.status};
  if(!r.ok&&action==='preflight'){
   const {error}=await r.json().catch(()=>({}));
   return {refused:true,status:r.status,note:r.status===409?String(error||'').slice(0,110):''};
@@ -1029,6 +1030,7 @@ function onTracking(msg,sender,reply){
  trackingActive=true;
  (async()=>{
   const id=sender.tab.id,job=await inject(id,request,'shipmentNext',{});
+  if(job.status)return {offline:true,code:job.status};
   if(!job.vendor)return {};
   if(![job.vendor,job.item].every(v=>/^[1-9]\d{6,24}$/.test(v)))return {};
   try{
@@ -1037,6 +1039,6 @@ function onTracking(msg,sender,reply){
    if(saved.stage!==data.stage)throw Error();
    return {note:'마이쇼핑 배송조회 완료 · '+data.invoice+' · '+data.stage+' · '+(data.arrival||'')};
   }catch{return {note:'마이쇼핑 배송조회 보류 · 쿠팡 로그인과 배송조회 링크 확인 필요'}}
- })().then(reply,()=>reply({offline:true})).finally(()=>{trackingActive=false});
+ })().then(reply,()=>reply({offline:true,code:'브라우저'})).finally(()=>{trackingActive=false});
  return true;
 }

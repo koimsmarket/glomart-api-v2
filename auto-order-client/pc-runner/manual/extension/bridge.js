@@ -36,6 +36,10 @@ async function trackHistory(){
  if(!chrome.runtime?.id)return;
  try{
   const result=await chrome.runtime.sendMessage({gmTracking:true});
+  const state=document.getElementById('gm-track-live')||document.createElement('small');
+  state.id='gm-track-live';
+  state.textContent='배송조회 연결 · '+(result?.offline?'응답 대기 '+(result.code||''):result?.busy?'조회 중':'정상')+' · '+new Date().toLocaleTimeString();
+  document.body.prepend(state);
   if(result?.note){
    const el=document.getElementById('gm-track-status')||document.createElement('p');
    el.id='gm-track-status';el.setAttribute('role','status');
