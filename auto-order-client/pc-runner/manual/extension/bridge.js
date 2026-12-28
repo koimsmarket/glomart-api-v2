@@ -43,7 +43,10 @@ async function trackHistory(){
   if(result?.note){
    const el=document.getElementById('gm-track-status')||document.createElement('p');
    el.id='gm-track-status';el.setAttribute('role','status');
-   el.textContent=result.note+' · '+new Date().toLocaleTimeString();
+   const line=document.createElement('div');
+   line.textContent=result.note+' · '+new Date().toLocaleTimeString();
+   el.prepend(line);
+   while(el.childElementCount>4)el.lastElementChild.remove();
    document.body.prepend(el);
   }
   setTimeout(trackHistory,result?.busy||result?.offline?5000:300);

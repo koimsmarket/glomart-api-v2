@@ -995,8 +995,9 @@ function trackingLink(raw,job){
 }
 async function lookupShipment(job){
  const root='https://mc.coupang.com/ssr/desktop/',key='track:'+job.vendor;
+ const cached=(await chrome.storage.local.get(key))[key];
  const tabs=await chrome.tabs.query({url:root+'shiptrack*'});
- let link=[...tabs.map(t=>t.url),(await chrome.storage.session.get(key))[key]].map(u=>trackingLink(u,job)).find(Boolean);
+ let link=[cached?.expires>Date.now()?cached.link:null,...tabs.map(t=>t.url)].map(u=>trackingLink(u,job)).find(Boolean);
  const detail=root+'order/'+job.vendor;
  const {id}=await chrome.tabs.create({active:false,url:(link||detail)+'#gm-shipment-read'});
  try{
@@ -1014,7 +1015,11 @@ async function lookupShipment(job){
     {url:location.href,text:document.body.innerText}:{});
    if(!trackingLink(page.url,job))throw Error('link');
    const data=readShipment(page.url,page.text);
-   if(data){await chrome.storage.session.set({[key]:link});return data}
+   if(data){
+    if(data.stage==='delivered')await chrome.storage.local.remove(key);
+    else await chrome.storage.local.set({[key]:{link,expires:Date.now()+14*86400000}});
+    return data;
+   }
    await delay(350);
   }
   throw Error('format');
@@ -1035,10 +1040,10 @@ function onTracking(msg,sender,reply){
   if(![job.vendor,job.item].every(v=>/^[1-9]\d{6,24}$/.test(v)))return {};
   try{
    const data=await lookupShipment(job);
-   const saved=await inject(id,request,'runnerShipment',data);
+   const saved=await inject(id,request,'runnerShipment',data).catch(()=>{throw Error('저장 거부')});
    if(saved.stage!==data.stage)throw Error();
-   return {note:'마이쇼핑 배송조회 완료 · '+data.invoice+' · '+data.stage+' · '+(data.arrival||'')};
-  }catch{return {note:'마이쇼핑 배송조회 보류 · 쿠팡 로그인과 배송조회 링크 확인 필요'}}
+   return {note:'마이쇼핑 배송조회 완료 · '+data.invoice+' · '+({shipped:'배송시작',in_transit:'배송중',delivered:'배송완료'})[data.stage]+' · '+(data.arrival||'')};
+  }catch(e){return {note:'마이쇼핑 배송조회 보류 · '+(job.invoice||'송장 대기')+' · '+(e.message==='tracking'?'배송 링크 대기':e.message==='저장 거부'?'주문 정보 대조 필요':'쿠팡 배송정보 확인 필요')}}
  })().then(reply,()=>reply({offline:true,code:'브라우저'})).finally(()=>{trackingActive=false});
  return true;
 }
