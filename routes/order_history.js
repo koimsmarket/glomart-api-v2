@@ -25,7 +25,7 @@ router.get('/api/gm/order-history/list', async (req, res) => {
   if(!memberId) return res.status(400).json({ ok:false, version:VERSION, error:'member_id_required' });
   try{
     const result = await service.list(db(req), {
-      member_id: memberId, page: req.query.page, limit: req.query.limit,
+      refreshShipment:true, member_id: memberId, page: req.query.page, limit: req.query.limit,
       start_date: req.query.start_date, end_date: req.query.end_date,
       order_status: req.query.order_status,
       cs_only: req.query.cs_only,
@@ -41,7 +41,7 @@ router.get('/api/gm/order-history/list', async (req, res) => {
 
 router.get('/api/gm/order-history/detail', async (req, res) => {
   try{
-    const order = await service.detail(db(req), { member_id:req.query.member_id || req.query.memberId, order_no:req.query.order_no || req.query.orderNo });
+    const order = await service.detail(db(req), { refreshShipment:true, member_id:req.query.member_id || req.query.memberId, order_no:req.query.order_no || req.query.orderNo });
     console.log('[GM_ORDER_HISTORY_DETAIL_OK]', JSON.stringify({ member_id:clean(req.query.member_id||req.query.memberId), order_no:order.order_no, source_type:order.source_type }));
     return res.json({ ok:true, version:VERSION, order });
   }catch(error){

@@ -275,6 +275,10 @@ async function attachArrivals(pool,items){
     if(row&&/^\d{4}-\d\d-\d\d$/.test(row.eta))i.expected_arrival=row.eta;
   }
 }
+async function refreshOnRead(pool,orders){
+  try{return await require('../auto-order/services/shipment_refresh').refresh(pool,orders)}
+  catch(e){console.warn('[shipment-refresh]',e.code||'unavailable');return false}
+}
 async function list(pool, options){
   if(!pool) throw new Error('DB pool is not attached');
   const memberId = text(options && options.member_id);
@@ -302,6 +306,7 @@ async function list(pool, options){
      LIMIT $${values.length - 1} OFFSET $${values.length}`;
   const orderRows = (await pool.query(orderSql, values)).rows;
   if(!orderRows.length) return { version: VERSION, page, limit, total, counts, total_pages: Math.max(1, Math.ceil(total / limit)), orders: [] };
+  if(options.refreshShipment&&await refreshOnRead(pool,orderRows))return list(pool,{...options,refreshShipment:false});
   const orderNos = orderRows.map((row) => row.order_no);
   const itemRows = (await pool.query(`SELECT * FROM gm_order_item WHERE order_no = ANY($1::text[]) ORDER BY created_at ASC, pi_ii_vi ASC`, [orderNos])).rows;
   await attachArrivals(pool,itemRows);
@@ -318,6 +323,7 @@ async function detail(pool, options){
   if(!orderNo) throw new Error('order_no_required');
   const orderRows = (await pool.query(`SELECT * FROM gm_order WHERE member_id=$1 AND order_no=$2 LIMIT 1`, [memberId, orderNo])).rows;
   if(!orderRows.length) throw new Error('order_not_found');
+  if(options.refreshShipment&&await refreshOnRead(pool,orderRows))return detail(pool,{...options,refreshShipment:false});
   const itemRows = (await pool.query(`SELECT * FROM gm_order_item WHERE order_no=$1 ORDER BY created_at ASC, pi_ii_vi ASC`, [orderNo])).rows;
   await attachArrivals(pool,itemRows);
   const out=normalizeOrder(orderRows[0], itemRows);

@@ -1,5 +1,5 @@
 'use strict';
-importScripts('multi.js','expense.js','direct.js','prepare.js','checkout.js','recovery.js','offer_rules.js','offer_scan.js');
+importScripts('shipment.js','multi.js','expense.js','direct.js','prepare.js','checkout.js','recovery.js','offer_rules.js','offer_scan.js');
 const site='https://biz.glomart.kr';
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 let pending=Promise.resolve();
@@ -48,6 +48,7 @@ async function watchAssigned({order,profile:p,center}){
  return show(order+' · 배정 대기 만료');
 }
 chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
+ if(msg.gmTracking)return onTracking(msg,sender,respond);
  if(msg.openProduct&&sender.id===chrome.runtime.id&&!sender.tab&&sender.url===chrome.runtime.getURL('popup.html')){
   serial(async()=>{
    const {profile,item}=msg.openProduct;
@@ -974,3 +975,68 @@ chrome.tabs?.onUpdated?.addListener((id,change,tab)=>{
   serial(()=>capturePaidTab(id));
 });
 chrome.tabs?.onRemoved?.addListener(id=>chrome.storage.session.remove('receipt:'+id));
+
+// Customer history can only request a tracking read. Never reuse a checkout or navigate a user tab.
+function trackingLink(raw,job){
+ try{
+  const u=new URL(raw),get=k=>u.searchParams.getAll(k).join(',');
+  if(u.origin!=='https://mc.coupang.com'||u.pathname!=='/ssr/desktop/shiptrack'||
+   get('orderId')!==job.vendor||get('vendorItemIds')!==job.item||
+   !/^[1-9]\d{6,24}$/.test(get('invoiceNumber'))||job.invoice&&get('invoiceNumber')!==job.invoice)return;
+  const clean=new URL(u.pathname,u.origin);
+  for(const k of ['orderId','shipmentBoxId','invoiceNumber','vendorItemIds','freshFirstOrderId']){
+   const x=get(k);
+   if(x&&!/^\d{1,25}$/.test(x))return;
+   if(u.searchParams.has(k))clean.searchParams.set(k,x);
+  }
+  return clean.href;
+ }catch{}
+}
+async function lookupShipment(job){
+ const root='https://mc.coupang.com/ssr/desktop/',key='track:'+job.vendor;
+ const tabs=await chrome.tabs.query({url:root+'shiptrack*'});
+ let link=[...tabs.map(t=>t.url),(await chrome.storage.session.get(key))[key]].map(u=>trackingLink(u,job)).find(Boolean);
+ const detail=root+'order/'+job.vendor;
+ const {id}=await chrome.tabs.create({active:false,url:(link||detail)+'#gm-shipment-read'});
+ try{
+  await loaded(id);
+  if(!link){
+   const links=await inject(id,path=>location.href.split('#')[0]===path?
+    [...document.links].map(a=>a.href).filter(u=>u.includes('/shiptrack?')):[],detail);
+   link=links.map(u=>trackingLink(u,job)).find(Boolean);
+   if(!link)throw Error('tracking');
+   await chrome.tabs.update(id,{url:link+'#gm-shipment-read'});
+   await loaded(id);
+  }
+  for(let n=0;n<8;n++){
+   const page=await inject(id,()=>location.pathname==='/ssr/desktop/shiptrack'?
+    {url:location.href,text:document.body.innerText}:{});
+   if(!trackingLink(page.url,job))throw Error('link');
+   const data=readShipment(page.url,page.text);
+   if(data){await chrome.storage.session.set({[key]:link});return data}
+   await delay(350);
+  }
+  throw Error('format');
+ }finally{
+  const tab=await chrome.tabs.get(id).catch(()=>null);
+  if(tab&&!tab.active&&tab.url?.endsWith('#gm-shipment-read'))await chrome.tabs.remove(id);
+ }
+}
+let trackingActive=false;
+function onTracking(msg,sender,reply){
+ if(!msg?.gmTracking||sender.id!==chrome.runtime.id||sender.frameId!==0||!sender.tab||!sender.url?.startsWith(site+'/dispatch/'))return;
+ if(trackingActive){reply({busy:true});return}
+ trackingActive=true;
+ (async()=>{
+  const id=sender.tab.id,job=await inject(id,request,'shipmentNext',{});
+  if(!job.vendor)return {};
+  if(![job.vendor,job.item].every(v=>/^[1-9]\d{6,24}$/.test(v)))return {};
+  try{
+   const data=await lookupShipment(job);
+   const saved=await inject(id,request,'runnerShipment',data);
+   if(saved.stage!==data.stage)throw Error();
+   return {note:'마이쇼핑 배송조회 완료 · '+data.invoice+' · '+data.stage+' · '+(data.arrival||'')};
+  }catch{return {note:'마이쇼핑 배송조회 보류 · 쿠팡 로그인과 배송조회 링크 확인 필요'}}
+ })().then(reply,()=>reply({offline:true})).finally(()=>{trackingActive=false});
+ return true;
+}

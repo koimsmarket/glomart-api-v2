@@ -19,7 +19,7 @@ function readShipment(url,text,now=new Date()){
  return {vendor,invoice,item,stage,arrival};
 }
 if(typeof module!=='undefined')module.exports=readShipment;
-else (async()=>{
+else if(typeof importScripts==='undefined'&&typeof document!=='undefined'&&location.hash!=='#gm-shipment-read') (async()=>{
  for(let n=0;n<15;n++){
   const data=readShipment(location.href,document.body?.innerText||'');
   if(data){

@@ -335,6 +335,10 @@ async function run(db,actor,action,b={}){
   if(b.entryForRunner===true)await require('../../services/order_entry').read(db,w.order_no,delivery);
   return {delivery,item,revision:w.revision,margin:policy.margin_bp,work:w.work_id};
  }
+ if(action==='shipmentNext'){
+  check(!actor.hq&&p?.mall==='CPKR');
+  return require('./shipment_refresh').take(p.id);
+ }
  if(action==='runnerShipment'){
   check(!actor.hq&&p?.mall==='CPKR');
   return require('./dispatch_shipment')(db,b,id,p.id);

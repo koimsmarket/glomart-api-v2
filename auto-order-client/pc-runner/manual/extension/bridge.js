@@ -31,3 +31,18 @@ window.addEventListener('gm-prepare',async e=>{
  try{await chrome.runtime.sendMessage({job:id});}
  finally{window.dispatchEvent(new CustomEvent('gm-prepared',{detail:id}));}
 });
+
+async function trackHistory(){
+ if(!chrome.runtime?.id)return;
+ try{
+  const result=await chrome.runtime.sendMessage({gmTracking:true});
+  if(result?.note){
+   const el=document.getElementById('gm-track-status')||document.createElement('p');
+   el.id='gm-track-status';el.setAttribute('role','status');
+   el.textContent=result.note+' · '+new Date().toLocaleTimeString();
+   document.body.prepend(el);
+  }
+  setTimeout(trackHistory,result?.busy||result?.offline?5000:300);
+ }catch{setTimeout(trackHistory,6000)}
+}
+trackHistory();

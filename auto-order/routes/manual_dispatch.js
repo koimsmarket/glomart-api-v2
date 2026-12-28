@@ -107,6 +107,11 @@ router.post('/:action',async(req,res)=>{
    set(res,'session',tokenCookie,cookieSeconds);
   }
   const actor={id:s.id,version:String(s.changed_at),hq:false,browser:browserHash,recentLogin:s.recent};
+  if(action==='shipmentNext'){
+   const profile=(await pool.query("SELECT id FROM gm_dispatch_profile WHERE enabled AND browser_hash=$1 AND member_id=$2 AND mall='CPKR'",[browserHash,s.id])).rows[0];
+   check(profile);
+   await require('../services/shipment_refresh').wait(profile.id);
+  }
   if(action==='liveAttention'){
    const g=await grant(pool,s.id);
    return res.json(await require('../services/dispatch_attention')(pool,{id:s.id,shop:g.shop}));
@@ -138,6 +143,7 @@ router.post('/:action',async(req,res)=>{
   }
   const data=await run(db,actor,action,b);
   await db.query('COMMIT');
+  if(action==='runnerShipment')require('../services/shipment_refresh').committed(b);
   return res.json({...data,ok:true});
  }catch(e){
   if(db)await db.query('ROLLBACK').catch(()=>{});
