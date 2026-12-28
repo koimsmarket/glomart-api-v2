@@ -19,7 +19,26 @@
  table{width:100%;font-size:13px;text-align:left;border-spacing:0}
  td,th{padding:9px 10px;white-space:nowrap;border-bottom:1px solid #e4eaf1;vertical-align:top}
  th{background:#edf4fb;position:sticky;top:0;z-index:1}tbody tr:hover{background:#f8fbfe}
- td.product{min-width:200px;max-width:320px;white-space:normal;overflow-wrap:anywhere}
+ .order+.order{border-top:1px solid #dbe5ef}
+ .order summary{display:grid;grid-template-columns:16px 1.45fr 2fr 1.25fr 1fr 1fr;align-items:center;gap:10px;padding:14px 12px;font-size:13px}
+ .order summary::-webkit-details-marker{display:none}
+ .order summary::before{content:'›';font-size:22px;color:#145ba0;text-align:center}
+ .order[open] summary::before{transform:rotate(90deg)}
+ .order summary:hover,.order[open] summary{background:#edf5fd}
+ .order small{display:block;font-size:12px;font-weight:400;margin-top:3px}
+ .order span,.order strong,dd{min-width:0;overflow-wrap:anywhere}
+ .product strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+ .amount{text-align:right}.badge{display:inline-block;border-radius:6px;padding:4px 7px;background:#edf2f9;color:#195791}
+ .badge.attention{background:#fff0eb;color:#a53315}.badge.yes{background:#e1f6ed;color:#086445}.badge.muted{background:#eee;color:#586674}
+ .detail{padding:4px 16px 16px}.item{display:grid;grid-template-columns:1fr auto;gap:12px;padding:9px 0;border-top:1px solid #dee8f1}
+ dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;background:#f5f8fb;padding:12px;border-radius:8px;margin:8px 0 0}
+ dt{color:#526b85;font-size:12px}dd{margin:2px 0 0}
+ @media(max-width:850px){
+ .order summary{grid-template-columns:12px minmax(0,1fr) auto;gap:6px;padding:12px 8px}
+ .order summary::before{grid-row:1/4}.product{grid-column:2/4;grid-row:2}.handler{grid-row:3;grid-column:2}
+ .amount{grid-row:3;grid-column:3}.order summary>span:last-child{grid-column:3;grid-row:1;text-align:right}
+ dl{grid-template-columns:repeat(2,minmax(0,1fr))}.detail{padding:4px 10px 10px}
+ }
  .spacer{margin-left:auto}summary{font-weight:600}a{display:inline-block;padding:3px 7px;text-decoration:none;color:#145ba0}
  .empty{padding:20px;text-align:center;color:#586c80}input[type=search]{width:215px}
  @media(max-width:640px){article{padding:9px}button,select,input{padding:7px;font-size:13px}.title{width:100%}input[type=search]{width:100%}}
@@ -28,7 +47,7 @@
  const title=el(header,'strong','자동주문 현황','title'),stamp=el(header,'small');
  let query={period:'today',state:'pending',section:'period',page:1,q:'',shop:''},ticket=0,active=hq,running=false;
  function button(parent,text,fn,cls=''){const b=el(parent,'button',text,cls);b.type='button';b.onclick=fn;return b}
- function set(patch){Object.assign(query,{page:1},patch);load()}
+ function set(patch){expanded.clear();list.scrollTop=0;Object.assign(query,{page:1},patch);load()}
  if(hq){const manage=el(header,'a','담당자 관리');manage.href='./dispatch_admin.html'}
  button(header,'새로고침',()=>load());
  const dates=row(),choices=[],states=row(),alerts=row();
@@ -50,7 +69,7 @@
  button(filter,'기본 조회',()=>{search.value='';month.value=today();set({period:'today',state:'pending',section:'period',shop:'',q:''})});
  const info=el(box,'small'),list=el(box,'div','','scroll'),pages=row();
  const prev=button(pages,'이전',()=>set({page:query.page-1})),page=el(pages,'span'),next=button(pages,'다음',()=>set({page:query.page+1}));
- const live=el(box,'details');live.open=true;
+ const live=el(box,'details');live.style.marginTop='14px';
  const summary=el(live,'summary'),people=el(live,'div','','scroll');
  if(!hq){
   const probe=button(live,'내 휴대폰 주문·취소 시험 알림',async()=>{
@@ -75,8 +94,8 @@
  }
  function status(o){
   if(o.closed)return '취소·종료';if(o.cancel)return '취소 요청';if(o.done)return '발주완료';
-  if(!o.paid)return '결제대기';if(o.job==='VERIFY')return '결제 확인 필요';
-  if(o.waiting)return '결제 대기';if(o.held||o.work==='FAILED')return '발주 중단';
+  if(!o.paid)return '입금·결제 대기';if(o.job==='VERIFY')return '결제 확인 필요';
+  if(o.waiting)return '공급처 결제 대기';if(o.held||o.work==='FAILED')return '발주 중단';
   if(o.job==='CHECKING'||o.work==='RUNNING')return '발주 진행';
   if(!o.operator)return '미배정';
   return '발주 대기';
@@ -94,31 +113,53 @@
   const codes=new Set([...d.shops,...d.people.map(p=>p.shop),query.shop].filter(Boolean));
   shops.replaceChildren(new Option('전체 샵',''),...[...codes].sort().map(c=>new Option(name(c),c)));shops.value=query.shop;
   info.textContent=(query.section==='earlier'?'오늘 이전 미발주':query.section==='cancel'?'전체 기간 취소 요청':'조회 기간 기준')+' · 주문일 오름차순 · 한국시간 · 발주서 '+d.matches+'건';
-  const body=table(list,'주문 일시 / 주문번호|상태|상품 / 옵션|주관샵 / 상위샵|배정샵 / 처리자|주문액 / 발주액|대금 부담샵|공급처 / 주문번호');
+  const scrollTop=list.scrollTop,focus=root.activeElement,focused=focus?.closest('.order')?.dataset.key;
+  const rowsFragment=document.createDocumentFragment();
   for(const o of d.orders||[]){
-   const tr=el(body,'tr'),cell=(s,c)=>el(tr,'td',s,c);
-   const first=cell(o.ordered);el(first,'div',o.order_no);
+   const key=o.auto_order_no,items=o.items||[];
+   const fold=el(rowsFragment,'details','','order');fold.dataset.key=key;
+   const top=el(fold,'summary'),identity=el(top,'span');
+   el(identity,'strong',o.order_no);el(identity,'small',o.ordered);
+   const product=el(top,'span','','product');
+   el(product,'strong',(items[0]?.[0]||'상품 확인 필요')+(items.length>1?' 외 '+(items.length-1)+'건':''));
+   if(items.length)el(product,'small',[items[0][1],'주문 수량 '+items[0][2]].filter(Boolean).join(' · '));
+   const handler=el(top,'span','','handler');
+   el(handler,'span',name(o.sales));el(handler,'small',(o.manager?'본사 · ':'')+(o.operator||'미배정'));
+   el(top,'strong',won(o.amount),'amount');
+   const flags=el(top,'span');
+   el(flags,'span',status(o),'badge '+(o.closed?'muted':o.cancel||o.held||o.job==='VERIFY'||o.work==='FAILED'?'attention':o.done?'yes':''));
    const seen=d.people.some(p=>p.member_id===o.operator&&p.shop===o.assigned&&p.mall===o.mall_code&&p.online);
-   const state=cell(status(o),o.done&&!o.cancel&&!o.closed?'yes':o.cancel||o.pending?'no':'');
-   if(o.pending&&o.operator&&d.people.some(p=>p.member_id===o.operator)&&!seen)el(state,'div','실행기 미접속','no');
+   if(o.pending&&o.operator&&d.people.some(p=>p.member_id===o.operator)&&!seen)el(flags,'small','실행기 미접속','no');
+   const detail=el(fold,'div','','detail');
+   const bar=el(detail,'div','','row');
+   el(bar,'strong','주문 품목 '+items.length+'건');
    if(hq&&o.pending&&o.work==='READY'){
-    const a=el(el(state,'div'),'a','배정 관리');a.href='./dispatch_admin.html?order='+encodeURIComponent(o.order_no)+'&mall='+encodeURIComponent(o.mall_code);
+    const a=el(bar,'a','배정 관리','spacer');a.href='./dispatch_admin.html?order='+encodeURIComponent(o.order_no)+'&mall='+encodeURIComponent(o.mall_code);
    }
-   const items=o.items||[],prod=cell('','product');
-   if(items.length){
-    const fold=el(prod,'details');el(fold,'summary',(items[0][0]||'상품')+(items.length>1?' 외 '+(items.length-1)+'건':''));
-    if(items[0][1])el(prod,'strong',(items.length>1?'첫 상품 선택 옵션 · ':'선택 옵션 · ')+items[0][1]+' / 주문 수량 '+items[0][2]);
-    fold.open=expanded.has(o.auto_order_no);
-    fold.ontoggle=()=>{if(fold.isConnected)fold.open?expanded.add(o.auto_order_no):expanded.delete(o.auto_order_no)};
-    for(const [n,opt,qty] of items)el(fold,'div',[n,opt,qty+'개'].filter(Boolean).join(' · '));
-   }else prod.textContent='상품 확인 필요';
-   el(cell(name(o.sales)),'div',name(o.parent),'muted');
-   el(cell(name(o.assigned)),'div',(o.manager?'본사 · ':'')+(o.operator||'미배정'));
-   el(cell(won(o.amount)),'div',won(o.cost),'muted');cell(name(o.payer));
-   el(cell(o.mall_code),'div',o.vendor||'—');
+   for(const [n,opt,qty] of items){
+    const item=el(detail,'div','','item'),label=el(item,'span');
+    el(label,'strong',n||'상품명 미등록');
+    if(opt)el(label,'small','선택 옵션 · '+opt);
+    el(item,'strong','수량 '+qty);
+   }
+   const fields=el(detail,'dl');
+   for(const [label,value] of [['주관샵',name(o.sales)],['상위샵',name(o.parent)],['배정샵',name(o.assigned)],['담당자',(o.manager?'본사 · ':'')+(o.operator||'미배정')],['주문액',won(o.amount)],['발주액',won(o.cost)],['대금 부담샵',name(o.payer)],['공급처',({CPKR:'쿠팡',ALKR:'알리익스프레스'})[o.mall_code]||o.mall_code],['공급처 주문번호',o.vendor||'—']]){
+    const field=el(fields,'div');el(field,'dt',label);el(field,'dd',value);
+   }
+   fold.open=expanded.has(key);
+   fold.ontoggle=()=>{
+    if(!fold.isConnected)return;
+    if(fold.open){
+     for(const other of list.querySelectorAll('details[open]'))if(other!==fold)other.open=false;
+     expanded.clear();expanded.add(key);
+    }else expanded.delete(key);
+   };
   }
-  if(!d.orders?.length)el(el(body,'tr'),'td','해당 발주서가 없습니다.','empty').colSpan=8;
+  if(!d.orders?.length)el(rowsFragment,'div','해당 발주서가 없습니다.','empty');
+  list.replaceChildren(rowsFragment);list.scrollTop=scrollTop;
+  if(focused)Array.from(list.children).find(n=>n.dataset.key===focused)?.querySelector(focus.tagName==='A'?'a':'summary')?.focus({preventScroll:true});
   const max=Math.max(1,Math.ceil(d.matches/50));page.textContent=query.page+' / '+max;prev.disabled=query.page<=1;next.disabled=query.page>=max;
+  pages.hidden=max===1;
   summary.textContent='접속 현황 · 실행기 '+d.people.filter(p=>p.online).length+'대 연결 · 자동발주 '+(d.enabled?'ON':'OFF');
   const rows=table(people,'샵|상위샵|구분|담당자|구매 프로필|로그인|실행센터|실행기|마지막 통신');
   for(const p of d.people){

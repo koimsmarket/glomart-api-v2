@@ -12,6 +12,18 @@ input,select{border:1px solid #a6b9ca}button:disabled{opacity:.5}.row{padding:12
 .row button{margin-left:auto}.warn{background:#a03220}#msg{position:sticky;top:0;background:#ffefd7;color:#7c301a;padding:10px}#msg:empty{display:none}
 small{display:block;color:#54657a;margin:8px 0}label{display:grid;font-size:14px}p{white-space:pre-wrap;overflow-wrap:anywhere}
 .orderLine{padding:12px 0;border-top:1px solid #dae3ed;overflow-wrap:anywhere}.orderLine strong{color:#095c74}
+main{display:flex;flex-direction:column;max-width:1160px}
+#work{display:contents}#dispatchBoard{order:2}
+.accountSettings,.liveOrders,main>p:last-child{order:3}
+#dispatchPanel,.accountSettings,.liveOrders{margin:6px 0;padding:14px 16px}
+#dispatchPanel details{padding:8px 0;border:none;border-radius:0;border-top:1px solid #e1e7ed;margin:6px 0}
+#dispatchPanel summary{font-size:15px;color:#095c74}
+#dispatchPanel h3,#dispatchPanel p,details summary{margin:5px 0}
+#dispatchPanel .liveControls{padding:6px 0;border:0}
+#dispatchPanel a{display:inline-block;margin:3px 8px 3px 0}
+#work>p{margin:4px 0;color:#455b73;font-size:14px}
+#work>p:has(+ details.accountSettings[open]){margin-bottom:8px}
+@media(max-width:640px){main{padding:10px}h1{font-size:20px}#dispatchPanel{padding:10px}}
 </style>
 <main><nav><a href="https://biz.glomart.kr/">사업자 센터</a></nav>
 <header><h1>Glomart · 발주 실행센터</h1><div id="who"></div><button id="refresh">새로고침</button></header>
@@ -22,4 +34,4 @@ small{display:block;color:#54657a;margin:8px 0}label{display:grid;font-size:14px
 <small>승인된 회원만 이용할 수 있습니다. 공급처 비밀번호는 입력하지 마세요.</small></section>
 <div id="dispatchBoard" hidden></div><div id="work"></div>
 <p><a href="https://biz.glomart.kr/shop-translation/" target="_blank" rel="noopener noreferrer">사업자 번역 실행 화면 열기</a></p>
-</main><script src="/dispatch/payments.js?v=209"></script><script src="/dispatch/live.js?v=176"></script><script src="/dispatch/delegate.js?v=174"></script><script src="/dispatch/board.js?v=212"></script><script src="/dispatch/manual.js?v=211"></script></html>
+</main><script src="/dispatch/payments.js?v=209"></script><script src="/dispatch/live.js?v=176"></script><script src="/dispatch/delegate.js?v=174"></script><script src="/dispatch/board.js?v=213"></script><script src="/dispatch/manual.js?v=213"></script></html>
