@@ -18,8 +18,14 @@ test('cart checkout must keep all four seller ids, quantities, checkout and exac
  assert.ok(c.directPage({...spec,cart:{url:c.location.href,lines}},'verify').error);
 });
 const order={stage:'PENDING',total_payment_price:121100,mall_code:'CPKR',products:[1,2,3,4].map(i=>({pi_ii_vi:'10000_20000_3000'+i,name:'test',link_source:'fallback',mall:'CPKR',quantity:i}))};
+test('multi payment is bound to configured profile without fallback',()=>{
+ const c=setup(),p={id:'1'},card={preferred:'CARD',card_profile:'1',issuer:'하나',last4:'1234'};
+ assert.equal(c.multiPayment(card,p),card);
+ for(const x of [null,{}, {...card,last4:''},{...card,card_profile:2},{preferred:'MONEY',money_profile:2}])
+  assert.throws(()=>c.multiPayment(x,p));
+});
 test('four-line dry run uses only the assigned delivery, business receipt and a new unsaved address',async()=>{
- for(const mode of ['open','code','changed','noCertificate','noEntry']){
+ for(const mode of ['open','code','card','changed','noCertificate','noEntry']){
   const c=setup(),p={id:'1',mall:'CPKR'},steps=[],url='https://checkout.coupang.com/cart/checkout/123';
   const row={...order,order_no:'test',assigned_shop:'shop',operator_id:'runner'},lines=c.multiSpecs(row);
   let frame='',reads=0;
@@ -36,19 +42,21 @@ test('four-line dry run uses only the assigned delivery, business receipt and a 
    }}},
    inject:async(id,fn,a,b)=>{
     if(fn===c.request){
-     if(a==='view')return {shopRunner:true,profile:p,id:'runner',shop:'shop',job:{id:9,state:'CHECKING'}};
+     if(a==='view')return {payment:mode==='card'?{preferred:'CARD',card_profile:'1',issuer:'하나',last4:'1234'}:{preferred:'MONEY',money_profile:'1'},shopRunner:true,profile:p,id:'runner',shop:'shop',job:{id:9,state:'CHECKING'}};
      if(a==='certificateStatus')return {certificate:mode==='noCertificate'?null:{registration:'1234567891'}};
      assert.equal(a,'prepareNext');assert.equal(b.lines.length,4);assert.equal(b.multiPreview,true);
      return {revision:'r',margin:0,delivery:{receiver_name:mode==='changed'&&reads++?'other':'test',phone:'test',receiver_address1:'test',delivery_memo:'문 앞',entry:mode==='code'?{mode,code:'test'}:null}};
     }
     if(fn===c.directPage){if(b==='change')frame='/addressbook/picker';return {cost:91190}}
     if(fn===c.displayFollowing)return true;
+    if(fn===c.selectCorporate){steps.push('card');return {ok:true}}
     if(fn===c.moneyOnly){steps.push('money');return {note:'쿠페이머니 선택됨'}}
-    if(fn===c.applyExpense)steps.push('receipt');
+    if(fn===c.applyExpense){steps.push('receipt');return {ok:true,note:'지출증빙 신청 선택 확인'}}
     return {ok:true};
    }});
   const run=c.multiCheckout(1,2,p,row,lines,url,91190,async()=>{});
-  if(['open','code'].includes(mode)){
+  if(mode==='card'){await run;assert.deepEqual(steps,['card','new','address','open'])}
+  else if(['open','code'].includes(mode)){
    await run;assert.deepEqual(steps,['money','receipt','new','address',mode]);
   }else{
    await assert.rejects(run);

@@ -70,6 +70,26 @@ function editSlot(index){
  if(rows[index.i]?.phone!==index.phone)return {};
  rows[index.i].b.click();return {opened:true};
 }
+// Only select an already registered corporate card with an unambiguous issuer,
+// masked suffix and lump sum. Never open registration or submit a payment.
+async function selectCorporate(cartUrl,issuer,last4){
+ if(location.origin!=='https://checkout.coupang.com'||location.href!==cartUrl||
+   !/^\/cart\/checkout\/\d+\/?$/.test(location.pathname)||!issuer||issuer==='기타'||!/^\d{4}$/.test(last4))return {};
+ const clean=x=>String(x||'').replace(/\s/g,'');
+ const matches=()=>{
+  const section=clean(document.body.innerText.split('결제수단')[1]?.split('최종 결제 금액')[0]);
+  const shown=section.match(/(?:[•●*xX-]{2,}|끝)(\d{4})(?!\d)/g)||[];
+  return section.includes('법인카드')&&section.includes(issuer)&&section.includes('일시불')&&
+   shown.length===1&&shown[0].endsWith(last4);
+ };
+ const cards=[...document.querySelectorAll('input[type=radio]')].filter(r=>
+  [...r.labels||[]].some(l=>l.getClientRects().length&&clean(l.innerText)==='법인카드'));
+ if(cards.length!==1||cards[0].disabled||cards[0].closest('a,button,form,[aria-disabled=true]'))return {};
+ const card=cards[0];
+ if(!card.checked)card.click();
+ await new Promise(r=>setTimeout(r,700));
+ return {ok:location.href===cartUrl&&card.isConnected&&card.checked&&matches()};
+}
 async function moneyOnly(cartUrl){
  if(location.origin!=='https://checkout.coupang.com'||(cartUrl?cartUrl!==location.href||!/^\/cart\/checkout\/\d+\/?$/.test(location.pathname):!/^\/direct\/checkout\/\d+\/?$/.test(location.pathname)))return {};
  const radios=[...document.querySelectorAll('input[type=radio]')].filter(el=>{
@@ -131,7 +151,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
  const show=note=>inject(center,first.preview?displayFollowing:displayWatch,j.order_no+' · '+note);
  const spec={quantity:line.quantity,cost:expectedCost,name:line.product_name,option:line.option_value,amount,vendor:line.pi_ii_vi.split('_').pop()};
  if(first.cart){
-  if(!first.preview||!first.pairPreview||!reviewOnly||!first.shop||!first.moneyReview)return {ready:false};
+  if(!first.preview||!first.pairPreview||!reviewOnly||!first.shop||!first.moneyReview&&!first.cardReview)return {ready:false};
   spec.cart=first.cart;spec.option=first.cart.lines.length+'품목';
  }
  let step='주문서 재확인';
@@ -175,8 +195,15 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    await show(funding+' · 배송지 준비 중');
    await delay(600);await check();
   }
+  if(first.cardReview){
+   step='법인카드·카드사·끝 4자리·일시불';
+   const {issuer,last4}=first.cardReview;
+   if(!first.cart||money||!(await inject(id,selectCorporate,first.cart.url,issuer,last4)).ok)throw Error();
+   funding='법인카드 일시불 선택됨';
+   await check();
+  }
   let expenseStatus='';
-  if(first.pairPreview){
+  if(first.pairPreview&&money){
    step='현금영수증 입력 창';
    if(!(await inject(id,openExpenseForm,j.order_no)).ok)throw Error();
    step='사업자 지출증빙 정보';
@@ -330,7 +357,7 @@ async function finishDirect(center,id,p,first,amount,fresh,reviewOnly=false,expe
    if(first.pairPreview){
     await check();
     await show(spec.option+' · '+spec.cost+'원 · 배송지 입력 완료 · '+memo+' · '+funding+' · '+expenseStatus+' · 시험 결제 금지');
-    return {ready:funding==='쿠페이머니 선택됨',spec};
+    return {ready:money?funding==='쿠페이머니 선택됨'&&!!expenseStatus:funding==='법인카드 일시불 선택됨',spec};
    }
    if(money){
     step='배송지 저장 후 현금영수증 신청';
