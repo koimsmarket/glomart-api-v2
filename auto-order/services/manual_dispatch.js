@@ -113,6 +113,10 @@ async function run(db,actor,action,b={}){
  if(action==='policy')return auto.policy(db,actor,b);
  const recovery=action==='reconcile';
  if(recovery)check(actor.hq);
+ if(action==='hqShipment'){
+  check(actor.hq&&b.confirmed===true&&/^\d{8}-A\d{7}$/.test(b.order));
+  return require('./dispatch_shipment')(db,b,actor.id,null);
+ }
  if(action==='paidImport'){
   // An offline purchase is already final. Never claim a profile or enqueue a runner.
   check(actor.hq && b.confirmed===true && b.mall==='CPKR');
@@ -124,7 +128,7 @@ async function run(db,actor,action,b={}){
   conflict(operator.shop===p.shop && (await payers()).some(x=>x.shop===p.shop));
   const matches=await rows(available+' AND a.order_no=$2 FOR UPDATE OF g,w,a',[p.mall,order]);
   const w=matches[0];
-  conflict(matches.length===1 && String(w.work_id)===String(b.work) && !w.assignee && w.revision==null && w.sales_shop===p.shop && Number(w.received_item_count)===1);
+  conflict(matches.length===1 && String(w.work_id)===String(b.work) && (w.assignee ? w.assignee===p.member_id && w.revision===b.revision : w.revision==null && b.revision==null) && w.sales_shop===p.shop && Number(w.received_item_count)===1);
   conflict(!await one("SELECT 1 FROM gm_auto_order WHERE mall_code=$1 AND lower(mall_order_no)=lower($2)",[p.mall,no]));
   const j=await one(`INSERT INTO gm_dispatch_job(work_id,profile_id,order_no,mall,shop,member_id,state,vendor_no,cost)
     VALUES($1,$2,$3,$4,$5,$6,'DONE',$7,$8) RETURNING *`,[w.work_id,p.id,order,p.mall,p.shop,p.member_id,no,b.cost]);
@@ -148,9 +152,9 @@ async function run(db,actor,action,b={}){
    const people=await rows(`SELECT g.member_id,g.shop,g.kind,
     (SELECT count(*) FROM gm_dispatch_profile p WHERE p.enabled AND p.shop=g.shop AND p.member_id=g.member_id AND p.mall=$1) AS profiles
     FROM gm_dispatch_grant g WHERE g.enabled ORDER BY (g.shop=$2) DESC,g.member_id`,[mall,w.sales_shop]);
-   const profiles=mall==='CPKR'&&!w.assignee&&Number(w.received_item_count)===1
+   const profiles=mall==='CPKR'&&Number(w.received_item_count)===1
     ?await rows('SELECT id,member_id FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND mall=$2',[w.sales_shop,mall]):[];
-   return {work:w.work_id,shop:w.sales_shop,order,mall,people,profiles,assignee:w.assignee,revision:w.revision};
+   return {work:w.work_id,shop:w.sales_shop,order,mall,people,profiles:profiles.filter(p=>!w.assignee||p.member_id===w.assignee),assignee:w.assignee,revision:w.revision};
   }
   conflict(String(w.work_id)===String(b.work) && b.revision===w.revision);
   const member=b.member===null?null:field(b.member,64);
@@ -330,6 +334,10 @@ async function run(db,actor,action,b={}){
   if(hold?.note)conflict(b.revision===w.revision&&String(hold.owner_id)===id&&b.reserved===true);
   if(b.entryForRunner===true)await require('../../services/order_entry').read(db,w.order_no,delivery);
   return {delivery,item,revision:w.revision,margin:policy.margin_bp,work:w.work_id};
+ }
+ if(action==='runnerShipment'){
+  check(!actor.hq&&p?.mall==='CPKR');
+  return require('./dispatch_shipment')(db,b,id,p.id);
  }
  if(action==='cardJobs'){
   check(!actor.hq&&p?.mall==='CPKR');

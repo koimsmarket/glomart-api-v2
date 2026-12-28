@@ -57,6 +57,19 @@ chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   }).then(respond,()=>respond(null));
   return true;
  }
+ if(msg.shipment&&sender.id===chrome.runtime.id&&sender.tab&&sender.frameId===0&&sender.origin==='https://mc.coupang.com'){
+  const u=new URL(sender.url),{vendor,invoice,item,stage,arrival}=msg.shipment;
+  if(u.pathname!=='/ssr/desktop/shiptrack'||u.searchParams.getAll('orderId').join(',')!==vendor||
+   u.searchParams.getAll('invoiceNumber').join(',')!==invoice||u.searchParams.getAll('vendorItemIds').join(',')!==item)return false;
+  serial(async()=>{
+   const tabs=await chrome.tabs.query({url:site+'/dispatch/*'});
+   if(!tabs.length)return false;
+   const jobs=await inject(tabs[0].id,request,'cardJobs',{});
+   if(!jobs.vendors?.includes(vendor))return false;
+   const result=await inject(tabs[0].id,request,'runnerShipment',{vendor,invoice,item,stage,arrival});
+   return result?.stage===stage;
+  }).then(respond,()=>respond(false));return true;
+ }
  if(msg.cardTax&&sender.id===chrome.runtime.id&&sender.tab&&sender.frameId===0&&sender.origin==='https://payment.coupang.com'){
   const u=new URL(sender.url),{vendor,taxable,nonTaxable,vat,total}=msg.cardTax;
   if(u.pathname!=='/v2/card-receipt/view'||u.searchParams.getAll('orderId').join(',')!==vendor||u.searchParams.getAll('cancel').join(',')!=='false')return false;

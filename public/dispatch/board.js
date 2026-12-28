@@ -147,6 +147,16 @@
    for(const [label,value] of [['주관샵',name(o.sales)],['상위샵',name(o.parent)],['배정샵',name(o.assigned)],['담당자',(o.manager?'본사 · ':'')+(o.operator||'미배정')],['주문액',won(o.amount)],['발주액',won(o.cost)],['대금 부담샵',name(o.payer)],['공급처',({CPKR:'쿠팡',ALKR:'알리익스프레스'})[o.mall_code]||o.mall_code],['공급처 주문번호',o.vendor||'—']]){
     const field=el(fields,'div');el(field,'dt',label);el(field,'dd',value);
    }
+   if(o.done&&o.mall_code==='CPKR'&&o.vendor&&!o.closed){
+    const step=({shipped:'배송시작',in_transit:'배송중',delivered:'배송완료'})[o.shipping_status]||(o.seller_status==='PREPARING'?'배송준비중':'확인 필요');
+    for(const [label,value] of [['배송 상태',step],['로켓배송 송장',o.shipment?.invoice],['도착 예정일',o.shipment?.arrival]]){
+     if(value){const field=el(fields,'div');el(field,'dt',label);el(field,'dd',value);}
+    }
+    if(hq&&items.length===1&&!o.cancel){
+     const a=el(bar,'a','배송 반영','spacer');
+     a.href='./dispatch_admin.html?order='+encodeURIComponent(o.order_no)+'&mall=CPKR&shipment='+encodeURIComponent(o.vendor);
+    }
+   }
    fold.open=expanded.has(key);
    fold.ontoggle=()=>{
     if(!fold.isConnected)return;

@@ -28,6 +28,9 @@ async function refresh(action,body){
   if(action==='paidImport'){
    add(root,'h2',body.order+' · 발주 완료 기록 저장됨');
    add(root,'p','쿠팡 '+body.vendor+' · '+body.cost.toLocaleString('ko-KR')+'원 · 새 주문이나 결제는 실행하지 않았습니다.');
+   shipmentForm(root,body.order,body.vendor);
+  }else if(order&&params.get('shipment')&&vendor==='CPKR'){
+   shipmentForm(root,order,params.get('shipment'));
   }else if(order){
    if(vendor==='CPKR'&&/^\d{8}-A\d{7}$/.test(order)){
     btn(root,order+' · 누락된 가격 초과 푸시 발송',async()=>{
@@ -51,7 +54,7 @@ async function refresh(action,body){
    if(x.profiles?.length){
     const paid=add(panel,'section','');
     add(paid,'h3','쿠팡 기결제 등록');
-    add(paid,'p','미배정 단일 상품만 등록합니다. 쿠팡 주문 상세에서 옵션과 수량을 확인하세요. 추가 주문이나 결제 없이 선택한 샵의 발주 완료로 기록됩니다.');
+    add(paid,'p','단일 상품의 미배정 또는 동일 담당자 기결제 건만 등록합니다. 쿠팡 주문 상세에서 옵션과 수량을 확인하세요. 추가 주문이나 결제 없이 선택한 샵의 발주 완료로 기록됩니다.');
     const who=add(paid,'select','');
     add(who,'option','실제 결제 프로필 선택').value='';
     for(const p of x.profiles)add(who,'option',[shop(x.shop),p.member_id,"프로필 #"+p.id].join(' · ')).value=p.id;
@@ -67,7 +70,7 @@ async function refresh(action,body){
      if(!profile||!/^\d{9,25}$/.test(number.value)||!/^\d{1,12}$/.test(price.value)||!Number(price.value)){
       review.textContent='프로필, 쿠팡 주문번호와 실제 결제액을 확인하세요.';return;
      }
-     const body={order,mall:vendor,work:x.work,profile:profile.id,member:profile.member_id,payer:x.shop,vendor:number.value,cost:Number(price.value),confirmed:true};
+     const body={order,mall:vendor,work:x.work,revision:x.revision,profile:profile.id,member:profile.member_id,payer:x.shop,vendor:number.value,cost:Number(price.value),confirmed:true};
      add(review,'p',[order,'쿠팡 '+body.vendor,body.cost.toLocaleString('ko-KR')+'원',shop(body.payer),body.member].join(' · '));
      btn(review,'대조 완료 · 발주 완료 기록',()=>refresh('paidImport',body));
     });
@@ -90,6 +93,35 @@ async function refresh(action,body){
   msg.textContent=action==='assign'?'담당자 배정을 저장했습니다.':action?'변경 사항을 저장했습니다.':'';
  }catch(e){msg.textContent=e.message;}
  finally{busy=false;}
+}
+function shipmentForm(root,order,vendor){
+ const form=add(root,'section');
+ add(form,'h3','쿠팡 로켓배송 확인 · '+order+' · '+vendor);
+ add(form,'p','쿠팡 배송 조회 화면에서 주문번호와 상품, 수량을 대조하세요. 단일 상품, 한 송장만 지원합니다.');
+ const field=(label)=>{const e=add(add(form,'label',label),'input');e.setAttribute('aria-label',label);e.autocomplete='off';return e;};
+ const link=field('쿠팡 배송조회 주소'),eta=field('도착 예정일 (YYYY-MM-DD)');
+ const stage=add(form,'select');stage.setAttribute('aria-label','쿠팡 배송 단계');
+ for(const [k,v] of [['','배송 단계 선택'],['shipped','배송시작'],['in_transit','배송중'],['delivered','배송완료']])add(stage,'option',v).value=k;
+ const review=add(form,'div');
+ for(const e of [link,eta,stage])e.oninput=()=>review.replaceChildren();
+ btn(form,'배송정보 대조',()=>{
+  review.replaceChildren();
+  try{
+   const u=new URL(link.value.trim()),param=k=>u.searchParams.getAll(k).join(',');
+   const invoice=param('invoiceNumber'),item=param('vendorItemIds'),arrival=eta.value.trim()||null;
+   if(u.origin!=='https://mc.coupang.com'||u.pathname!=='/ssr/desktop/shiptrack'||param('orderId')!==vendor||
+    ![invoice,item].every(v=>/^[1-9]\d{6,24}$/.test(v))||!stage.value||
+    (arrival&&!/^\d{4}-\d\d-\d\d$/.test(arrival)))throw Error();
+   const data={order,vendor,item,invoice,stage:stage.value,arrival,confirmed:true};
+   add(review,'p',[vendor,'로켓배송',invoice,stage.selectedOptions[0].textContent,arrival].filter(Boolean).join(' · '));
+   btn(review,'확인한 배송 상태 저장',async()=>{
+    if(busy)return;
+    busy=true;
+    try{await api('hqShipment',data);review.textContent='배송 상태 저장 완료 · '+invoice;}
+    catch(e){review.textContent=e.message;}finally{busy=false;}
+   });
+  }catch{review.textContent='같은 주문의 배송조회 주소, 배송 단계와 날짜를 확인하세요.';}
+ });
 }
 function management(data){
  $('admin').hidden=false;

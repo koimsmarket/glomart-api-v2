@@ -12,7 +12,8 @@ module.exports=async function board(db,member,b){
  const staff=owner||hq?null:member.member_id;
  const data=(await db.query(`
  WITH base AS (
- SELECT a.auto_order_no,a.order_no,a.mall_code,coalesce(g.ordered_at::date,a.ordered_at) order_day,
+ SELECT a.auto_order_no,a.order_no,a.mall_code,g.seller_status,g.shipping_status,
+ (SELECT l.details FROM gm_dispatch_log l WHERE l.action='shipment' AND l.details->>'job'=j.id::text AND l.details->>'order'=g.order_no ORDER BY l.id DESC LIMIT 1) shipment,coalesce(g.ordered_at::date,a.ordered_at) order_day,
  to_char(coalesce(g.ordered_at,a.ordered_at::timestamp),'YYYY-MM-DD HH24:MI:SS') ordered,
  coalesce(t.shop,'AG000001') sales,coalesce(j.shop,d.shop) assigned,
  coalesce(j.member_id,d.member_id,w.admin_id) operator,r.payer_shop payer,

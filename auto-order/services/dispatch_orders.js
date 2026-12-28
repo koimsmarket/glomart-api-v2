@@ -12,7 +12,7 @@ module.exports=async function listOrders(rows,shop,id,b,db){
  r.payer_shop,r.confirmed_at,coalesce(r.sales_shop,t.shop) sales_shop,
  g.order_status,a.mall_code,a.auto_order_no,a.mall_order_no,
  CASE WHEN j.state='DONE' AND j.mall='CPKR' THEN (
-  SELECT l.details->>'arrival' FROM gm_dispatch_log l WHERE l.action='receipt'
+  SELECT l.details->>'arrival' FROM gm_dispatch_log l WHERE l.action IN ('receipt','shipment') AND nullif(l.details->>'arrival','') IS NOT NULL
    AND l.details->>'job'=j.id::text AND l.details->>'vendor'=j.vendor_no
    AND l.details->>'order'=g.order_no ORDER BY l.id DESC LIMIT 1
  ) END AS expected_arrival,

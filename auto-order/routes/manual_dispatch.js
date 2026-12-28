@@ -53,7 +53,7 @@ router.post('/:action',async(req,res)=>{
    return res.json({ok:true});
   }
   // A valid HQ cookie never substitutes for an operator login.
-  if(['priceNotice','payerConfirm','policy','selection','assign','admin','grant','disable','release','reconcile','paidImport','savePayment'].includes(action)){
+  if(['priceNotice','payerConfirm','policy','selection','assign','admin','grant','disable','release','reconcile','paidImport','hqShipment','savePayment'].includes(action)){
    check(valid(req),'본사 관리자 로그인이 필요합니다.',403);
    db=await pool.connect();
    await db.query('BEGIN');
