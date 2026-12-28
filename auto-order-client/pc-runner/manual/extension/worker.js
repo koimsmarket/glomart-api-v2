@@ -651,6 +651,12 @@ function historyMatch(vendor){
  const text=document.body.innerText.replace(/\s/g,'');
  return {matched:text.includes('로그아웃')&&text.includes('총결제금액')&&text.match(/주문번호(\d+)/)?.[1]===vendor};
 }
+// HTTP adds ok only to the outer response. Compare like-for-like envelopes.
+function dispatchReservation(pair){
+ if(!pair?.reservation)return pair;
+ if(pair.ok!==true)throw Error('신규 주문 배정 변경');
+ return {...pair.reservation,ok:true};
+}
 function dispatchSnapshot(value){
  return JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?
   Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
@@ -670,7 +676,7 @@ async function previewPair(center,p,j,jobs,api,args,reservation,resumeKey=null,r
    const pair=args.autoNext===true?await api('prepareNext',{...args,withCurrent:true}):null;
    // Older servers return the plain reservation. Still require both checks.
    const now=pair?.current??await api('view');
-   const next=pair?.reservation??pair??await api('prepareNext',args);
+   const next=dispatchReservation(pair)??await api('prepareNext',args);
    if(!now.shopRunner||now.job?.id!==j.id||now.job.state!=='CHECKING'||now.job.vendor_no||
     (!resumeKey&&now.automation?.held)||profileKey(now.profile)!==profileKey(p))throw Error('프로필 또는 기존 작업 변경');
    for(const k of ['delivery','items','saleAmount','payment']){

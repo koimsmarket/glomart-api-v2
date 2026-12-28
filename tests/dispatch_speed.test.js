@@ -38,3 +38,15 @@ test('retain original tracking parameters only for matched orders',()=>{
  assert.equal(link(url,{vendor:'456',item:'124'}),url);
  assert.equal(link(url,{vendor:'457',item:'124'}),undefined);
 });
+
+test('HTTP single and paired reservations match only when order fields agree',()=>{
+ const {dispatchReservation:read,dispatchSnapshot:snap}=vm.runInNewContext(worker.slice(worker.indexOf('function dispatchReservation'),worker.indexOf('async function previewPair'))+';({dispatchReservation,dispatchSnapshot})');
+ const reservation={revision:'v1',item:{quantity:1},delivery:{phone:'123'},margin:0,work:9};
+ const single={...reservation,ok:true},pair={ok:true,current:{},reservation};
+ assert.notEqual(snap(pair.reservation),snap(single));
+ assert.equal(snap(read(pair)),snap(single));
+ assert.equal(read(single),single);
+ assert.throws(()=>read({...pair,ok:false}));
+ for(const patch of [{work:10},{delivery:{phone:'456'}},{revision:'v2'},{margin:100},{item:{quantity:2}}])
+  assert.notEqual(snap(read({...pair,reservation:{...reservation,...patch}})),snap(single));
+});
