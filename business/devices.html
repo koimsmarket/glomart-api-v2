@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>기기 및 관리자 · Glomart</title>
+<style>
+*{box-sizing:border-box}body{max-width:760px;margin:auto;padding:20px;background:#f1f5f9;color:#18324a;font:16px/1.55 system-ui;word-break:keep-all}
+header,article{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}header{color:#006476;font-weight:750}
+h1{font-size:24px}h2{font-size:18px;margin:0 0 12px}p,small{color:#4d6577}section,dialog{background:white;color:inherit;border:1px solid #d5e2eb;border-radius:15px;padding:18px;margin-bottom:14px}dialog{margin:auto;width:min(92%,420px)}dialog::backdrop{background:#102a4088}
+button,input{font:inherit;min-height:44px;border-radius:9px;border:1px solid #bdcfdc;background:white;color:#005a69;padding:8px 12px;margin:4px 5px 4px 0}input:not([type=checkbox]){width:100%;color:inherit}input[type=checkbox]{min-height:auto;width:19px;height:19px;vertical-align:middle}label{display:block;margin:9px 0}
+button{cursor:pointer;font-weight:600;font-size:15px}.primary{background:#006375;color:white;border:0}.danger{background:#fff3ef;color:#a52b13;border-color:#f2beaf}
+article{border-top:1px solid #e5ebef;padding:14px 0}#msg{position:sticky;top:0;background:#fff1cb;color:#803900;white-space:pre-line;padding:10px;z-index:1}#msg:empty{display:none}pre{white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}button:disabled{opacity:.5}
+</style>
+<header>Glomart · 사업자 센터 <span id="who"></span></header><h1>기기 및 관리자</h1>
+<div role="status" id="msg"></div>
+<section id="auth" hidden><h2>사업자 로그인</h2><button id="adopt">이 브라우저의 발주 로그인으로 연결</button>
+<form id="login" method="post"><label>회원 ID<input id="user" required autocomplete="username"></label><label>비밀번호<input type="password" id="pw" required autocomplete="current-password"></label><button class="primary">로그인</button></form></section>
+<main></main><dialog><form id="confirm" method="dialog"><h2 id="title"></h2><p id="detail"></p><label id="verify">본인 비밀번호<input type="password" id="again" autocomplete="off"></label><button value="cancel" formnovalidate>돌아가기</button><button class="primary" value="ok">확인</button></form></dialog>
+<script src="/devices/devices.js"></script></html>

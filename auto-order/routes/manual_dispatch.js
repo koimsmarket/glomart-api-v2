@@ -78,6 +78,7 @@ router.post('/:action',async(req,res)=>{
    db=await pool.connect();
    await db.query('BEGIN');
    await grant(db,b.member);
+   await require('../../services/business_devices').register(db,b.member,hash(browser),/Android|Mobile/i.test(req.get('user-agent')||'')?'모바일':'PC');
    // Rotate this profile only. Keep PostgreSQL precision for the grant version.
    const saved=await db.query(`INSERT INTO gm_dispatch_session
      (digest,browser_hash,member_id,grant_version)
@@ -96,7 +97,7 @@ router.post('/:action',async(req,res)=>{
   }
   check(tokenCookie&&browserCookie,'로그인이 필요합니다.',401);
   const browserHash=hash(browserCookie);
-  const s=(await pool.query(`SELECT s.member_id AS id,g.changed_at,
+  const s=(await pool.query(`SELECT s.member_id AS id,g.changed_at,g.shop,
      s.cookie_refreshed_at<=now()-interval '1 day' AS renew,
      s.login_at>now()-interval '10 minutes' AS recent
      FROM gm_dispatch_session s JOIN gm_dispatch_grant g USING(member_id)
@@ -127,7 +128,7 @@ router.post('/:action',async(req,res)=>{
    return require('../services/dispatch_live').subscribe(res,{id:s.id,shop,digest},async()=>{
     const ok=await pool.query(`SELECT 1 FROM gm_dispatch_session s JOIN gm_dispatch_grant g USING(member_id)
      WHERE s.digest=$1 AND s.browser_hash=$2 AND g.enabled AND g.changed_at=s.grant_version
-      AND g.member_id=$3 AND g.shop=$4`,[digest,browserHash,s.id,shop]);
+      AND g.member_id=$3 AND g.shop=$4 AND NOT EXISTS(SELECT 1 FROM gm_biz_shop WHERE shop=g.shop AND paused)`,[digest,browserHash,s.id,shop]);
     return !!ok.rows.length;
    },b.probe===true&&s.id==='derzon'&&shop==='AG000001');
   }
@@ -138,6 +139,13 @@ router.post('/:action',async(req,res)=>{
   if(action==='identity')return res.json({ok:true,id:s.id,hq:false,operator:true});
   db=await pool.connect();
   await db.query('BEGIN');
+  const active=await db.query('SELECT member_id FROM gm_dispatch_session WHERE digest=$1 AND browser_hash=$2 FOR SHARE',[hash(tokenCookie),browserHash]);
+  check(active.rows[0]?.member_id===s.id,'기기 사용이 중지되었습니다.',401);
+  const policy=(await db.query('SELECT paused,dispatch_paused FROM gm_biz_shop WHERE shop=$1 FOR SHARE',[s.shop])).rows[0];
+  if(policy?.paused||policy?.dispatch_paused){
+   if(action==='poll'){await db.query('COMMIT');return res.json({ok:true,disabled:true});}
+   check(['receipt','done','report','paymentPrompt','receiptBinding','runnerShipment','cardTax'].includes(action)||(!policy.paused&&!['prepareNext','preflight','verify','bindCheckout','claim','bind','profileReconnect'].includes(action)),'샵 관리자가 사용을 중지했습니다.');
+  }
   if(action==='board'){
    const member=await grant(db,s.id);
    check(String(member.changed_at)===actor.version,'다시 로그인하세요.',401);

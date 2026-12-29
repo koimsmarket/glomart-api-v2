@@ -1,6 +1,7 @@
 'use strict';
 const path = require('node:path');
 const files = new Map([
+  ['/devices/', 'business/devices.html'],['/devices/devices.js','business/devices.js'],
   ['/', 'business/index.html'],
   ['/dispatch/', 'public/dispatch/index.html'],
   ['/dispatch/payments.js', 'public/dispatch/payments.js'],
@@ -15,6 +16,7 @@ const files = new Map([
 const aliases = new Map([['/dispatch','/dispatch/'],['/translation','/shop-translation/'],
   ['/translation/','/shop-translation/'],['/shop-translation','/shop-translation/']]);
 const actions = new Set([
+  '/api/business-devices',
   ...'login logout identity board ledger ledgerSync pushProbe live liveAttention profiles view orders bind profileEdit profileReconnect profileDelete poll preflight verify claim report done bindCheckout paymentPrompt receiptBinding receipt prepareNext cardJobs cardTax shipmentNext runnerShipment shopPayment shopCertificate certificateStatus expenseNumber'.split(' ').map(a=>'/api/dispatch/'+a),
   ...'login logout info paused error next save'.split(' ').map(a=>'/api/shop-translation/'+a)
 ]);

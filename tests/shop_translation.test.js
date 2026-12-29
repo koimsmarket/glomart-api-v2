@@ -24,9 +24,11 @@ test('isolated PostgreSQL business and translation flow',{skip:!process.env.SHOP
  const pool={connect:async()=>pool,release(){},async query(sql,args){
   const r=await pg.query(sql,args);return {...r,rowCount:r.affectedRows};
  }};
- await pg.exec('CREATE TABLE gm_member(member_id text,password_hash text);CREATE TABLE gm_shop_seller_terms(shop text,seller_id text,seller_kind text,effective_at timestamptz);');
+ await pg.exec('CREATE TABLE gm_member(member_id text PRIMARY KEY,password_hash text);CREATE TABLE gm_shop_seller_terms(shop text,seller_id text,seller_kind text,effective_at timestamptz);');
  const schema=readFileSync(require.resolve('../migrations/170_shop_translation.sql'),'utf8');
  await pg.exec(schema);await pg.exec(schema);
+ await pg.exec('CREATE TABLE gm_dispatch_session(member_id text,browser_hash text,login_at timestamptz);CREATE TABLE gm_dispatch_profile(member_id text,browser_hash text,pc text,enabled boolean);');
+ await pg.exec(readFileSync(require.resolve('../migrations/220_business_access.sql'),'utf8'));
  const salt=crypto.randomBytes(16).toString('hex');
  const pass=crypto.randomUUID();
  const hash='pbkdf2_sha512$100000$'+salt+'$'+crypto.pbkdf2Sync(pass,salt,100000,64,'sha512').toString('hex');

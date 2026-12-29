@@ -81,6 +81,7 @@ app.use(require('./routes/detail_collector_access'));
 app.use(require('./routes/admin_session_gate').middleware);
 app.get('/api/gm/models/hplt-v004/:pair/:file', require('./routes/model_download'));
 app.use(['/dispatch','/public/dispatch'],(req,res,next)=>{res.set({'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"frame-ancestors 'none'; script-src 'self'; object-src 'none'; base-uri 'none'"});next();});
+app.post('/api/business-devices',require('./routes/business_devices'));
 app.use('/api/dispatch',require('./auto-order/routes/manual_dispatch'));
 app.use('/api/shop-translation',require('./routes/shop_translation'));
 app.use(['/shop-translation','/public/shop-translation'],(req,res,next)=>{
@@ -334,6 +335,7 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/171_dispatch_payment.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/209_dispatch_transfer.sql'),'utf8'));
   await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/172_dispatch_session.sql'),'utf8'));
+  await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/220_business_access.sql'),'utf8'));
   try{
    await db.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/219_dispatch_ledger.sql'),'utf8'));
   }catch(e){await db.query('ROLLBACK').catch(()=>{});console.error('[dispatch] ledger setup failed',e.code);}

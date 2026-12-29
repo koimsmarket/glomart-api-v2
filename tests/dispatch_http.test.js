@@ -20,8 +20,10 @@ test('dispatch HTTP session, same origin, legacy protection, revocation and logo
  const migration=require('node:fs').readFileSync(require.resolve('../migrations/172_dispatch_session.sql'),'utf8');
  await pg.exec(migration);
  await pg.exec(migration);
+ await pg.exec('CREATE TABLE gm_dispatch_profile(member_id text,browser_hash text,pc text,enabled boolean);');
+ await pg.exec(require('node:fs').readFileSync(require.resolve('../migrations/220_business_access.sql'),'utf8'));
  const db={async query(sql,args){
-  if(/gm_dispatch_session|gm_dispatch_grant|^(BEGIN|COMMIT|ROLLBACK)$/.test(sql))return pg.query(sql,args);
+  if(/gm_biz_|gm_dispatch_session|gm_dispatch_grant|^(BEGIN|COMMIT|ROLLBACK)$/.test(sql))return pg.query(sql,args);
   return {rows:[]};
  },release(){}};
  app.locals.pool={...db,connect:async()=>db};

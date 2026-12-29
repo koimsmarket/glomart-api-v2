@@ -37,12 +37,21 @@ router.post('/:action',async(req,res)=>{
    if(!r||!await gmVerifyHash(b.password,r.password_hash))return fail(401,'ID, 비밀번호 또는 승인된 기기를 확인하세요.');
    if(rows.length>1)return fail(400,'여러 샵이 등록되어 있습니다. 샵 코드를 입력하세요.');
    const token=randomBytes(32).toString('hex');
-   const created=await pool.query(`INSERT INTO gm_shop_translator(shop,device,worker,digest,expires)
+   const browser=(req.headers.cookie||'').match(/(?:^|; *)__Host-gmd_browser=([0-9a-f]{64})(?:;|$)/)?.[1]||randomBytes(32).toString('hex');
+   const db=await pool.connect();
+   try{
+   await db.query('BEGIN');
+   const device=await require('../services/business_devices').register(db,b.member,digest(browser),b.device==='pc'?'PC':'모바일');
+   const created=await db.query(`INSERT INTO gm_shop_translator(shop,device,worker,digest,expires)
      SELECT g.shop,$2,$3,$4,'infinity'::timestamptz ${eligible}
      WHERE g.shop=$1 AND g.member_id=$5 AND $2=ANY(g.devices) AND m.password_hash=$6 FOR SHARE OF g
      ON CONFLICT(shop,device) DO UPDATE SET worker=excluded.worker,digest=excluded.digest,expires=excluded.expires,cookie_refreshed_at=now(),
       seen=now(),state='ready',next_poll=NULL`,[r.shop,b.device,randomUUID(),digest(token),b.member,r.password_hash]);
-   if(!created.rowCount)return fail(403,'승인 정보를 다시 확인하세요.');
+   if(!created.rowCount)throw Object.assign(Error(),{status:403});
+   await db.query('UPDATE gm_biz_device SET translator=$2 WHERE id=$1',[device.id,digest(token)]);
+   await db.query('COMMIT');
+   }catch(e){await db.query('ROLLBACK');if(e.status===403)return fail(403,'기기 승인 상태를 확인하세요.');throw e;}finally{db.release();}
+   res.cookie('__Host-gmd_browser',browser,persistent);
    res.cookie(cookie,token,persistent);
    return res.json({shop:r.shop,roles:r.roles,device:b.device});
   }
@@ -55,7 +64,9 @@ router.post('/:action',async(req,res)=>{
   const {rows:[w]}=await pool.query(`SELECT w.worker,g.shop,g.roles,w.device,w.state,
    (w.cookie_refreshed_at IS NULL OR w.cookie_refreshed_at<=now()-interval '1 day') AS renew ${eligible}
    JOIN gm_shop_translator w ON w.shop=g.shop AND w.device=ANY(g.devices)
-   WHERE w.digest=$1 AND w.expires>now() AND m.password_hash IS NOT NULL`,[hash]);
+   WHERE w.digest=$1 AND w.expires>now()
+   AND NOT EXISTS(SELECT 1 FROM gm_biz_account a WHERE a.member_id=g.member_id AND a.paused AND NOT EXISTS(SELECT 1 FROM gm_biz_device d WHERE d.id=a.master AND d.translator=w.digest))
+   AND NOT EXISTS(SELECT 1 FROM gm_biz_shop s WHERE s.shop=g.shop AND s.paused) AND m.password_hash IS NOT NULL`,[hash]);
   if(!w)return fail(401,'기기 로그인이 필요합니다.');
   if(w.renew){
    const refreshed=await pool.query('UPDATE gm_shop_translator SET cookie_refreshed_at=now() WHERE worker=$1 AND digest=$2',[w.worker,hash]);
