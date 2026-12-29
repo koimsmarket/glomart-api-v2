@@ -15,6 +15,10 @@ test('builder saves and restores both install modes and the promo preference',as
  await ctx.loadRuntimeConfig();
  const {gmWebMode:mode,gmWebPromo:promo,gmWebTestUrl:field,gmWebTestBox:box}=controls;
  assert.equal(mode.value,'apk');assert.ok(box.hidden);
+ assert.equal(field.value,'https://play.google.com/apps/internaltest/4700159731795749553');
+ mode.value='both';mode.onchange();await window.saveWebAndroid();
+ assert.equal(value,'apk|https://play.google.com/apps/internaltest/4700159731795749553');
+ await ctx.loadRuntimeConfig();assert.equal(mode.value,'both');assert.equal(promo.checked,true);
  const url='https://play.google.com/apps/testing/com.glomart.app';
  for(const selected of ['both','internal']){
    mode.value=selected;mode.onchange();assert.equal(box.hidden,false);

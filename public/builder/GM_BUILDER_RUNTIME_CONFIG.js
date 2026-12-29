@@ -77,7 +77,8 @@ async function loadRuntimeConfig(){
       const [setting,url='']=value.split('|');
       const base=setting.split('_')[0];
       mode.value=base==='apk'&&url?'both':base;
-      document.getElementById('gmWebTestUrl').value=url;
+      // Play Console opt-in URL for com.glomart.app. A saved link always takes precedence.
+      document.getElementById('gmWebTestUrl').value=url||'https://play.google.com/apps/internaltest/4700159731795749553';
       promo.checked=['apk','play','internal'].includes(setting);
       mode.disabled=save.disabled=false;
       mode.onchange=()=>{
