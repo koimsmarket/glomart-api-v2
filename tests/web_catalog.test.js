@@ -3,6 +3,21 @@ const {test}=require('node:test'),a=require('node:assert/strict');
 const {eligible,request,accept,claim,prepare,safeLink}=require('../services/product/web_catalog');
 const slots=['seoul','busan',''].map((region,i)=>({country:'KR',market:'KR',shop:'AG00000'+(i+2),languages:['ko'],region}));
 const key='12345678_98765432_123456789',url='https://www.coupang.com/vp/products/12345678?itemId=98765432&vendorItemId=123456789&rank=33';
+test('keep the exact supplier search link across upload and detail selection',()=>{
+ const {rankDetailUrl}=require('../services/GM_SEARCH_RANKER');
+ const selectedOption={productId:'6659187104',itemId:'15281505275',vendorItemId:'82501996415'};
+ const bare='https://www.coupang.com/vp/products/6659187104?itemId=15281505275&vendorItemId=82501996415';
+ const original=bare+'&q=%ED%98%84%EB%AF%B8%20%EC%8C%80%EA%B5%AD%EC%88%98%20500g&searchId=6d5c75c11124833&sourceType=search&rank=11&itemsCount=60&searchRank=11';
+ const rank=(productUrl,optionUrl)=>rankDetailUrl({mall:'CPKR',pid:selectedOption.productId,selectedOption,productUrl,optionUrl}).url;
+ for(const link of [original,original.split('&rank=')[0]]){
+   const [item]=prepare({kind:'search',keyword:'현미 쌀국수 500g'},{items:[{...selectedOption,title:'현미국수',url:bare,detailHref:link}]});
+   a.equal(item.product_url,link);
+   a.equal(rank(item.product_url,''),link);
+   a.equal(rank(bare,link),link);
+   a.equal(rank(link+'&itemId=999999',link),link);
+   a.equal(rank(bare,link.replace('82501996415','82501996416')),bare);
+ }
+});
 test('local language precedes national, no referral routing',()=>{
  a.deepEqual(eligible(slots,{region:'busan',lang:'ko',referrer_agent_id:2}),['AG000003','AG000004','AG000001']);
  a.deepEqual(eligible(slots,{region:'seoul',lang:'vi'}),['AG000001']);

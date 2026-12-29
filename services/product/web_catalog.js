@@ -1,6 +1,6 @@
 'use strict';
 const {randomUUID,createHash}=require('crypto');
-const {rankDetailUrl}=require('../GM_SEARCH_RANKER');
+const {rankDetailUrl,isGeneratedSearch}=require('../GM_SEARCH_RANKER');
 const {check,one}=require('../business_devices');
 const HQ='AG000001';
 const slotsApi='/api/gpay/operators/catalog-coverage';
@@ -26,7 +26,7 @@ const keyPattern=/^\d{5,18}_\d{5,18}_\d{5,18}$/;
 function safeLink(raw,key){
  try{
   const u=new URL(raw),[p,i,v]=key.split('_');
-  if(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&['www.coupang.com','m.coupang.com'].includes(u.hostname)&&
+  if(!isGeneratedSearch(u)&&u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&['www.coupang.com','m.coupang.com'].includes(u.hostname)&&
     ['/vp/products/'+p,'/vm/products/'+p,'/products/'+p].includes(u.pathname.replace(/\/$/,''))&&
     u.searchParams.getAll('itemId').join()===i&&u.searchParams.getAll('vendorItemId').join()===v)return raw;
  }catch{}
@@ -53,7 +53,7 @@ async function request(pool,b){
   return await one(pool,'SELECT state,result FROM gm_web_catalog WHERE id=$1 AND expires>now()',[b.id])||{state:'expired'};
  }
  const rows=await coverage();
- if(b.op==='regions')return {regions:rows.filter(r=>r.region).map(({market,country,region,name})=>({market,country,region,name}))};
+ if(b.op==='regions')return {linkPolicy:'search-original-v2',regions:rows.filter(r=>r.region).map(({market,country,region,name})=>({market,country,region,name}))};
  check(['search','detail'].includes(b.kind)&&typeof b.lang==='string'&&/^[a-z]{2,3}$/.test(b.lang),'요청 확인 필요',400);
  const region=String(b.region||'').slice(0,96),country=String(b.country||'KR');
  check(/^[A-Z]{2}$/.test(country)&&(!region||rows.some(x=>x.region===region&&x.country===country)),'지역 확인 필요',400);
@@ -96,7 +96,12 @@ function prepare(task,b){
   if(!x||typeof x!=='object'||Array.isArray(x))continue;
   const key=[x.productId||x.product_id,x.itemId||x.item_id,x.vendorItemId||x.vendor_item_id].join('_');
   if(!keyPattern.test(key)||seen.has(key)||(detail&&task.key!==key)||x.status==='STOPPED'||x.sale_status==='inactive')continue;
-  const url=safeLink(detail?task.url:x.url||x.detailHref,key);
+  const links=detail?[task.url]:[x.url,x.detailHref,x.product_url,x.productUrl,x.pageUrl,x.sourceUrl];
+  const candidates=links.filter(Boolean).map(raw=>safeLink(raw,key)).filter(Boolean);
+  const url=candidates.find(raw=>{
+   const params=new URL(raw).searchParams;
+   return ['rank','searchId','searchRank','q','sourceType'].some(k=>params.get(k));
+  })||candidates[0];
   if(!url||!(x.title||x.name||x.productName||x.product_name))continue;
   if(detail&&(!Array.isArray(x.detailBlocks)||!x.detailBlocks.length))continue;
   seen.add(key);

@@ -93,7 +93,11 @@ function exactDetailUrl(raw,pid,iid,vid){
   try{
     const u=new URL(raw),m=u.pathname.match(/^\/v[pm]\/products\/(\d{5,})\/?$/i);
     if(u.protocol!=='https:'||!/(^|\.)coupang\.com$/i.test(u.hostname)||!m||m[1]!==pid)return '';
-    if(isGeneratedSearch(u)||u.searchParams.get('itemId')!==iid||u.searchParams.get('vendorItemId')!==vid)return '';
+    if(u.username||u.password||u.port||isGeneratedSearch(u))return '';
+    for(const name of ['itemId','vendorItemId']){
+      const ids=[...u.searchParams.keys()].filter(k=>k.toLowerCase()===name.toLowerCase());
+      if(ids.length!==1||u.searchParams.get(name)!==(name==='itemId'?iid:vid))return '';
+    }
     return raw; // Return the original bytes; never rebuild a stored URL.
   }catch(_){return '';}
 }
@@ -130,6 +134,11 @@ function rankDetailUrl(args){
   // Prefer original search-context URLs, even over a stored minimal URL.
   for(const source of ['PRODUCT','OPTION','DETAIL']){
     if(urls[source] && /^\d+$/.test(new URL(urls[source]).searchParams.get('rank')||'')) return {url:urls[source],rank:source,policy:DETAIL_URL_POLICY};
+  }
+  for(const source of ['PRODUCT','OPTION','DETAIL']){
+    if(!urls[source])continue;
+    const params=new URL(urls[source]).searchParams;
+    if(['searchId','searchRank','q','sourceType'].some(k=>params.get(k)))return {url:urls[source],rank:source,policy:DETAIL_URL_POLICY};
   }
   for(const source of DETAIL_URL_PRIORITY){
     if(urls[source])return {url:urls[source],rank:source,policy:DETAIL_URL_POLICY};
