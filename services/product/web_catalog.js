@@ -1,0 +1,134 @@
+'use strict';
+const {randomUUID,createHash}=require('crypto');
+const {rankDetailUrl}=require('../GM_SEARCH_RANKER');
+const {check,one}=require('../business_devices');
+const HQ='AG000001';
+const slotsApi='/api/gpay/operators/catalog-coverage';
+let cached,flight;
+async function coverage(){
+ if(cached&&cached.until>Date.now())return cached.rows;
+ if(!flight)flight=(async()=>{
+  const url=new URL(slotsApi,process.env.GPAY_API_BASE_URL||process.env.GPAY_SERVER_URL||'https://port-0-guppy-pay-api-mss6kcqn688f1333.sel3.cloudtype.app');
+  check(url.protocol==='https:');
+  const res=await fetch(url,{signal:AbortSignal.timeout(4000),redirect:'error'});
+  if(!res.ok)throw Error('coverage');
+  const {slots}=await res.json();if(!Array.isArray(slots))throw Error('slots');
+  cached={rows:slots,until:Date.now()+30000};return slots;
+ })().finally(()=>{flight=null;});
+ return flight;
+}
+function eligible(rows,{region='',lang,market='KR',country='KR'}){
+ const valid=rows.filter(x=>x.market===market&&x.country===country&&x.languages.some(l=>l.toLowerCase()===lang));
+ const shops=valid.filter(x=>!x.region||x.region===region).sort((a,b)=>Number(!!b.region)-Number(!!a.region)).map(s=>s.shop);
+ return [...new Set([...shops,HQ])];
+}
+const keyPattern=/^\d{5,18}_\d{5,18}_\d{5,18}$/;
+function safeLink(raw,key){
+ try{
+  const u=new URL(raw),[p,i,v]=key.split('_');
+  if(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&['www.coupang.com','m.coupang.com'].includes(u.hostname)&&
+    ['/vp/products/'+p,'/vm/products/'+p,'/products/'+p].includes(u.pathname.replace(/\/$/,''))&&
+    u.searchParams.getAll('itemId').join()===i&&u.searchParams.getAll('vendorItemId').join()===v)return raw;
+ }catch{}
+ return '';
+}
+async function detail(pool,b){
+ const key=String(b.key||'').replace(/^CPKR_/,'');check(keyPattern.test(key),'상품번호 확인 필요',400);
+ const [productId,itemId,vendorItemId]=key.split('_');
+ const src=await one(pool,`SELECT p.product_url AS product,o.product_url AS option,c.page_url AS detail, c.updated_at>now()-interval '24 hours' AND jsonb_typeof(c.content_json->'blocks')='array' AND c.content_json->'blocks'->0 IS NOT NULL AS fresh
+  FROM gm_product p LEFT JOIN gm_product_option o ON o.mall_code='CPKR' AND o.pi_ii_vi=$2 AND o.product_id=p.product_id
+  LEFT JOIN gm_cpkr_detail_content c ON c.product_id=p.product_id
+  WHERE p.mall_code='CPKR' AND p.product_id=$1 AND (p.pi_ii_vi=$2 OR o.pi_ii_vi=$2) LIMIT 1`,[productId,key]);
+ check(src,'상품 등록 확인 필요',404);
+ if(src.fresh&&safeLink(src.detail,key))return {cached:true};
+ const option={productId,itemId,vendorItemId};
+ const rank=rankDetailUrl({mall:'CPKR',pid:productId,selectedOption:option,detailUrl:src.detail,productUrl:src.product,optionUrl:src.option});
+ const url=safeLink(rank.url,key);
+ check(url,'상품 원본 주소 확인 필요',409);
+ return {kind:'detail',key,...option,url};
+}
+async function request(pool,b){
+ if(b.op==='status'){
+  check(typeof b.id==='string'&&/^[a-f0-9-]{36}$/.test(b.id),'요청 확인 필요',400);
+  return await one(pool,'SELECT state,result FROM gm_web_catalog WHERE id=$1 AND expires>now()',[b.id])||{state:'expired'};
+ }
+ const rows=await coverage();
+ if(b.op==='regions')return {regions:rows.filter(r=>r.region).map(({market,country,region,name})=>({market,country,region,name}))};
+ check(['search','detail'].includes(b.kind)&&typeof b.lang==='string'&&/^[a-z]{2,3}$/.test(b.lang),'요청 확인 필요',400);
+ const region=String(b.region||'').slice(0,96),country=String(b.country||'KR');
+ check(/^[A-Z]{2}$/.test(country)&&(!region||rows.some(x=>x.region===region&&x.country===country)),'지역 확인 필요',400);
+ const shops=eligible(rows,{region,country,lang:b.lang});
+ let task;
+ if(b.kind==='search'){
+  const keyword=typeof b.keyword==='string'?b.keyword.trim().replace(/\s+/g,' '):'';
+  check(keyword&&keyword.length<=90&&!/[<>\x00-\x1f]|https?:\/\//i.test(keyword),'검색어 확인 필요',400);
+  task={kind:'search',keyword,url:'https://www.coupang.com/np/search?q='+encodeURIComponent(keyword)+'&channel=user'};
+ }else task=await detail(pool,b);
+ if(task.cached)return {state:'done',result:{cached:true}};
+ const fp=createHash('sha256').update(JSON.stringify([task.kind,task.key||task.keyword.toLowerCase(),shops])).digest('hex');
+ const id=randomUUID();
+ await pool.query('DELETE FROM gm_web_catalog WHERE expires<=now()');
+ check(await one(pool,`SELECT 1 WHERE (SELECT count(*) FROM gm_web_catalog WHERE state='waiting')<200 OR EXISTS(SELECT 1 FROM gm_web_catalog WHERE fingerprint=$1)`,[fp]),'지원 대기 중',429);
+ const row=await one(pool,`INSERT INTO gm_web_catalog(id,fingerprint,task,shops)
+  VALUES($1,$2,$3,$4) ON CONFLICT(fingerprint) DO UPDATE SET fingerprint=excluded.fingerprint
+  RETURNING id,state,result`,[id,fp,task,shops]);
+ return row;
+}
+async function claim(db,shop,device){
+ await db.query(`INSERT INTO gm_web_catalog_device(browser_hash,shop) VALUES($1,$2)
+  ON CONFLICT(browser_hash) DO UPDATE SET shop=$2,seen=now()`,[device,shop]);
+ // Same lease pattern as Dynamic translation, separate capacity for WebView navigation.
+ const row=await one(db,`WITH picked AS (
+   SELECT j.id FROM gm_web_catalog j WHERE $1=ANY(j.shops) AND j.expires>now()
+   AND (j.state='waiting' OR (j.state='leased' AND j.lease_until<now() AND j.attempts<2))
+   AND NOT EXISTS(SELECT 1 FROM gm_web_catalog_device d WHERE d.seen>now()-interval '9 seconds'
+    AND array_position(j.shops,d.shop)<array_position(j.shops,$1))
+   AND (j.shops[1]=$1 OR j.created<now()-interval '3 seconds')
+   ORDER BY j.created LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
+  UPDATE gm_web_catalog j SET state='leased',worker=$2,shop=$1,ticket=$3,attempts=attempts+1,
+   lease_until=now()+interval '56 seconds' FROM picked WHERE j.id=picked.id RETURNING j.id,j.task,j.ticket`,[shop,device,randomUUID()]);
+ return {task:row?{...row.task,id:row.id,ticket:row.ticket}:null};
+}
+function prepare(task,b){
+ const detail=task.kind==='detail',out=[],seen=new Set();
+ const inputs=detail?[b.item]:Array.isArray(b.items)?b.items.slice(0,100):[];
+ for(const x of inputs){
+  if(!x||typeof x!=='object'||Array.isArray(x))continue;
+  const key=[x.productId||x.product_id,x.itemId||x.item_id,x.vendorItemId||x.vendor_item_id].join('_');
+  if(!keyPattern.test(key)||seen.has(key)||(detail&&task.key!==key)||x.status==='STOPPED'||x.sale_status==='inactive')continue;
+  const url=safeLink(detail?task.url:x.url||x.detailHref,key);
+  if(!url||!(x.title||x.name||x.productName||x.product_name))continue;
+  if(detail&&(!Array.isArray(x.detailBlocks)||!x.detailBlocks.length))continue;
+  seen.add(key);
+  const [productId,itemId,vendorItemId]=key.split('_');
+  out.push({...x,source:detail?'connector-detail-coupang':'connector-tab',mall_code:'CPKR',mallCode:'CPKR',
+   productId,itemId,vendorItemId,product_id:productId,item_id:itemId,vendor_item_id:vendorItemId,
+   pi_ii_vi:key,key,url,product_url:url,detailHref:url,pageUrl:detail?url:task.url,keyword:task.keyword||''});
+ }
+ return out;
+}
+async function finish(pool,job,b){
+ const {upsertProduct}=require('./upsert');
+ const batch=b.error?[]:prepare(job.task,b);
+ let saved=0;
+ async function save(){
+  while(batch.length){
+   const item=batch.shift();
+   try{const r=await upsertProduct(pool,item,{mall_code:'CPKR',keyword:job.task.keyword||''});if(r.ok)saved++;}
+   catch(e){console.warn('[catalog] upsert',e.code||'failed');}
+  }
+ }
+ await Promise.all([save(),save()]);
+ const result={saved,error:saved?'':b.error?'SUPPLIER':'NO_VALID_PRODUCT'};
+ await pool.query(`UPDATE gm_web_catalog SET state=$3,result=$4,expires=now()+CASE WHEN $3='done' THEN interval '24 hours' ELSE interval '2 minutes' END
+   WHERE id=$1 AND ticket=$2 AND state='saving'`,[job.id,job.ticket,saved?'done':'failed',result]);
+ return {ok:true,note:saved?saved+'건 저장 완료':'수집 중지 · '+result.error};
+}
+async function accept(db,shop,device,b){
+ check(b.op==='finish'&&[b.ticket,b.id].every(x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x)));
+ const job=await one(db,`UPDATE gm_web_catalog SET state='saving',expires=now()+interval '3 minutes'
+  WHERE id=$1 AND ticket=$2 AND worker=$3 AND shop=$4 AND state='leased' AND lease_until>now()
+  RETURNING id,task,ticket`,[b.id,b.ticket,device,shop]);
+ check(job,'작업이 만료되었습니다.',409);return job;
+}
+module.exports={request,eligible,safeLink,prepare,claim,accept,finish};

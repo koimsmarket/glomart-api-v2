@@ -1,0 +1,35 @@
+'use strict';
+const {test}=require('node:test'),a=require('node:assert/strict');
+const {eligible,request,accept,claim,prepare,safeLink}=require('../services/product/web_catalog');
+const slots=['seoul','busan',''].map((region,i)=>({country:'KR',market:'KR',shop:'AG00000'+(i+2),languages:['ko'],region}));
+const key='12345678_98765432_123456789',url='https://www.coupang.com/vp/products/12345678?itemId=98765432&vendorItemId=123456789&rank=33';
+test('local language precedes national, no referral routing',()=>{
+ a.deepEqual(eligible(slots,{region:'busan',lang:'ko',referrer_agent_id:2}),['AG000003','AG000004','AG000001']);
+ a.deepEqual(eligible(slots,{region:'seoul',lang:'vi'}),['AG000001']);
+ a.equal(safeLink(url,key),url);a.equal(safeLink(url.replace('www.coupang.com','example.org'),key),'');
+ const item={productId:'12345678',itemId:'98765432',vendorItemId:'123456789',url,title:'상품'};
+ a.equal(prepare({kind:'search',keyword:'테스트'}, {items:[item,item]}).length,1);
+ a.equal(prepare({kind:'detail',key,url},{item:{...item,itemId:'55555',detailBlocks:[1]}}).length,0);
+});
+test('request dedup, jurisdiction, lease ownership, retry and status',async t=>{
+ const pg=new(require('@electric-sql/pglite').PGlite)();
+ const f=global.fetch;global.fetch=async()=>({ok:true,json:async()=>({slots})});t.after(()=>{global.fetch=f;return pg.close()});
+ await pg.exec(require('fs').readFileSync(require.resolve('../migrations/221_web_catalog.sql'),'utf8'));
+ const b={kind:'search',keyword:'감자',region:'busan',lang:'ko'};
+ const first=await request(pg,b);
+ a.equal((await request(pg,b)).id,first.id);
+ a.equal((await claim(pg,'AG000002','wrong')).task,null);
+ const {task}=await claim(pg,'AG000003','right');
+ a.equal(task.id,first.id);
+ a.equal((await claim(pg,'AG000003','next')).task,null);
+ await a.rejects(accept(pg,'AG000003','next',{...task,op:'finish'}));
+ await pg.exec("UPDATE gm_web_catalog SET lease_until=now()-interval '1 minute'");
+ const second=(await claim(pg,'AG000003','next')).task;
+ await a.rejects(accept(pg,'AG000003','right',{...task,op:'finish'}));
+ await accept(pg,'AG000003','next',{...second,op:'finish'});
+ a.equal((await request(pg,{op:'status',id:first.id})).state,'saving');
+ await pg.exec("CREATE TABLE gm_product(product_id text,product_url text,pi_ii_vi text,mall_code text);CREATE TABLE gm_product_option(LIKE gm_product);CREATE TABLE gm_cpkr_detail_content(product_id text,page_url text,updated_at timestamptz,content_json jsonb)");
+ await pg.query("INSERT INTO gm_product VALUES ('12345678',$1,$2,'CPKR')",[url,key]);
+ await request(pg,{...b,kind:'detail',key});
+ a.equal((await claim(pg,'AG000003','right')).task.url,url);
+});
