@@ -184,6 +184,7 @@ async function upsertProduct(pool, raw, parent={}){
   const sameRepresentativeOption=id.mallCode==='CPKR' ?
     'gm_product.product_id=EXCLUDED.product_id AND gm_product.vendor_item_id=EXCLUDED.vendor_item_id' :
     'FALSE';
+  const ownsPresentation=id.mallCode==='CPKR' ? sameRepresentativeOption : 'TRUE';
   const sql = `
     INSERT INTO gm_product (${productColumns.join(', ')}) VALUES (${valuesSql.join(', ')})
     ON CONFLICT (product_uid) DO UPDATE SET
@@ -229,13 +230,14 @@ async function upsertProduct(pool, raw, parent={}){
         WHEN COALESCE(gm_product.cp_match,'')='T' THEN 'T'
         WHEN NULLIF(EXCLUDED.cp_fix_code,'') IS NOT NULL THEN COALESCE(NULLIF(EXCLUDED.cp_match,''),'F')
         ELSE COALESCE(gm_product.cp_match,'F') END,
-      product_name=EXCLUDED.product_name,
-      mall_product_name=EXCLUDED.mall_product_name,
+      -- Search can return multiple pack sizes for a single product_uid.
+      product_name=CASE WHEN ${ownsPresentation} THEN EXCLUDED.product_name ELSE gm_product.product_name END,
+      mall_product_name=CASE WHEN ${ownsPresentation} THEN EXCLUDED.mall_product_name ELSE gm_product.mall_product_name END,
       -- Base UPSERT (including search results) never changes a verified total.
       option_count=gm_product.option_count,
       option_json=gm_product.option_json,
       thumb_json=CASE
-        WHEN jsonb_typeof(EXCLUDED.thumb_json)='array'
+        WHEN ${ownsPresentation} AND jsonb_typeof(EXCLUDED.thumb_json)='array'
          AND jsonb_array_length(EXCLUDED.thumb_json) > COALESCE(CASE WHEN jsonb_typeof(gm_product.thumb_json)='array' THEN jsonb_array_length(gm_product.thumb_json) ELSE 0 END,0)
         THEN EXCLUDED.thumb_json ELSE gm_product.thumb_json END,
       detail_json=gm_product.detail_json,
@@ -272,7 +274,7 @@ async function upsertProduct(pool, raw, parent={}){
         WHEN ${sameRepresentativeOption} AND NULLIF(EXCLUDED.product_url,'') IS NOT NULL
           THEN CASE WHEN ${landing.preferStored("gm_product")} THEN gm_product.product_url ELSE EXCLUDED.product_url END
         ELSE gm_product.product_url END,
-      thumb_origin_url=COALESCE(NULLIF(EXCLUDED.thumb_origin_url,''), gm_product.thumb_origin_url),
+      thumb_origin_url=CASE WHEN ${ownsPresentation} THEN COALESCE(NULLIF(EXCLUDED.thumb_origin_url,''), gm_product.thumb_origin_url) ELSE gm_product.thumb_origin_url END,
       soldout_yn=CASE WHEN (${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'}) AND NOT (gm_product.sale_status='inactive' AND NOT (${detailIdentityTrusted} OR ${freshSearchSaleEvidence})) THEN EXCLUDED.soldout_yn ELSE gm_product.soldout_yn END,
       sale_status=CASE WHEN (${sameRepresentativeOption} OR ${id.mallCode!=='CPKR'}) AND NOT (gm_product.sale_status='inactive' AND NOT (${detailIdentityTrusted} OR ${freshSearchSaleEvidence})) THEN EXCLUDED.sale_status ELSE gm_product.sale_status END,
       product_grade=EXCLUDED.product_grade,
@@ -369,7 +371,11 @@ async function upsertProduct(pool, raw, parent={}){
   if(sourceUnitPriceSeen){
     try{
       // A source field was actually present in this response. Non-empty refreshes it; explicit blank clears stale source text.
-      await pool.query(`UPDATE gm_product SET unit_price_text=$2, updated_at=NOW() WHERE product_uid=$1`,[id.uid,sourceUnitPriceText||null]);
+      const cp=id.mallCode==='CPKR';
+      const args=[id.uid,sourceUnitPriceText||null];
+      if(cp)args.push(id.productId,id.vendorItemId);
+      await pool.query(`UPDATE gm_product SET unit_price_text=$2, updated_at=NOW() WHERE product_uid=$1
+        ${cp?'AND product_id=$3 AND vendor_item_id=$4':''}`,args);
     }catch(e){
       try{ console.warn('[GM_PRODUCT_UNIT_SOURCE_TEXT_WARN]', Object.assign({uid:id.uid, action:sourceUnitPriceText?'refresh':'clear', unit_price_text:sourceUnitPriceText||''}, compactError(e))); }catch(_log){}
     }
