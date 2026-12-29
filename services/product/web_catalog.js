@@ -53,7 +53,7 @@ async function request(pool,b){
   return await one(pool,'SELECT state,result FROM gm_web_catalog WHERE id=$1 AND expires>now()',[b.id])||{state:'expired'};
  }
  const rows=await coverage();
- if(b.op==='regions')return {linkPolicy:'search-original-v2',regions:rows.filter(r=>r.region).map(({market,country,region,name})=>({market,country,region,name}))};
+ if(b.op==='regions')return {linkPolicy:'search-original-v2',verificationHold:true,regions:rows.filter(r=>r.region).map(({market,country,region,name})=>({market,country,region,name}))};
  check(['search','detail'].includes(b.kind)&&typeof b.lang==='string'&&/^[a-z]{2,3}$/.test(b.lang),'요청 확인 필요',400);
  const region=String(b.region||'').slice(0,96),country=String(b.country||'KR');
  check(/^[A-Z]{2}$/.test(country)&&(!region||rows.some(x=>x.region===region&&x.country===country)),'지역 확인 필요',400);
@@ -85,7 +85,7 @@ async function claim(db,shop,device){
     AND array_position(j.shops,d.shop)<array_position(j.shops,$1))
    AND (j.shops[1]=$1 OR j.created<now()-interval '3 seconds')
    ORDER BY j.created LIMIT 1 FOR UPDATE OF j SKIP LOCKED)
-  UPDATE gm_web_catalog j SET state='leased',worker=$2,shop=$1,ticket=$3,attempts=attempts+1,
+  UPDATE gm_web_catalog j SET state='leased',result=NULL,worker=$2,shop=$1,ticket=$3,attempts=attempts+1,
    lease_until=now()+interval '56 seconds' FROM picked WHERE j.id=picked.id RETURNING j.id,j.task,j.ticket`,[shop,device,randomUUID()]);
  return {task:row?{...row.task,id:row.id,ticket:row.ticket}:null};
 }
@@ -129,11 +129,21 @@ async function finish(pool,job,b){
    WHERE id=$1 AND ticket=$2 AND state='saving'`,[job.id,job.ticket,saved?'done':'failed',result]);
  return {ok:true,note:saved?saved+'건 저장 완료':'수집 중지 · '+result.error};
 }
+async function verification(db,shop,device,b){
+ check(b.op==='verification'&&[b.ticket,b.id].every(x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x)));
+ const job=await one(db,`UPDATE gm_web_catalog SET lease_until=now()+interval '76 seconds',
+  expires=GREATEST(expires,now()+interval '100 seconds'), result='{"verification":true}'::jsonb
+  WHERE id=$1 AND ticket=$2 AND worker=$3 AND shop=$4 AND state='leased'
+  AND lease_until>now() AND expires>now() AND created>now()-interval '13 minutes' RETURNING id`,
+  [b.id,b.ticket,device,shop]);
+ check(job,'인증 대기 요청 만료',409);
+ return {held:true};
+}
 async function accept(db,shop,device,b){
  check(b.op==='finish'&&[b.ticket,b.id].every(x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x)));
- const job=await one(db,`UPDATE gm_web_catalog SET state='saving',expires=now()+interval '3 minutes'
+ const job=await one(db,`UPDATE gm_web_catalog SET state='saving',result=NULL,expires=now()+interval '3 minutes'
   WHERE id=$1 AND ticket=$2 AND worker=$3 AND shop=$4 AND state='leased' AND lease_until>now()
   RETURNING id,task,ticket`,[b.id,b.ticket,device,shop]);
  check(job,'작업이 만료되었습니다.',409);return job;
 }
-module.exports={request,eligible,safeLink,prepare,claim,accept,finish};
+module.exports={verification,request,eligible,safeLink,prepare,claim,accept,finish};

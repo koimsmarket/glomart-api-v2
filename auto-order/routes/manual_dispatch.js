@@ -161,6 +161,10 @@ router.post('/:action',async(req,res)=>{
     const response=await catalog.claim(db,s.shop,browserHash);
     await db.query('COMMIT');return res.json(response);
    }
+   if(b.op==='verification'){
+    const response=await catalog.verification(db,s.shop,browserHash,b);
+    await db.query('COMMIT');return res.json(response);
+   }
    const job=await catalog.accept(db,s.shop,browserHash,b);
    await db.query('COMMIT');db.release();db=null;
    return res.json(await catalog.finish(pool,job,b));

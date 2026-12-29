@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),a=require('node:assert/strict');
-const {eligible,request,accept,claim,prepare,safeLink}=require('../services/product/web_catalog');
+const {verification,eligible,request,accept,claim,prepare,safeLink}=require('../services/product/web_catalog');
 const slots=['seoul','busan',''].map((region,i)=>({country:'KR',market:'KR',shop:'AG00000'+(i+2),languages:['ko'],region}));
 const key='12345678_98765432_123456789',url='https://www.coupang.com/vp/products/12345678?itemId=98765432&vendorItemId=123456789&rank=33';
 test('keep the exact supplier search link across upload and detail selection',()=>{
@@ -38,7 +38,16 @@ test('request dedup, jurisdiction, lease ownership, retry and status',async t=>{
  a.equal(task.id,first.id);
  a.equal((await claim(pg,'AG000003','next')).task,null);
  await a.rejects(accept(pg,'AG000003','next',{...task,op:'finish'}));
+ const hold={op:'verification',id:task.id,ticket:task.ticket};
+ await a.rejects(verification(pg,'AG000003','next',hold));
+ await a.rejects(verification(pg,'AG000002','right',hold));
+ await pg.exec("UPDATE gm_web_catalog SET lease_until=now()+interval '2 seconds',expires=now()+interval '3 seconds'");
+ a.equal((await verification(pg,'AG000003','right',hold)).held,true);
+ a.equal((await request(pg,{op:'status',id:task.id})).result.verification,true);
+ a.equal((await pg.query("SELECT lease_until>now()+interval '65 seconds' AND expires>lease_until AS held FROM gm_web_catalog")).rows[0].held,true);
+ a.equal((await claim(pg,'AG000003','next')).task,null);
  await pg.exec("UPDATE gm_web_catalog SET lease_until=now()-interval '1 minute'");
+ await a.rejects(verification(pg,'AG000003','right',hold));
  const second=(await claim(pg,'AG000003','next')).task;
  await a.rejects(accept(pg,'AG000003','right',{...task,op:'finish'}));
  await accept(pg,'AG000003','next',{...second,op:'finish'});
