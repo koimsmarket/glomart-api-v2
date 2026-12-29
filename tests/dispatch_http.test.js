@@ -23,7 +23,7 @@ test('dispatch HTTP session, same origin, legacy protection, revocation and logo
  await pg.exec('CREATE TABLE gm_dispatch_profile(member_id text,browser_hash text,pc text,enabled boolean);');
  await pg.exec(require('node:fs').readFileSync(require.resolve('../migrations/220_business_access.sql'),'utf8'));
  const db={async query(sql,args){
-  if(/gm_biz_|gm_dispatch_session|gm_dispatch_grant|^(BEGIN|COMMIT|ROLLBACK)$/.test(sql))return pg.query(sql,args);
+  if(/gm_runtime_config|gm_biz_|gm_dispatch_session|gm_dispatch_grant|^(BEGIN|COMMIT|ROLLBACK)$/.test(sql))return pg.query(sql,args);
   return {rows:[]};
  },release(){}};
  app.locals.pool={...db,connect:async()=>db};
@@ -56,11 +56,21 @@ test('dispatch HTTP session, same origin, legacy protection, revocation and logo
  assert.equal((await view.json()).shop,'AG000001');
  assert.equal(view.headers.getSetCookie().length,2);
  assert.equal((await post('identity')).headers.get('set-cookie'),null);
+ await pg.exec('CREATE TABLE gm_runtime_config(config_key text PRIMARY KEY,config_value text,enabled boolean)');
+ const seconds=async()=> (await (await post('returnPolicy')).json()).seconds;
+ assert.equal(await seconds(),60);
+ await pg.exec("INSERT INTO gm_runtime_config VALUES ('dispatch_return_seconds','0',true)");
+ assert.equal(await seconds(),0);
+ await pg.exec("UPDATE gm_runtime_config SET config_value='90'");
+ assert.equal(await seconds(),90);
+ await pg.exec("UPDATE gm_runtime_config SET config_value='-1'");
+ assert.equal(await seconds(),60);
  assert.ok((await pg.query("SELECT login_at<now()-interval '4 years' AS old FROM gm_dispatch_session")).rows[0].old);
  assert.equal((await post('admin')).status,403);
  assert.equal((await send('/api/gm/auto-order/accounts')).status,401);
  cookie=original.replace(/browser=[0-9a-f]+/,'browser='+'0'.repeat(64));
  assert.equal((await post('identity')).status,401);
+ assert.equal((await post('returnPolicy')).status,401);
  cookie=original;
  await login();
  const rotated=cookie;

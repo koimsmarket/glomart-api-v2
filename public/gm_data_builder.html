@@ -238,6 +238,11 @@
       <button type="button" class="green" id="gmTimerSave" disabled onclick="saveStorefrontTimers()">저장</button>
       <span class="small" id="gmTimerStatus" role="status"></span>
     </div>
+    <h3>사업자 앱 자동 복귀</h3>
+    <label>홈 화면 대기 시간 <input type="number" id="dispatchReturnSeconds" min="0" max="3600" step="1" required disabled style="width:96px"> 초</label>
+    <button type="button" class="green" id="dispatchReturnSave" disabled onclick="saveDispatchReturn()">저장</button>
+    <span id="dispatchReturnStatus" role="status"></span>
+    <div class="small">기본 60초 · 0은 끄기. 사업자 앱을 기본 홈으로 지정한 기기에서만 동작합니다. 기기별 설정이 우선합니다.</div>
   </div>
   <div class="card" style="margin-top:14px;padding:16px">
     <h3 style="margin-top:0">번역 배지 표시</h3>
@@ -555,7 +560,7 @@
 <script src="/builder/GM_MONTHLY_POLICY.js?v=1"></script>
 <script src="/builder/GM_COMMISSION_DRAFT.js?v=169"></script>
 <script src="/builder/translation_parts.js?v=1"></script>
-<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=PLAY_TEST_2"></script>
+<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=DISPATCH_RETURN_1"></script>
 <script src="/builder/GM_OPTION_DICTIONARY.js?v=157.2"></script>
 <script src="/builder/GM_BUILDER_DEVICE_LANG.js?v=gm_builder_v065"></script>
 <script src="/builder/GM_BUILDER_ASSET_PACK.js?v=gm_category_pc_v003"></script>

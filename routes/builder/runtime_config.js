@@ -83,6 +83,7 @@ async function ensureSpecialCategoryDefaults(db){
     ['special_category_apply_ym',SPECIAL_DEFAULT_APPLY_YM,'STRING','SPECIAL','AUTO','SPECIAL 카테고리 대상 기준 연월(UTC, YYYY-MM)'],
     ['special_category_order',JSON.stringify(SPECIAL_DEFAULT_ORDER),'JSON','SPECIAL','AUTO','SPECIAL 대분류 처리 번호순'],
     ['gplayer_features','{"recording":false,"translation":true,"editing":true,"playback":true}','JSON','SYSTEM','FIXED','구피 영상 기능'],
+    ['dispatch_return_seconds','60','NUMBER','SYSTEM','FIXED','사업자 앱 홈 대기 시간(초)'],
     ['web_android_download','apk','STRING','SYSTEM','FIXED','웹 앱 다운로드 방식'],
     ['storefront_timers','{"detail":true,"search":true}','JSON','SYSTEM','FIXED','상품 상세 및 검색 결과 타이머 표시'],
     ['translation_badge_show','true','BOOLEAN','SYSTEM','FIXED','번역 배지 표시 여부 (Glomart/Guppy 공통)'],
@@ -254,6 +255,9 @@ router.post('/api/gm/builder/config',async(req,res)=>{
        !['recording','translation','editing','playback'].every(k=>typeof flags[k]==='boolean'))
       return fail(res,400,'invalid G-PLAYER features');
   }
+  if(key==='dispatch_return_seconds' && (!enabled || type!=='NUMBER' || category!=='SYSTEM' || mode!=='FIXED' ||
+     !/^(0|[1-9]\d{0,3})$/.test(value) || Number(value)>3600))
+    return fail(res,400,'자동 복귀 시간은 0~3600초 사이의 정수로 입력하세요.');
   if(key==='web_android_download' && (!enabled || type!=='STRING' || mode!=='FIXED' || !webDownloadPolicy(value)))
     return fail(res,400,'invalid Android download mode');
   if(key==='storefront_timers'){

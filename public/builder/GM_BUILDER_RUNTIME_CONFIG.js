@@ -65,11 +65,30 @@ window.saveWebAndroid=async function(){
   }catch(e){status.textContent='저장 실패 · '+e.message;}
   finally{field.disabled=mode.disabled=save.disabled=false;promo.disabled=mode.value==='off';}
 };
+window.saveDispatchReturn=async function(){
+  const input=document.getElementById('dispatchReturnSeconds'),btn=document.getElementById('dispatchReturnSave'),out=document.getElementById('dispatchReturnStatus');
+  if(btn.disabled||!input.reportValidity())return;
+  const value=String(input.valueAsNumber);
+  btn.disabled=input.disabled=true;
+  try{
+    const password=await window.GMBuilderAskAdminPassword();if(!password)return;
+    const body={config_key:'dispatch_return_seconds',config_value:value,value_type:'NUMBER',category:'SYSTEM',mode:'FIXED',enabled:true,description:'사업자 앱 홈 대기 시간(초)'};
+    const r=await fetch(API+'/api/gm/builder/config',{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify(body)});
+    if(!r.ok||!(await r.json()).ok)throw Error();
+    out.textContent='저장 완료 · 다음 홈 진입 시 적용';
+  }catch{out.textContent='저장하지 못했습니다. 관리자 인증과 연결을 확인하세요.';}
+  finally{btn.disabled=input.disabled=false;}
+};
 async function loadRuntimeConfig(){
   const tb=document.getElementById('runtimeConfigRows');if(!tb)return;
   try{
     const r=await fetch(`${API}/api/gm/builder/config?t=${Date.now()}`,{cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||`HTTP ${r.status}`);
     const items=j.items||[];paintRuntimeSummary(items);paintGplayerFeatures(items);paintTranslationEnginePolicy(items,tb);
+    const seconds=document.getElementById('dispatchReturnSeconds');
+    if(seconds){
+      seconds.value=items.find(r=>r.config_key==='dispatch_return_seconds')?.config_value??60;
+      seconds.disabled=document.getElementById('dispatchReturnSave').disabled=false;
+    }
     const [mode,promo,save]=webControls();
     if(mode&&promo&&save){
       const row=items.find(x=>x.config_key==='web_android_download');
@@ -103,7 +122,7 @@ async function loadRuntimeConfig(){
     const rewardInput=document.getElementById('gmGpayRewardPercent');if(rewardInput)rewardInput.value=reward?String(reward.config_value):'1.00';
     document.querySelectorAll('[data-gpay-reward-pct]').forEach(el=>el.textContent=reward?String(reward.config_value):'1.00');
     window.paintCommissionDraft?.(items);window.paintMonthlyPolicy?.(items);
-    tb.innerHTML=items.filter(x=>!['storefront_timers','web_android_download','shop_monthly_policy','shop_commission_draft','gplayer_features','translation_engine_policy','product_translation_fill'].includes(x.config_key)).map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
+    tb.innerHTML=items.filter(x=>!['dispatch_return_seconds','storefront_timers','web_android_download','shop_monthly_policy','shop_commission_draft','gplayer_features','translation_engine_policy','product_translation_fill'].includes(x.config_key)).map(x=>{const protectedKey=x.config_key==='gm_v1'||x.config_key==='gm_v2'||x.config_key==='translation_badge_show';return `<tr data-key="${cfgEsc(x.config_key)}"><td>${cfgEsc(x.category)}</td><td><b>${cfgEsc(x.config_key)}</b></td><td><input class="c-val" value="${cfgEsc(x.config_value)}" ${protectedKey?'readonly':''}></td><td><input class="c-type" value="${cfgEsc(x.value_type)}" ${protectedKey?'readonly':''}></td><td><input class="c-mode" value="${cfgEsc(x.mode)}" ${protectedKey?'readonly':''}></td><td><input class="c-on" type="checkbox" ${x.enabled?'checked':''} ${protectedKey?'disabled':''}></td><td><input class="c-desc" value="${cfgEsc(x.description||'')}" ${protectedKey?'readonly':''}></td><td>${protectedKey?'-':`<button onclick="saveRuntimeRow(this)">저장</button>`}</td></tr>`;}).join('');
   }catch(e){tb.innerHTML=`<tr><td colspan="8">설정 조회 실패: ${cfgEsc(e&&e.message||e)}</td></tr>`;}
 }
 const productFillLangNames={

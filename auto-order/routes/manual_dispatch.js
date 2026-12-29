@@ -136,6 +136,12 @@ router.post('/:action',async(req,res)=>{
    check(s.id==='derzon'&&b.test===true);
    return res.json(await require('../services/dispatch_push').probe(pool,s.id));
   }
+  if(action==='returnPolicy'){
+   const {rows}=await pool.query("SELECT config_value FROM gm_runtime_config WHERE config_key='dispatch_return_seconds' AND enabled");
+   const raw=rows[0]?.config_value;
+   const seconds=/^(0|[1-9]\d{0,3})$/.test(raw)&&Number(raw)<=3600?Number(raw):60;
+   return res.json({ok:true,seconds});
+  }
   if(action==='identity')return res.json({ok:true,id:s.id,hq:false,operator:true});
   db=await pool.connect();
   await db.query('BEGIN');
