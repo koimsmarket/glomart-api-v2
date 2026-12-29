@@ -42,7 +42,7 @@ const available=`SELECT w.work_id,a.auto_order_no,a.order_no,a.received_item_cou
  AND (w.admin_id IS NULL OR w.admin_id=d.member_id) AND a.admin_id IS NULL
  AND NOT EXISTS(SELECT FROM gm_dispatch_job j WHERE j.order_no=a.order_no AND j.mall=a.mall_code AND state<>'RELEASED')`;
 const ready=available+' AND d.shop=$2 AND d.member_id=$3 AND w.admin_id=d.member_id';
-async function run(db,actor,action,b={}){
+async function run(db,actor,action,b={},verifiedMobileProfile=null){
  const rows=async(sql,p=[])=>(await db.query(sql,p)).rows;
  const one=async(...args)=>(await rows(...args))[0];
  const log=details=>rows('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,action,JSON.stringify(details)]);
@@ -226,6 +226,7 @@ async function run(db,actor,action,b={}){
  const g=recovery?{}:await grant(db,actor.id);
  if(!recovery && actor.version!==undefined)check(String(g.changed_at)===actor.version,'발주 권한이 변경됐습니다. 다시 로그인하세요.',401);
  const id=g.member_id,shop=g.shop;
+ if(action==='mobilePending'||action==='mobileReceipt')return require('./dispatch_mobile').mobile({db,g,b,action,check,conflict,run,actor});
  if(['delegateStatus','delegateCancel','delegateRevoke'].includes(action)){
   check(!actor.hq&&(g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')));
   return require('./cancel_delegation').owner(db,actor,g,action,b,check);
@@ -270,7 +271,10 @@ async function run(db,actor,action,b={}){
  }
  if(action==='ledger')return require('./dispatch_ledger').read(db,g,b);
  if(action==='profiles')return {profiles:await rows('SELECT id,pc,profile,mall,login,xmin::text AS revision FROM gm_dispatch_profile WHERE enabled AND shop=$1 AND member_id=$2 ORDER BY id',[shop,id])};
- const p=recovery?await one("SELECT id,mall FROM gm_dispatch_profile WHERE id=$1 FOR UPDATE",[b.profile]):await one(`SELECT id,mall,login,pc,profile FROM gm_dispatch_profile
+ // Only the internal receipt verifier can supply the fifth argument. Never rebind a PC.
+ const p=verifiedMobileProfile&&action==='receipt'
+  ?await one("SELECT id,mall,login,pc,profile FROM gm_dispatch_profile WHERE enabled AND id=$1 AND member_id=$2 AND shop=$3 FOR UPDATE",[verifiedMobileProfile,id,shop])
+  :recovery?await one("SELECT id,mall FROM gm_dispatch_profile WHERE id=$1 FOR UPDATE",[b.profile]):await one(`SELECT id,mall,login,pc,profile FROM gm_dispatch_profile
  WHERE enabled AND browser_hash=$1 AND member_id=$2 AND shop=$3 FOR UPDATE`,[actor.browser,id,shop]);
  // Restore only an existing receipt listener. This action never authorizes a charge.
  if(action==='paymentPrompt'||action==='receiptBinding'){

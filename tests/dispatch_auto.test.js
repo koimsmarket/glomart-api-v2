@@ -118,6 +118,11 @@ test('payment queue, parent shop, fallback, manual holds, proof, operator credit
   assert.equal(recovered.binding.order,link.order);
   assert.equal(recovered.binding.cost,link.cost);
   const receipt={...recovered.binding,vendor:'987654321012'};
+  const mobile=(await run(c,{...b,browser:'unpaired-phone'},'mobilePending')).tasks;
+  assert.equal(mobile.length,1);
+  assert.equal(mobile[0].order,order);
+  assert.equal(mobile[0].cost,7000);
+  assert.ok(!('checkout' in mobile[0]));
   await assert.rejects(run(c,b,'receipt',{...receipt,cost:6999}));
   await assert.rejects(run(c,b,'receipt',{...receipt,checkout:'12345678902'}));
   assert.equal((await run(c,b,'receipt',receipt)).vendor,receipt.vendor);

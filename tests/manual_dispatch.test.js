@@ -270,6 +270,22 @@ test('shop permissions, profile isolation, payment and idempotency',async t=>{
  assert.equal((await db.query("SELECT * FROM gm_dispatch_push WHERE kind='auth'")).rows.length,1);
  for(const bad of [{cost:22000},{vendor:paid.vendor},{order:paidOrder},{checkout:'1234567890124'}])
   await assert.rejects(call(operator,'receipt',{...body,...bad}));
+ await db.exec(fs.readFileSync('migrations/219_dispatch_ledger.sql','utf8'));
+ await assert.rejects(db.transaction(async c=>{
+  await c.query("UPDATE gm_auto_order_item SET product_name='시험 단일상품',quantity=1 WHERE auto_order_no=$1",[nextOrder]);
+  const phone={...operator,browser:'mobile-only'};
+  const task=(await run(c,phone,'mobilePending')).tasks.find(x=>x.order===nextOrder);
+  assert.ok(task);
+  const time=(await c.query("SELECT to_char(now() AT TIME ZONE 'Asia/Seoul','YYYY-MM-DD HH24:MI') stamp")).rows[0].stamp;
+  const proof={...task,date:time.slice(0,10),vendor:body.vendor};
+  await assert.rejects(run(c,phone,'mobileReceipt',proof),/원장/);
+  await require('../auto-order/services/dispatch_ledger').sync(c,{shop:'AG000001',member_id:operator.id},prof,
+   {balance:100,rows:[{method:'MONEY',amount:21100,time,kind:'PAY',balance:100,vendor:body.vendor}]});
+  assert.equal((await run(c,phone,'mobileReceipt',proof)).vendor,body.vendor);
+  assert.equal((await run(c,phone,'mobileReceipt',proof)).already,true);
+  assert.equal((await run(c,phone,'mobilePending')).tasks.length,0);
+  throw Error('mobile rollback');
+ }),/mobile rollback/);
  await call(operator,'receipt',body);
  await assert.rejects(call(operator,'paymentPrompt',{checkout:body.checkout}));
  const tracked=(await call(operator,'orders',{filter:'DONE',query:nextOrder})).orders[0];
