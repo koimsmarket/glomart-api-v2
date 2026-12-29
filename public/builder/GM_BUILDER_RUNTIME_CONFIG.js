@@ -47,16 +47,23 @@ function webControls(){
 }
 window.saveWebAndroid=async function(){
   const [mode,promo,save,status]=webControls();
-  const value=mode.value+(mode.value!=='off'&&!promo.checked?'_quiet':'');
+  const field=document.getElementById('gmWebTestUrl');
+  const testing=['both','internal'].includes(mode.value);
+  const url=field.value.trim();
+  if(testing&&!/^https:\/\/play\.google\.com\/apps\/(testing\/com\.glomart\.app|internaltest\/[0-9]{1,32})\/?$/.test(url)){
+    status.textContent='글로마트 Google Play 내부 테스트 참여 링크를 확인하세요.';
+    field.focus();return;
+  }
+  const value=(mode.value==='both'?'apk':mode.value)+(mode.value!=='off'&&!promo.checked?'_quiet':'')+(testing?'|'+url:'');
   const password=await window.GMBuilderAskAdminPassword();if(!password)return;
-  mode.disabled=promo.disabled=save.disabled=true;
+  field.disabled=mode.disabled=promo.disabled=save.disabled=true;
   try{
     const body={config_key:'web_android_download',config_value:value,value_type:'STRING',category:'SYSTEM',mode:'FIXED',enabled:true,description:'웹 앱 다운로드 방식'};
     const r=await fetch(API+'/api/gm/builder/config',{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify(body)});
     const j=await r.json();if(!r.ok||!j.ok)throw Error(j.error||r.status);
     status.textContent='저장 완료 · 다음 웹 접속부터 적용';
   }catch(e){status.textContent='저장 실패 · '+e.message;}
-  finally{mode.disabled=save.disabled=false;promo.disabled=mode.value==='off';}
+  finally{field.disabled=mode.disabled=save.disabled=false;promo.disabled=mode.value==='off';}
 };
 async function loadRuntimeConfig(){
   const tb=document.getElementById('runtimeConfigRows');if(!tb)return;
@@ -65,11 +72,18 @@ async function loadRuntimeConfig(){
     const items=j.items||[];paintRuntimeSummary(items);paintGplayerFeatures(items);paintTranslationEnginePolicy(items,tb);
     const [mode,promo,save]=webControls();
     if(mode&&promo&&save){
-      const setting=items.find(x=>x.config_key==='web_android_download');
-      const value=setting?(setting.enabled?setting.config_value:'off'):'apk';
-      mode.value=value.split('_')[0];promo.checked=['apk','play'].includes(value);
+      const row=items.find(x=>x.config_key==='web_android_download');
+      const value=row?(row.enabled?row.config_value:'off'):'apk';
+      const [setting,url='']=value.split('|');
+      const base=setting.split('_')[0];
+      mode.value=base==='apk'&&url?'both':base;
+      document.getElementById('gmWebTestUrl').value=url;
+      promo.checked=['apk','play','internal'].includes(setting);
       mode.disabled=save.disabled=false;
-      mode.onchange=()=>{promo.disabled=mode.value==='off';if(promo.disabled)promo.checked=false;};
+      mode.onchange=()=>{
+        document.getElementById('gmWebTestBox').hidden=!['internal','both'].includes(mode.value);
+        promo.disabled=mode.value==='off';if(promo.disabled)promo.checked=false;
+      };
       mode.onchange();
     }
     const timerRow=items.find(x=>x.config_key==='storefront_timers');

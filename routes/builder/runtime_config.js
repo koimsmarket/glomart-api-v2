@@ -125,14 +125,22 @@ router.get('/api/gm/gplayer/features',async(req,res)=>{
     res.json(JSON.parse(result.rows[0].config_value));
   }catch(_){return fail(res,503,'features unavailable');}
 });
-const webModes=new Set(['apk','play','apk_quiet','play_quiet','off']);
+function webDownloadPolicy(value){
+  const parts=String(value).split('|');
+  const [setting,url]=parts;
+  if(parts.length===1&&setting==='off')return {mode:'off',promo:false};
+  if(!/^(apk|play|internal)(_quiet)?$/.test(setting)||parts.length>2)return null;
+  const mode=setting.split('_')[0],promo=!setting.endsWith('_quiet');
+  if(parts.length===1)return mode==='internal'?null:{mode,promo};
+  if(mode==='play'||!/^https:\/\/play\.google\.com\/apps\/(testing\/com\.glomart\.app|internaltest\/[0-9]{1,32})\/?$/.test(url))return null;
+  return {mode,promo,internalUrl:url};
+}
 router.get('/api/gm/web-android-download',async(req,res)=>{
   res.set('Cache-Control','no-store');
   try{
     const {rows}=await dbFrom(req).query("SELECT config_value,enabled FROM gm_runtime_config WHERE config_key='web_android_download'");
     const value=rows.length?(rows[0].enabled?rows[0].config_value:'off'):'apk';
-    const mode=webModes.has(value)?value:'off';
-    res.json({mode:mode.split('_')[0],promo:mode==='apk'||mode==='play'});
+    res.json(webDownloadPolicy(value)||{mode:'off',promo:false});
   }catch(_){res.status(503).json({mode:'off',promo:false});}
 });
 router.get('/api/gm/config',async(req,res)=>{
@@ -246,7 +254,7 @@ router.post('/api/gm/builder/config',async(req,res)=>{
        !['recording','translation','editing','playback'].every(k=>typeof flags[k]==='boolean'))
       return fail(res,400,'invalid G-PLAYER features');
   }
-  if(key==='web_android_download' && (!enabled || type!=='STRING' || mode!=='FIXED' || !webModes.has(value)))
+  if(key==='web_android_download' && (!enabled || type!=='STRING' || mode!=='FIXED' || !webDownloadPolicy(value)))
     return fail(res,400,'invalid Android download mode');
   if(key==='storefront_timers'){
     let timers;
