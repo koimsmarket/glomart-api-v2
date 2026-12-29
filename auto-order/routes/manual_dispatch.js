@@ -152,6 +152,14 @@ router.post('/:action',async(req,res)=>{
    if(action==='poll'){await db.query('COMMIT');return res.json({ok:true,disabled:true});}
    check(['receipt','done','report','paymentPrompt','receiptBinding','runnerShipment','cardTax'].includes(action)||(!policy.paused&&!['prepareNext','preflight','verify','bindCheckout','claim','bind','profileReconnect'].includes(action)),'샵 관리자가 사용을 중지했습니다.');
   }
+  if(action==='mobilePreview'){
+   check(!policy?.paused&&!policy?.dispatch_paused&&req.get('host')==='biz.glomart.kr'&&b.mode==='PREVIEW_ONLY');
+   const runner=require('../services/mobile_preview');
+   const profile=process.env.GM_MOBILE_PREVIEW_PROFILE;
+   const result=b.job!==undefined?await runner.recheck(db,actor,run,profile,b):await runner.preview(db,actor,run,profile);
+   await db.query('COMMIT');
+   return res.json({...result,ok:true});
+  }
   if(action==='board'){
    const member=await grant(db,s.id);
    check(String(member.changed_at)===actor.version,'다시 로그인하세요.',401);

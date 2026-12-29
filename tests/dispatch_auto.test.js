@@ -337,3 +337,38 @@ test('board separates HQ, parent, assigned staff, dates, cancellation and runner
  assert.equal(+(await query(db,who,{shop:'AG000001'})).matches,0);
  await assert.rejects(query(db,who,{period:'month',month:'2026-13'}));
 });
+test('mobile preview shares desktop claim and rolls back malformed delivery',async t=>{
+ const {db,a,call,pool}=await setupDispatch(t);
+ const {preview}=require('../auto-order/services/mobile_preview');
+ const profile=String((await call(a,'view')).profile.id);
+ const acquire=()=>db.transaction(c=>preview(c,a,run,profile));
+ await db.exec(`INSERT INTO gm_dispatch_certificate(shop,owner_id,registration) VALUES ('AG000001','derzon','0000000000');
+ INSERT INTO gm_dispatch_payment(shop,money_profile,preferred) VALUES('AG000001',1,'MONEY');
+ INSERT INTO gm_order(order_no,payment_status,receiver_name,receiver_mobile,receiver_zipcode,receiver_address1,receiver_address2,delivery_memo)
+ VALUES('mock','PAID','mock','01000000000','00000','road','unit','door');
+ INSERT INTO gm_order_item(order_no,pi_ii_vi,mall_code,created_at,product_url)
+ VALUES('mock','11_22_33','CPKR',now(),'https://www.coupang.com/vp/products/11?itemId=22&vendorItemId=33');`);
+ await tick(pool);
+ await db.exec("UPDATE gm_auto_order_item SET option_value='one';UPDATE gm_auto_order SET actual_payment_amount=10000");
+ const w=(await call(a,'view')).queue[0];
+ assert.equal(w.order_no,'mock');
+ await assert.rejects(acquire,e=>e.status===409);
+ assert.equal((await call(a,'view')).queue.length,1);
+ const prev=process.env.GM_AUTO_ORDER_CREDENTIAL_KEY;
+ process.env.GM_AUTO_ORDER_CREDENTIAL_KEY=require('crypto').randomBytes(32).toString('hex');
+ t.after(()=>{if(prev===undefined)delete process.env.GM_AUTO_ORDER_CREDENTIAL_KEY;else process.env.GM_AUTO_ORDER_CREDENTIAL_KEY=prev;});
+ await require('../services/order_entry').save(db,'mock',{receiver_zipcode:'00000',receiver_address1:'road',receiver_address2:'unit'},{mode:'open'});
+ const {task}=await acquire();
+ assert.equal(task.order,'mock');assert.equal(task.maxCost,9000);
+ const recheck=(attrs={})=>db.transaction(c=>require('../auto-order/services/mobile_preview').recheck(c,a,run,profile,{order:task.order,job:task.job,...attrs}));
+ assert.deepEqual((await recheck()).task,task);
+ await assert.rejects(recheck({order:'other'}));
+ await db.exec("UPDATE gm_order SET customer_status='CANCEL_REQUESTED' WHERE order_no='mock'");
+ await assert.rejects(recheck());
+ await db.exec("UPDATE gm_order SET customer_status=NULL WHERE order_no='mock'");
+ assert.equal((await recheck({result:'ready'})).recorded,true);
+ await assert.rejects(recheck());
+ assert.equal((await acquire()).task,null);
+ await assert.rejects(call(a,'claim',{profile,login:a.id,work:w.work_id,order:'mock',mall:'CPKR'}));
+ assert.equal((await db.query('SELECT * FROM gm_dispatch_job')).rows.length,1);
+});
