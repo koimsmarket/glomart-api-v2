@@ -22,7 +22,7 @@ test('isolated PostgreSQL business and translation flow',{skip:!process.env.SHOP
  const pg=new PGlite();
  t.after(()=>pg.close());
  const pool={connect:async()=>pool,release(){},async query(sql,args){
-  const r=await pg.query(sql,args);return {...r,rowCount:r.affectedRows};
+  const r=await pg.query(sql,args);return {...r,rowCount:r.rows.length||r.affectedRows};
  }};
  await pg.exec('CREATE TABLE gm_member(member_id text PRIMARY KEY,password_hash text);CREATE TABLE gm_shop_seller_terms(shop text,seller_id text,seller_kind text,effective_at timestamptz);');
  const schema=readFileSync(require.resolve('../migrations/170_shop_translation.sql'),'utf8');
@@ -55,13 +55,26 @@ test('isolated PostgreSQL business and translation flow',{skip:!process.env.SHOP
  }finally{Module._load=original;}
  async function call(action,body={},cookie='',admin=false){
   const res={code:200,set(){},cookie(n,v){this.key=n+'='+v;},clearCookie(){},status(s){this.code=s;return this;},json(data){return {...data,code:this.code,key:this.key};}};
-  return route({app:{locals:{pool}},params:{action},body,headers:{cookie},is:()=>true,admin},res);
+  return route({app:{locals:{pool}},params:{action},body,headers:{cookie},get:()=>cookie.includes('gmd_session')?'mobile':'',is:()=>true,admin},res);
  }
  const config={member:'test',shop:'AG000001',roles:['dynamic','fill'],devices:['pc','mobile']};
  assert.equal((await call('configure',config)).code,403);
  assert.equal((await call('configure',{...config,member:'other'},'',true)).code,400);
  assert.equal((await call('configure',config,'',true)).shops.length,1);
  const login=device=>call('login',{member:'test',password:pass,device,consent:true});
+ const sid='1'.repeat(64),browser='2'.repeat(64),cookies='__Host-gmd_session='+sid+'; __Host-gmd_browser='+browser;
+ const hashMobile=s=>crypto.createHash('sha256').update(s).digest('hex');
+ await pg.exec(`ALTER TABLE gm_dispatch_session ADD digest text, ADD grant_version timestamptz;
+ CREATE TABLE gm_dispatch_grant(member_id text,shop text,enabled boolean,changed_at timestamptz);
+ INSERT INTO gm_dispatch_grant VALUES('test','AG000001',true,now());
+ INSERT INTO gm_dispatch_session VALUES('test','${hashMobile(browser)}',now(),'${hashMobile(sid)}',now());`);
+ await require('../services/business_devices').register(pool,'test',hashMobile(browser),'모바일');
+ assert.equal((await call('info',{},cookies+'0')).code,401);
+ assert.equal((await call('info',{},cookies)).device,'mobile');
+ assert.equal((await call('info',{},cookies)).code,200);
+ await pg.exec("UPDATE gm_biz_device SET blocked=true; UPDATE gm_builder_missing SET registered_at=now()-interval '1 hour'");
+ assert.equal((await call('next',{},cookies)).code,403);
+ await pg.exec("UPDATE gm_biz_device SET blocked=false; DELETE FROM gm_shop_translator");
  const pc=await login('pc'),mobile=await login('mobile');
  assert.ok(pc.key&&mobile.key);
  await pg.exec("UPDATE gm_shop_translator SET cookie_refreshed_at=now()-interval '5 years' WHERE device='pc'");

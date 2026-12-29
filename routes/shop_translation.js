@@ -56,7 +56,37 @@ router.post('/:action',async(req,res)=>{
    return res.json({shop:r.shop,roles:r.roles,device:b.device});
   }
   const token=(req.headers.cookie||'').match(/(?:^|; *)__Host-gmTranslator=([0-9a-f]{64})(?:;|$)/)?.[1]||'';
-  const hash=digest(token);
+  const mobile=req.get('X-Glomart-Business')==='mobile';
+  let hash=digest(token);
+  if(mobile){
+   if(!['info','next','error','save'].includes(action))return fail(403,'지원 요청이 아닙니다.');
+   const sid=(req.headers.cookie||'').match(/(?:^|; *)__Host-gmd_session=([0-9a-f]{64})(?:;|$)/)?.[1];
+   const browser=(req.headers.cookie||'').match(/(?:^|; *)__Host-gmd_browser=([0-9a-f]{64})(?:;|$)/)?.[1];
+   if(!sid||!browser)return fail(401,'사업자 로그인이 필요합니다.');
+   hash=digest('dispatch-mobile:'+sid);
+   const scope=`SELECT g.shop,d.id ${eligible}
+    JOIN gm_dispatch_grant a ON a.member_id=g.member_id AND a.shop=g.shop AND a.enabled
+    JOIN gm_dispatch_session s ON s.member_id=a.member_id AND s.grant_version=a.changed_at
+    JOIN gm_biz_device d ON d.member_id=s.member_id AND d.browser_hash=s.browser_hash AND NOT d.blocked
+    WHERE s.digest=$1 AND s.browser_hash=$2 AND 'mobile'=ANY(g.devices) AND cardinality(g.roles)>0
+    AND m.password_hash IS NOT NULL
+    AND NOT EXISTS(SELECT 1 FROM gm_biz_account x WHERE x.member_id=g.member_id AND x.paused AND x.master IS DISTINCT FROM d.id)
+    AND NOT EXISTS(SELECT 1 FROM gm_biz_shop x WHERE x.shop=g.shop AND x.paused)`;
+   const args=[digest(sid),digest(browser),hash];
+   if(action==='info'){
+    const result=await pool.query(`WITH permitted AS (${scope} FOR SHARE OF g,a,s),
+     registered AS (INSERT INTO gm_shop_translator AS t(shop,device,worker,digest,expires)
+      SELECT shop,'mobile',$4,$3,'infinity'::timestamptz FROM permitted WHERE true
+      ON CONFLICT(shop,device) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,
+       worker=CASE WHEN t.digest=excluded.digest THEN t.worker ELSE excluded.worker END,seen=now()
+      WHERE t.digest=excluded.digest OR t.seen<now()-interval '90 seconds' OR t.state='paused'
+       OR EXISTS(SELECT 1 FROM gm_biz_device dev JOIN permitted p ON p.id=dev.id WHERE dev.translator=t.digest)
+      RETURNING shop)
+     UPDATE gm_biz_device d SET translator=$3 FROM permitted p JOIN registered USING(shop)
+     WHERE d.id=p.id AND NOT d.blocked`,[...args,randomUUID()]);
+    if(!result.rowCount)return fail(403,'휴대폰 번역 권한 또는 다른 기기 연결을 확인하세요.');
+   }else if(!(await pool.query(scope+' AND d.translator=$3',args)).rowCount)return fail(403,'번역 기기 연결을 확인하세요.');
+  }
   if(action==='logout'){
    await pool.query('DELETE FROM gm_shop_translator WHERE digest=$1',[hash]);
    res.clearCookie(cookie,options);return res.json({});
@@ -68,7 +98,7 @@ router.post('/:action',async(req,res)=>{
    AND NOT EXISTS(SELECT 1 FROM gm_biz_account a WHERE a.member_id=g.member_id AND a.paused AND NOT EXISTS(SELECT 1 FROM gm_biz_device d WHERE d.id=a.master AND d.translator=w.digest))
    AND NOT EXISTS(SELECT 1 FROM gm_biz_shop s WHERE s.shop=g.shop AND s.paused) AND m.password_hash IS NOT NULL`,[hash]);
   if(!w)return fail(401,'기기 로그인이 필요합니다.');
-  if(w.renew){
+  if(w.renew&&!mobile){
    const refreshed=await pool.query('UPDATE gm_shop_translator SET cookie_refreshed_at=now() WHERE worker=$1 AND digest=$2',[w.worker,hash]);
    if(!refreshed.rowCount)return fail(401,'기기 로그인이 필요합니다.');
    res.cookie(cookie,token,persistent);
