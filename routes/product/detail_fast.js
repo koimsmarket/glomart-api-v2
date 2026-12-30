@@ -90,7 +90,7 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
     const t0=Date.now();
     const productQuery=pool.query(`
       SELECT product_uid,mall_code,product_id,item_id,vendor_item_id,pi_ii_vi,
-             product_name,mall_product_name,product_url,normal_price,discount_price,
+             product_name,mall_product_name,product_url,category_keyword,normal_price,discount_price,
              delivery_fee,delivery_eta_text,delivery_type,
              jeju_delivery_yn,jeju_extra_delivery_fee,island_delivery_yn,island_extra_delivery_fee,
              thumb_origin_url,thumb_json,soldout_yn,sale_status,
@@ -218,9 +218,14 @@ router.get('/api/gm/product/detail-fast', async (req,res)=>{
       {url:sel?(sel.product_url||exactCoupangSourceUrl(p.product_url,p.product_id,sel.itemId,sel.vendorItemId)):'',rank:'LEGACY_ALKR',policy:'UNCHANGED'};
     // A synthesized URL is the final fallback in the existing Runtime; do not
     // preempt a valid incoming source URL when no stored URL exists.
+    if(mall==='CPKR' && rankedUrl.url){
+      rankedUrl.url=await require('../../services/product/coupang_keyword').detailLink(pool,rankedUrl.url);
+      if(!rankedUrl.url)rankedUrl.rank='NONE';
+    }
     const needsSearchUrl=mall==='CPKR' && sel && storedSaleStatus==='active' &&
       !storedSoldout && !/[?&]rank=\d+(?:&|$)/.test(rankedUrl.url);
-    const fallbackUrl=needsSearchUrl?searchRanker.fallbackSearchUrl(pid,sel,p.product_name||p.mall_product_name):'';
+    const koreanTerm=needsSearchUrl&&/[가-힣]/.test(p.category_keyword||'')?C(p.category_keyword):'';
+    const fallbackUrl=needsSearchUrl?searchRanker.fallbackSearchUrl(pid,sel,koreanTerm||p.product_name||p.mall_product_name):'';
     const selectedUrl=rankedUrl.rank==='CANONICAL'?'':rankedUrl.url;
     // All Runtime entry fields reflect the Ranker decision, not competing policies.
     // The originally collected detail URL is exposed separately for diagnostics.

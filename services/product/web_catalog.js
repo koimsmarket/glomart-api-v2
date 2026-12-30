@@ -77,7 +77,7 @@ async function detail(pool,b){
  if(src.fresh&&safeLink(src.detail,key))return {cached:true};
  const option={productId,itemId,vendorItemId};
  const rank=rankDetailUrl({mall:'CPKR',pid:productId,selectedOption:option,detailUrl:src.detail,productUrl:src.product,optionUrl:src.option});
- const url=safeLink(rank.url,key);
+ const url=await require('./coupang_keyword').detailLink(pool,safeLink(rank.url,key));
  check(url,'상품 원본 주소 확인 필요',409);
  return {kind:'detail',key,...option,url};
 }
@@ -101,8 +101,10 @@ async function request(pool,b){
  const shops=eligible(rows,{region,country,lang:b.lang});
  let task;
  if(b.kind==='search'){
-  const keyword=typeof b.keyword==='string'?b.keyword.trim().replace(/\s+/g,' '):'';
+  let keyword=typeof b.keyword==='string'?b.keyword.trim().replace(/\s+/g,' '):'';
   check(keyword&&keyword.length<=90&&!/[<>\x00-\x1f]|https?:\/\//i.test(keyword),'검색어 확인 필요',400);
+  keyword=await require('./coupang_keyword').korean(pool,keyword);
+  check(keyword,'한국어 검색어 확인 필요',400);
   task={kind:'search',keyword,lang:b.lang,url:'https://www.coupang.com/np/search?q='+encodeURIComponent(keyword)+'&channel=user'};
  }else task=await detail(pool,b);
  if(task.cached)return {state:'done',result:{cached:true}};
