@@ -446,7 +446,8 @@ async function upsertProduct(pool, raw, parent={}){
      && !/403|ACCESS_DENIED|FORBIDDEN|REQUEST_BLOCKED|COLLECT_FAIL|ERROR/i.test(cleanText([p.status,p.reason,p.stopReason,p.error].join(' ')))){
     try{
       const tbl=id.mallCode==='CPKR'?'gm_cpkr_detail_content':'gm_alkr_detail_content';
-      const contentText=safeJsonString(detailJson);
+      const spacing=require('./stored_search_url');
+      const contentText=safeJsonString(id.mallCode==='CPKR'?spacing.snapshot(detailJson):detailJson);
       // Only a successfully opened Coupang detail page is authoritative for page_url.
       // Preserve the exact observed location.href; URL() is used for validation only.
       let observedDetailUrl = '';
@@ -459,7 +460,7 @@ async function upsertProduct(pool, raw, parent={}){
           if(!isGeneratedSearch(parsed) && parsed.protocol==='https:' && /^(?:www\.)?coupang\.com$/i.test(parsed.hostname)
              && found && found[1]===id.productId
              && parsed.searchParams.get('itemId')===id.itemId
-             && parsed.searchParams.get('vendorItemId')===id.vendorItemId) observedDetailUrl=rawHref;
+             && parsed.searchParams.get('vendorItemId')===id.vendorItemId) observedDetailUrl=spacing.normalize(rawHref);
         }catch(_invalidDetailUrl){}
       }
       if(Buffer.byteLength(contentText,'utf8')<=1024*1024){

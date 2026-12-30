@@ -107,7 +107,7 @@ function gmBasketCpkrHref(raw,pi,depth){
   if(ids.length!==3 || !ids.every(function(x){return /^\d{5,}$/.test(x);}))return '';
   try{
     var u=new URL(String(raw)),m=u.pathname.match(/^\/v[pm]\/products\/(\d+)\/?$/i);
-    if(u.protocol==='https:'&&/(^|\.)coupang\.com$/i.test(u.hostname)&&m&&m[1]===ids[0]&&u.searchParams.get('itemId')===ids[1]&&u.searchParams.get('vendorItemId')===ids[2])return String(raw);
+    if(u.protocol==='https:'&&/(^|\.)coupang\.com$/i.test(u.hostname)&&m&&m[1]===ids[0]&&u.searchParams.get('itemId')===ids[1]&&u.searchParams.get('vendorItemId')===ids[2])return require('../services/product/stored_search_url').normalize(String(raw));
     if(u.protocol==='https:'&&/(^|\.)glomart\.kr$/i.test(u.hostname)&&/\/product\/gm_detail\.html$/i.test(u.pathname)){
       for(var k of ['product_url','productUrl','pageUrl']){var v=gmBasketCpkrHref(u.searchParams.get(k),pi,(depth||0)+1);if(v)return v;}
     }
@@ -149,7 +149,7 @@ function rowPayload(b){
     jeju_extra_delivery_fee:(b.jeju_extra_delivery_fee!=null||b.jejuExtraDeliveryFee!=null)?n(b.jeju_extra_delivery_fee!=null?b.jeju_extra_delivery_fee:b.jejuExtraDeliveryFee,0):null,
     island_delivery_yn:s(b.island_delivery_yn||b.islandDeliveryYn),
     island_extra_delivery_fee:(b.island_extra_delivery_fee!=null||b.islandExtraDeliveryFee!=null)?n(b.island_extra_delivery_fee!=null?b.island_extra_delivery_fee:b.islandExtraDeliveryFee,0):null,
-    product_url:s(b.product_url||b.productUrl||b.url),
+    product_url:require('../services/product/stored_search_url').normalize(s(b.product_url||b.productUrl||b.url)),
     thumb_url:s(b.thumb_url||b.thumbUrl||b.thumb_origin_url||b.thumbOriginUrl||b.thumb_file_name||b.thumbFileName),
     thumb_file_name:s(b.thumb_file_name||b.thumbFileName||b.thumb_url||b.thumbUrl||b.thumb_origin_url||b.thumbOriginUrl)
   };

@@ -1730,6 +1730,7 @@ console.log('[GM_SMARTFIT_ROUTE_V001] routes/smartfit registered');
 console.log('[GM_MESSAGE_ROUTE_V002] routes/message registered');
 
 app.listen(PORT, ()=>{
+  require('./services/product/repair_search_url').run(pool).catch(e=>console.warn('[link-spacing] failed',e.code));
   require('./services/main_candidates').warm(pool);
   require('./routes/product/main_display').warmHome(pool);
   require('./services/cancel_refund').start(pool).catch(e=>console.error('[refund] migration error',e.code));

@@ -852,6 +852,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
         .filter(c=>itemSchema.cols.has(c));
       async function insertSmartfitRow(row,itemId){
         await resolveSmartfitKoreanSourceV005(client,row);
+        row.product_url=require('../services/product/stored_search_url').normalize(row.product_url);
         const fields=['template_id','item_id',...writableColumns];
         const values=fields.map(f=>f==='template_id'?saved.template_id:(f==='item_id'?itemId:row[f]));
         const placeholders=fields.map((_,idx)=>'$'+(idx+1));
@@ -866,6 +867,7 @@ router.post('/api/gm/smartfit/template/save', async (req,res)=>{
         const fields=writableColumns.filter(f=>f!=='member_id'&&f!=='mall_code'&&f!=='pi_ii_vi');
         const patch=Object.assign({},existing,row);
         for(const f of fields){if(row[f]===null||row[f]===undefined||row[f]==='')patch[f]=existing[f];}
+        patch.product_url=require('../services/product/stored_search_url').normalize(patch.product_url);
         const vals=fields.map(f=>patch[f]);
         await client.query('UPDATE gm_smartfit_item SET '+fields.map((f,k)=>f+'=$'+(k+3)).join(',')+
           ' WHERE template_id=$1 AND item_id=$2',[saved.template_id,itemId,...vals]);

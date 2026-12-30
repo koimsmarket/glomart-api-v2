@@ -17,7 +17,7 @@ function landing(raw){
       const ids=k=>[...u.searchParams].filter(([key])=>key.toLowerCase()===k).map(([,v])=>v);
       const ii=ids('itemid'),vi=ids('vendoritemid');
       if(ii.length!==1||vi.length!==1||!ii.concat(vi).every(x=>/^\d+$/.test(x)))return null;
-      return {value,pid:m[1],iid:ii[0],vid:vi[0],context:['rank','searchId','q','searchRank','sourceType'].some(k=>u.searchParams.get(k))};
+      return {value:require('./stored_search_url').normalize(value),pid:m[1],iid:ii[0],vid:vi[0],context:['rank','searchId','q','searchRank','sourceType'].some(k=>u.searchParams.get(k))};
     }catch(_){return null;}
   }
   return null;
