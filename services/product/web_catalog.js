@@ -161,21 +161,48 @@ async function finish(pool,job,b){
  const webCategoryCache=warming.get(job.id)||new Map(),busy=new Set(),pending=[];
  warming.delete(job.id);
  const {lang}=job.task;
+ const queued=new Set();
+ let timer;
+ const keyOf=x=>x.code+'|'+x.source_text;
+ // The request SQL only accepts titles that match the current CPKR source.
+ // Start those immediately, while options, prices and new rows are being saved.
+ async function enqueue(items){
+  if(!items.length)return;
+  try{
+   const result=await require('./dynamic_translation').request(pool,{lang,reason:'offline',searchId:'gm-server-display',items});
+   const codes=new Set((result.accepted||[]).map(r=>String(r.code)));
+   // The response identifies codes, not variants. Recheck ambiguous titles after commit.
+   const counts=new Map();
+   for(const item of items)counts.set(item.code,(counts.get(item.code)||0)+1);
+   for(const item of items)if(codes.has(item.code)&&counts.get(item.code)===1)queued.add(keyOf(item));
+  }catch(e){console.warn('[catalog] translation deferred',e.code||'failed');}
+ }
  async function submit(){
   if(!pending.length)return;
-  const items=pending.splice(0);
-  try{await require('./dynamic_translation').request(pool,{lang,reason:'offline',searchId:'gm-server-display',items});}
-  catch(e){console.warn('[catalog] translation deferred',e.code||'failed');}
+  await enqueue(pending.splice(0).filter(x=>!queued.has(keyOf(x))));
  }
  const translations=[];
+ if(job.task.kind==='search'&&lang&&lang!=='ko'&&batch.length){
+  const {pickProductName}=require('./shared');
+  const titles=batch.map(row=>({type:'PRODUCT',code:String(row.productId),source_text:pickProductName(row)}))
+    .filter(x=>x.source_text&&x.source_text.length<=4000&&/[가-힣]/.test(x.source_text));
+  translations.push(enqueue(titles));
+ }
  function onTitle(row){
   if(!lang||lang==='ko'||!row?.product_id||!/[가-힣]/.test(row.product_name)||row.product_name.length>4000)return;
-  pending.push({type:'PRODUCT',code:String(row.product_id),source_text:row.product_name});
-  if(pending.length>=(translations.length?12:3))translations.push(submit());
+  const item={type:'PRODUCT',code:String(row.product_id),source_text:row.product_name};
+  if(queued.has(keyOf(item)))return;
+  pending.push(item);
+  // No row-count cutoffs. Bound waiting for a slow collector, not each name.
+  if(!timer)timer=setTimeout(()=>{timer=null;translations.push(submit());},700);
  }
  async function save(lane){
   while(batch.length){
-   if(lane>0&&pool.waitingCount)return;
+   // Temporary database contention must not permanently reduce this search to one lane.
+   if(lane>0&&pool.waitingCount){
+    await new Promise(resolve=>setTimeout(resolve,100));
+    if(pool.waitingCount)continue;
+   }
    const at=batch.findIndex(row=>!busy.has(row.productId));
    if(at<0)return;
    const [item]=batch.splice(at,1);
@@ -196,6 +223,7 @@ async function finish(pool,job,b){
  }
  const free=(pool.options?.max??10)-(pool.totalCount||0)+(pool.idleCount||0);
  await Promise.all(Array.from({length:Math.max(1,Math.min(5,free-4,batch.length))},(_,i)=>save(i)));
+ clearTimeout(timer);
  await Promise.all([...translations,submit()]);
  const result={saved,error:saved?'':b.error?'SUPPLIER':'NO_VALID_PRODUCT'};
  await pool.query(`UPDATE gm_web_catalog SET state=$3,result=$4,expires=now()+CASE WHEN $3='done' THEN interval '24 hours' ELSE interval '2 minutes' END

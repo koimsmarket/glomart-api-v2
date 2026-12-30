@@ -109,6 +109,7 @@ router.post('/:action',async(req,res)=>{
   if(action==='next'){
    const lock=await pool.query("UPDATE gm_shop_translator SET next_poll=now()+interval '2 seconds' WHERE worker=$1 AND (next_poll IS NULL OR next_poll<=now())",[w.worker]);
    if(!lock.rowCount)return res.json({});
+   const revision=dynamic.revision();
    let task,tasks;
    const batch=mobile&&b.batch===true;
    if(w.roles.includes('dynamic')){
@@ -126,8 +127,10 @@ router.post('/:action',async(req,res)=>{
     // No DB connection or task lease held while the shop is idle.
     const controller=new AbortController();
     res.once('close',()=>controller.abort());
-    await dynamic.waitForWork(10000,controller.signal);
+    await dynamic.waitForWork(10000,controller.signal,revision);
     if(controller.signal.aborted)return;
+    // A fast wake must not run into this poll's own two-second throttle.
+    if(batch)await pool.query("UPDATE gm_shop_translator SET next_poll=NULL WHERE worker=$1 AND state='idle'",[w.worker]);
     // The next request revalidates the device and current business owner.
     return res.json({waited:true});
    }
@@ -139,10 +142,7 @@ router.post('/:action',async(req,res)=>{
     rows.some(r=>!r||!/^\d{1,18}$/.test(String(r.id))||typeof r.token!=='string'||r.token!==rows[0].token||
      typeof r.text!=='string'||!r.text.trim()||r.text.length>require('../services/product/detail_i18n').maxTranslation))
     return fail(400,'번역 묶음을 확인하세요.');
-   let n=0;
-   for(const {id,token,text} of rows){
-    if((await dynamic.settle(pool,{workerId:w.worker,id,token,text})).completed)n++;
-   }
+   const n=await dynamic.settleCatalog(pool,w.worker,rows);
    if(!n)return fail(409,'작업 배정이 만료되었습니다.');
    await pool.query(`UPDATE gm_shop_translator SET seen=now(),state='idle',saved=saved+$2,
     dynamic_saved=dynamic_saved+$2,last_save=now(),next_poll=NULL WHERE worker=$1`,[w.worker,n]);

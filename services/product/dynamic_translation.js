@@ -3,7 +3,7 @@ const optionTextSql=require('./i18n_option_text');
 
 
 const { randomUUID } = require('node:crypto');
-const { LANGS, norm, origin, resolveOption } = require('./i18n_source_sync');
+const { LANGS, norm, origin, sourceChanged, resolveOption } = require('./i18n_source_sync');
 const { save } = require('./i18n_upload');
 
 const primary = new Set(['en','uz','ne','km','mn','my','kk','si','lo']);
@@ -12,11 +12,14 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 let cleanupAfter=0;
 const waiters=new Set();
 
+let workRevision=0;
 function wakeWorkers(){
+  workRevision++;
   for(const wake of waiters)wake();
 }
 
-function waitForWork(ms,signal){
+function waitForWork(ms,signal,since=workRevision){
+  if(since!==workRevision)return Promise.resolve();
   if(signal?.aborted)return Promise.resolve();
   return new Promise(resolve=>{
     const timer=setTimeout(wake,ms);
@@ -303,16 +306,23 @@ async function claimOnce(pool, body, catalogOnly=false) {
       byId.get(key).push(row);
     }
   }
+  const cached=[];
   for (const job of jobs) {
     const known=products.length>1&&job.type==='PRODUCT'&&job.mall_code==='CPKR'
       ?storedValue(job,byId.get(job.code)||[]):await stored(pool,job);
-    if(known.text||known.obsolete||job.pivot_state==='failed'){
+    if(batch&&known.text&&known.text.length<=10000&&job.type==='PRODUCT'){
+      cached.push({id:job.id,result:known.text});
+    }else if(known.text||known.obsolete||job.pivot_state==='failed'){
       await settle(pool,{workerId,token,id:job.id,internal:true,
         text:known.text,error:known.text?'':known.obsolete?'SOURCE_CHANGED':'PIVOT_FAILED'});
     }else{
       tasks.push({id:job.id,token,lang:job.lang,sourceLang:job.pivot?'en':known.source,text:job.pivot?job.pivot_text:job.source_text});
     }
   }
+  if(cached.length)await pool.query(`UPDATE gm_dynamic_translation_job j SET state='done',result=x.result,updated_at=now()
+    FROM jsonb_to_recordset($1::jsonb) x(id bigint,result text)
+    WHERE j.id=x.id AND j.worker_id=$2 AND j.lease_token=$3 AND j.state='leased' AND j.lease_until>now()`,
+    [JSON.stringify(cached),workerId,token]);
   return {tasks};
 }
 
@@ -328,6 +338,98 @@ async function claim(pool,body,signal){
     await waitForWork(1000,signal);
   }
   return {tasks:[]};
+}
+
+/* Mobile title batches use one transaction. Other types and exceptional
+ * original-language changes retain the individual settlement path. */
+async function settleCatalog(pool,workerId,rows){
+  const token=rows[0].token, pending=new Map(rows.map(r=>[String(r.id),r]));
+  let completed=0;
+  if(rows.length>1){
+    const db=await pool.connect();
+    try{
+      await db.query('BEGIN');
+      const {rows:jobs}=await db.query(`SELECT id,code,lang,source_text FROM gm_dynamic_translation_job
+        WHERE worker_id=$1 AND lease_token=$2 AND id=ANY($3::bigint[])
+          AND state='leased' AND lease_until>now() AND type='PRODUCT' AND mall_code='CPKR'
+        ORDER BY id FOR UPDATE`,[workerId,token,[...pending.keys()]]);
+      const lang=jobs[0]?.lang;
+      const unique=new Set();
+      const candidates=jobs.filter(j=>{
+        const text=norm(pending.get(String(j.id)).text);
+        if(j.lang!==lang||!LANGS.includes(lang)||lang==='ko'||origin(j.source_text)!=='ko'||
+           !text||text.length>10000||text===j.source_text||unique.has(j.code))return false;
+        unique.add(j.code);return true;
+      });
+      if(candidates.length){
+        const {rows:products}=await db.query(`SELECT product_id,product_name FROM public.gm_product
+          WHERE mall_code='CPKR' AND product_id=ANY($1::text[]) ORDER BY product_id FOR SHARE`,[[...unique]]);
+        const originals=new Map();
+        for(const p of products){
+          const code=String(p.product_id);
+          originals.set(code,originals.has(code)?null:norm(p.product_name));
+        }
+        const valid=candidates.filter(j=>originals.get(j.code)===j.source_text);
+        if(valid.length){
+          const keys=valid.map(j=>j.code);
+          await db.query(`SELECT pg_advisory_xact_lock(hashtext('gm_product_translation:CPKR'),hashtext(code))
+            FROM (SELECT unnest($1::text[]) code ORDER BY code) ordered`,[keys]);
+          const {rows:existing}=await db.query(`SELECT * FROM public.gm_product_translation
+            WHERE mall_code='CPKR' AND product_id=ANY($1::text[]) ORDER BY product_id FOR UPDATE`,[keys]);
+          const prior=new Map(existing.map(t=>[String(t.product_id),t]));
+          const updates=[],done=[];
+          for(const j of valid){
+            const row=prior.get(j.code);
+            if(row&&sourceChanged(row,j.source_text,'ko'))continue;
+            const known=storedValue(j,[{original:j.source_text,translated:row}]);
+            if(known.text&&row.translation_engines?.[lang]==='G'){
+              done.push({id:j.id,result:known.text});continue;
+            }
+            if(row?.translation_engines?.[lang]==='G'&&norm(row[lang]))continue;
+            updates.push({code:j.code,original:j.source_text,value:norm(pending.get(String(j.id)).text)});
+          }
+          if(updates.length){
+            // lang is allowlisted above. Never change the completion flag or other languages.
+            const written=await db.query(`INSERT INTO public.gm_product_translation AS t
+              (mall_code,product_id,ko,"${lang}",translation_source,translation_engines)
+              SELECT 'CPKR',code,original,value,jsonb_build_object('${lang}','ON','__original_${lang}',original),
+                jsonb_build_object('${lang}','G')
+              FROM jsonb_to_recordset($1::jsonb) x(code text,original text,value text)
+              ON CONFLICT(mall_code,product_id) DO UPDATE SET "${lang}"=excluded."${lang}",
+                translation_source=coalesce(t.translation_source,'{}'::jsonb)||excluded.translation_source,
+                translation_engines=coalesce(t.translation_engines,'{}'::jsonb)||excluded.translation_engines
+              RETURNING *`,[JSON.stringify(updates)]);
+            const byCode=new Map(valid.map(j=>[j.code,j]));
+            for(const row of written.rows){
+              const j=byCode.get(String(row.product_id));
+              const result=storedValue(j,[{original:j.source_text,translated:row}]).text;
+              if(!result)throw Error('TRANSLATION_NOT_STORED');
+              done.push({id:j.id,result});
+            }
+          }
+          if(done.length){
+            const settled=await db.query(`UPDATE gm_dynamic_translation_job j SET state='done',result=x.result,updated_at=now()
+              FROM jsonb_to_recordset($1::jsonb) x(id bigint,result text)
+              WHERE j.id=x.id AND j.worker_id=$2 AND j.lease_token=$3 AND j.state='leased' AND j.lease_until>now()
+              RETURNING j.id`,[JSON.stringify(done),workerId,token]);
+            if(settled.rows.length!==done.length)throw Error('LEASE_CHANGED');
+            completed=done.length;
+            for(const j of done)pending.delete(String(j.id));
+          }
+        }
+      }
+      await db.query('COMMIT');
+    }catch(err){
+      await db.query('ROLLBACK');
+      console.warn('[dynamic] title batch fallback',err.code||'validation');
+      completed=0;
+      for(const r of rows)pending.set(String(r.id),r);
+    }finally{db.release();}
+  }
+  for(const {id,token,text} of pending.values()){
+    if((await settle(pool,{workerId,id,token,text})).completed)completed++;
+  }
+  return completed;
 }
 
 async function settle(pool, body) {
@@ -380,8 +482,8 @@ async function settle(pool, body) {
   finally{client.release();}
 }
 
-module.exports={enqueueDetail,waitForWork,keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
-  catalogCapacity,
+module.exports={revision:()=>workRevision,enqueueDetail,waitForWork,keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
+  catalogCapacity,settleCatalog,
   claimCatalog:(pool,workerId,batch=false)=>claimOnce(pool,{workerId,count:batch?catalogCapacity:1},true),
   heartbeat:(pool,body)=>maintainWorker(pool,body),
   release:(pool,body)=>maintainWorker(pool,body,true)};
