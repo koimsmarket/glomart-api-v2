@@ -175,6 +175,7 @@ router.post('/:action',async(req,res)=>{
     const wait=catalog.watch(s.shop);
     const response=await catalog.claim(db,s.shop,browserHash);
     await db.query('COMMIT');db.release();db=null;
+    if(response.task)catalog.warmSearch(pool,response.task);
     if(!response.task&&b.wait===true){
      await wait(res);
      if(res.destroyed)return;

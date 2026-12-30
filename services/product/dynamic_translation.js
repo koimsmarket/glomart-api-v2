@@ -163,6 +163,9 @@ async function stored(pool, job) {
     FROM public.${sourceTable} s LEFT JOIN public.${translationTable} t
        ON t.mall_code=s.mall_code AND t.${translationKey}=$3
     WHERE s.mall_code=$1 AND s.${sourceKey}=$2 LIMIT 2`,[job.mall_code,job.code,translationCode]);
+  return storedValue(job,rows);
+}
+function storedValue(job,rows){
   const source=origin(job.source_text);
   if(rows.length!==1 || !source || source===job.lang || norm(rows[0].original)!==job.source_text)return {obsolete:true};
   const row=rows[0].translated;
@@ -286,8 +289,23 @@ async function claimOnce(pool, body, catalogOnly=false) {
   }catch(error){await client.query('ROLLBACK');throw error;}
   finally{client.release();}
   const tasks=[];
+  // One snapshot for title lookups only. Settle still checks each live source under its lease.
+  const products=batch?jobs.filter(j=>j.type==='PRODUCT'&&j.mall_code==='CPKR'):[];
+  const byId=new Map();
+  if(products.length>1){
+    const {rows}=await pool.query(`SELECT s.product_id,s.product_name AS original,to_jsonb(t) AS translated
+      FROM public.gm_product s LEFT JOIN public.gm_product_translation t
+       ON t.mall_code=s.mall_code AND t.product_id=s.product_id
+      WHERE s.mall_code='CPKR' AND s.product_id=ANY($1::text[])`,[products.map(j=>j.code)]);
+    for(const row of rows){
+      const key=String(row.product_id);
+      if(!byId.has(key))byId.set(key,[]);
+      byId.get(key).push(row);
+    }
+  }
   for (const job of jobs) {
-    const known=await stored(pool,job);
+    const known=products.length>1&&job.type==='PRODUCT'&&job.mall_code==='CPKR'
+      ?storedValue(job,byId.get(job.code)||[]):await stored(pool,job);
     if(known.text||known.obsolete||job.pivot_state==='failed'){
       await settle(pool,{workerId,token,id:job.id,internal:true,
         text:known.text,error:known.text?'':known.obsolete?'SOURCE_CHANGED':'PIVOT_FAILED'});

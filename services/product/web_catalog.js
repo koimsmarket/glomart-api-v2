@@ -7,6 +7,17 @@ const slotsApi='/api/gpay/operators/catalog-coverage';
 let cached,flight;
 // Notifications carry no job data. The next claim rechecks the session and jurisdiction.
 const listeners=new Map();
+const warming=new Map();
+function warmSearch(pool,task){
+ if(task?.kind!=='search'||pool.waitingCount||warming.size>=8||warming.has(task.id))return;
+ const cache=new Map();
+ warming.set(task.id,cache);
+ setTimeout(()=>{if(warming.get(task.id)===cache)warming.delete(task.id);},45000).unref();
+ const lookup=require('../category').findCpSelectedCodeForKeyword(pool,task.keyword);
+ cache.set(task.keyword,lookup);
+ lookup.catch(()=>cache.delete(task.keyword));
+ require('../glomart_code').getContext(pool).catch(()=>{});
+}
 let revision=0;
 function signal(key){
  for(const wake of [...(listeners.get(key)||[])])wake();
@@ -147,7 +158,8 @@ async function finish(pool,job,b){
  const {upsertProduct}=require('./upsert');
  const batch=b.error?[]:prepare(job.task,b);
  let saved=0;
- const webCategoryCache=new Map(),busy=new Set(),pending=[];
+ const webCategoryCache=warming.get(job.id)||new Map(),busy=new Set(),pending=[];
+ warming.delete(job.id);
  const {lang}=job.task;
  async function submit(){
   if(!pending.length)return;
@@ -207,4 +219,4 @@ async function accept(db,shop,device,b){
   RETURNING id,task,ticket`,[b.id,b.ticket,device,shop]);
  check(job,'작업이 만료되었습니다.',409);return job;
 }
-module.exports={verification,request,eligible,safeLink,prepare,claim,accept,finish,watch};
+module.exports={verification,request,eligible,safeLink,prepare,claim,accept,finish,watch,warmSearch};
