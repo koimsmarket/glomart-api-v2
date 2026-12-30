@@ -137,10 +137,11 @@ router.post('/:action',async(req,res)=>{
    return res.json(await require('../services/dispatch_push').probe(pool,s.id));
   }
   if(action==='returnPolicy'){
-   const {rows}=await pool.query("SELECT config_value FROM gm_runtime_config WHERE config_key='dispatch_return_seconds' AND enabled");
-   const raw=rows[0]?.config_value;
+   const {rows}=await pool.query("SELECT config_key,config_value FROM gm_runtime_config WHERE config_key IN ('dispatch_return_seconds','dispatch_execution_mode') AND enabled");
+   const raw=rows.find(x=>x.config_key==='dispatch_return_seconds')?.config_value;
+   const dispatchMode=rows.some(x=>x.config_key==='dispatch_execution_mode'&&x.config_value==='background')?'background':'foreground';
    const seconds=/^(0|[1-9]\d{0,3})$/.test(raw)&&Number(raw)<=3600?Number(raw):60;
-   return res.json({ok:true,seconds});
+   return res.json({ok:true,seconds,dispatchMode});
   }
   if(action==='identity')return res.json({ok:true,id:s.id,hq:false,operator:true});
   db=await pool.connect();

@@ -59,6 +59,12 @@ test('dispatch HTTP session, same origin, legacy protection, revocation and logo
  await pg.exec('CREATE TABLE gm_runtime_config(config_key text PRIMARY KEY,config_value text,enabled boolean)');
  const seconds=async()=> (await (await post('returnPolicy')).json()).seconds;
  assert.equal(await seconds(),60);
+ const mode=async()=> (await (await post('returnPolicy')).json()).dispatchMode;
+ assert.equal(await mode(),'foreground');
+ await pg.exec("INSERT INTO gm_runtime_config VALUES ('dispatch_execution_mode','background',true)");
+ assert.equal(await mode(),'background');
+ await pg.exec("UPDATE gm_runtime_config SET enabled=false WHERE config_key='dispatch_execution_mode'");
+ assert.equal(await mode(),'foreground');
  await pg.exec("INSERT INTO gm_runtime_config VALUES ('dispatch_return_seconds','0',true)");
  assert.equal(await seconds(),0);
  await pg.exec("UPDATE gm_runtime_config SET config_value='90'");
