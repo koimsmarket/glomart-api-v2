@@ -374,6 +374,8 @@ async function upsertProduct(pool, raw, parent={}){
     console.error('[GM_PRODUCT_UPSERT_SQL_ERROR]', Object.assign({ uid:id.uid, mall_code:id.mallCode, pi:id.pi, product_name:productName, vals_len:vals.length, columns:productColumns.length }, compactError(e)));
     throw e;
   }
+  // The name and source reset have committed. Start translation alongside option processing.
+  if(typeof parent.onCatalogTitle==='function')parent.onCatalogTitle(r.rows[0]);
   if(sourceUnitPriceSeen){
     try{
       // A source field was actually present in this response. Non-empty refreshes it; explicit blank clears stale source text.

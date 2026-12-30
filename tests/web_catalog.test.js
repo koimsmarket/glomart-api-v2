@@ -31,7 +31,9 @@ test('request dedup, jurisdiction, lease ownership, retry and status',async t=>{
  const f=global.fetch;global.fetch=async()=>({ok:true,json:async()=>({slots})});t.after(()=>{global.fetch=f;return pg.close()});
  await pg.exec(require('fs').readFileSync(require.resolve('../migrations/221_web_catalog.sql'),'utf8'));
  const b={kind:'search',keyword:'감자',region:'busan',lang:'ko'};
+ const wake=require('../services/product/web_catalog').watch('AG000003')();
  const first=await request(pg,b);
+ await wake;
  a.equal((await request(pg,b)).id,first.id);
  a.equal((await claim(pg,'AG000002','wrong')).task,null);
  const {task}=await claim(pg,'AG000003','right');
@@ -51,6 +53,8 @@ test('request dedup, jurisdiction, lease ownership, retry and status',async t=>{
  const second=(await claim(pg,'AG000003','next')).task;
  await a.rejects(accept(pg,'AG000003','right',{...task,op:'finish'}));
  await accept(pg,'AG000003','next',{...second,op:'finish'});
+ a.equal((await request(pg,{op:'status',id:first.id})).state,'leased');
+ await pg.exec("UPDATE gm_web_catalog SET result=NULL WHERE state='saving'");
  a.equal((await request(pg,{op:'status',id:first.id})).state,'saving');
  await pg.exec("CREATE TABLE gm_product(product_id text,product_url text,pi_ii_vi text,mall_code text);CREATE TABLE gm_product_option(LIKE gm_product);CREATE TABLE gm_cpkr_detail_content(product_id text,page_url text,updated_at timestamptz,content_json jsonb)");
  await pg.query("INSERT INTO gm_product VALUES ('12345678',$1,$2,'CPKR')",[url,key]);

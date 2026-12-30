@@ -172,8 +172,15 @@ router.post('/:action',async(req,res)=>{
    check(req.get('host')==='biz.glomart.kr'&&g.shop===s.shop&&!policy?.paused&&String(g.changed_at)===actor.version);
    const catalog=require('../../services/product/web_catalog');
    if(b.op==='claim'){
+    const wait=catalog.watch(s.shop);
     const response=await catalog.claim(db,s.shop,browserHash);
-    await db.query('COMMIT');return res.json(response);
+    await db.query('COMMIT');db.release();db=null;
+    if(!response.task&&b.wait===true){
+     await wait(res);
+     if(res.destroyed)return;
+     return res.json({waited:true});
+    }
+    return res.json(response);
    }
    if(b.op==='verification'){
     const response=await catalog.verification(db,s.shop,browserHash,b);

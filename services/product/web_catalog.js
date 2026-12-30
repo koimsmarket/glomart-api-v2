@@ -5,6 +5,29 @@ const {check,one}=require('../business_devices');
 const HQ='AG000001';
 const slotsApi='/api/gpay/operators/catalog-coverage';
 let cached,flight;
+// Notifications carry no job data. The next claim rechecks the session and jurisdiction.
+const listeners=new Map();
+let revision=0;
+function signal(key){
+ for(const wake of [...(listeners.get(key)||[])])wake();
+}
+function listen(key,ms,res){
+ return new Promise(resolve=>{
+  const bucket=listeners.get(key)||new Set();
+  function wake(){
+   clearTimeout(timer);res?.off('close',wake);
+   bucket.delete(wake);if(!bucket.size)listeners.delete(key);
+   resolve();
+  }
+  const timer=setTimeout(wake,ms);
+  listeners.set(key,bucket);bucket.add(wake);res?.once('close',wake);
+  if(res?.destroyed)wake();
+ });
+}
+function watch(shop){
+ const start=revision;
+ return res=>start===revision?listen('shop:'+shop,5000,res):Promise.resolve();
+}
 async function coverage(){
  if(cached&&cached.until>Date.now())return cached.rows;
  if(!flight)flight=(async()=>{
@@ -50,7 +73,14 @@ async function detail(pool,b){
 async function request(pool,b){
  if(b.op==='status'){
   check(typeof b.id==='string'&&/^[a-f0-9-]{36}$/.test(b.id),'요청 확인 필요',400);
-  return await one(pool,'SELECT state,result FROM gm_web_catalog WHERE id=$1 AND expires>now()',[b.id])||{state:'expired'};
+  const read=()=>one(pool,'SELECT state,result FROM gm_web_catalog WHERE id=$1 AND expires>now()',[b.id]);
+  let row=await read();
+  if(row?.state==='saving'&&row.result?.starting){
+   await listen('first:'+b.id,1500);
+   row=await read();
+   if(row?.state==='saving'&&row.result?.starting)return {state:'leased'};
+  }
+  return row||{state:'expired'};
  }
  const rows=await coverage();
  if(b.op==='regions')return {linkPolicy:'search-original-v2',verificationHold:true,regions:rows.filter(r=>r.region).map(({market,country,region,name})=>({market,country,region,name}))};
@@ -72,6 +102,7 @@ async function request(pool,b){
  const row=await one(pool,`INSERT INTO gm_web_catalog(id,fingerprint,task,shops)
   VALUES($1,$2,$3,$4) ON CONFLICT(fingerprint) DO UPDATE SET fingerprint=excluded.fingerprint
   RETURNING id,state,result`,[id,fp,task,shops]);
+ if(row.state==='waiting'){revision++;for(const shop of shops)signal('shop:'+shop);}
  return row;
 }
 async function claim(db,shop,device){
@@ -124,6 +155,12 @@ async function finish(pool,job,b){
   try{await require('./dynamic_translation').request(pool,{lang,reason:'offline',searchId:'gm-server-display',items});}
   catch(e){console.warn('[catalog] translation deferred',e.code||'failed');}
  }
+ const translations=[];
+ function onTitle(row){
+  if(!lang||lang==='ko'||!row?.product_id||!/[가-힣]/.test(row.product_name)||row.product_name.length>4000)return;
+  pending.push({type:'PRODUCT',code:String(row.product_id),source_text:row.product_name});
+  if(pending.length>=(translations.length?12:3))translations.push(submit());
+ }
  async function save(lane){
   while(batch.length){
    if(lane>0&&pool.waitingCount)return;
@@ -132,13 +169,12 @@ async function finish(pool,job,b){
    const [item]=batch.splice(at,1);
    busy.add(item.productId);
    try{
-    const r=await upsertProduct(pool,item,{mall_code:'CPKR',keyword:job.task.keyword||'',webCategoryCache});
+    const r=await upsertProduct(pool,item,{mall_code:'CPKR',keyword:job.task.keyword||'',webCategoryCache,onCatalogTitle:onTitle});
     if(r.ok){
      saved++;
-     const row=r.item;
-     if(lang&&lang!=='ko'&&row?.product_id&&/[가-힣]/.test(row.product_name)&&row.product_name.length<=4000){
-      pending.push({type:'PRODUCT',code:String(row.product_id),source_text:row.product_name});
-      if(pending.length>=8)await submit();
+     if(saved===1&&job.task.kind==='search'){
+      await pool.query("UPDATE gm_web_catalog SET result=NULL WHERE id=$1 AND ticket=$2 AND state='saving'",[job.id,job.ticket]);
+      signal('first:'+job.id);
      }
     }
    }
@@ -148,7 +184,7 @@ async function finish(pool,job,b){
  }
  const free=(pool.options?.max??10)-(pool.totalCount||0)+(pool.idleCount||0);
  await Promise.all(Array.from({length:Math.max(1,Math.min(5,free-4,batch.length))},(_,i)=>save(i)));
- await submit();
+ await Promise.all([...translations,submit()]);
  const result={saved,error:saved?'':b.error?'SUPPLIER':'NO_VALID_PRODUCT'};
  await pool.query(`UPDATE gm_web_catalog SET state=$3,result=$4,expires=now()+CASE WHEN $3='done' THEN interval '24 hours' ELSE interval '2 minutes' END
    WHERE id=$1 AND ticket=$2 AND state='saving'`,[job.id,job.ticket,saved?'done':'failed',result]);
@@ -166,9 +202,9 @@ async function verification(db,shop,device,b){
 }
 async function accept(db,shop,device,b){
  check(b.op==='finish'&&[b.ticket,b.id].every(x=>typeof x==='string'&&/^[a-f0-9-]{36}$/.test(x)));
- const job=await one(db,`UPDATE gm_web_catalog SET state='saving',result=NULL,expires=now()+interval '3 minutes'
+ const job=await one(db,`UPDATE gm_web_catalog SET state='saving',result=CASE WHEN task->>'kind'='search' THEN '{"starting":true}'::jsonb END,expires=now()+interval '3 minutes'
   WHERE id=$1 AND ticket=$2 AND worker=$3 AND shop=$4 AND state='leased' AND lease_until>now()
   RETURNING id,task,ticket`,[b.id,b.ticket,device,shop]);
  check(job,'작업이 만료되었습니다.',409);return job;
 }
-module.exports={verification,request,eligible,safeLink,prepare,claim,accept,finish};
+module.exports={verification,request,eligible,safeLink,prepare,claim,accept,finish,watch};

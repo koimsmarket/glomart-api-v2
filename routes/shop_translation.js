@@ -157,9 +157,10 @@ router.post('/:action',async(req,res)=>{
    }
    if(n==null)return fail(409,'작업 배정이 만료되었습니다.');
    await pool.query(`UPDATE gm_shop_translator SET seen=now(),state='idle',saved=saved+$2,
+    next_poll=CASE WHEN $4 THEN NULL ELSE next_poll END,
     last_save=CASE WHEN $2::bigint>0 THEN now() ELSE last_save END,
     fill_saved=fill_saved+CASE WHEN $3='fill' THEN $2::bigint ELSE 0 END,
-    dynamic_saved=dynamic_saved+CASE WHEN $3='dynamic' THEN $2::bigint ELSE 0 END WHERE worker=$1`,[w.worker,n,b.kind]);
+    dynamic_saved=dynamic_saved+CASE WHEN $3='dynamic' THEN $2::bigint ELSE 0 END WHERE worker=$1`,[w.worker,n,b.kind,mobile&&w.roles.includes('dynamic')]);
    return res.json({saved:n});
   }
   return fail(400,'요청을 확인하세요.');
