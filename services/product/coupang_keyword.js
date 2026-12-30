@@ -14,6 +14,11 @@ async function korean(pool,input){
  const ko=[result.main_keyword_ko,result.keyword_ko,seed].find(v=>v&&/[가-힣]/.test(v));
  return ko&&ko.length<=90&&!/[<>\x00-\x1f]|https?:\/\//i.test(ko)?ko:'';
 }
+// Outbound Coupang queries only. Pass decoded text once. Spaces become +
+// and literal + becomes %2B. Never reserialize an original supplier URL.
+function formQuery(fields){
+ return new URLSearchParams(fields).toString();
+}
 async function detailLink(pool,raw){
  if(!raw)return '';
  const u=new URL(raw),q=u.searchParams.get('q')||'';
@@ -21,6 +26,6 @@ async function detailLink(pool,raw){
  const ko=await korean(pool,q);
  if(!ko||u.searchParams.getAll('q').length!==1)return '';
  // Only adjust the outgoing query. Do not reserialize other supplier parameters.
- return raw.replace(/([?&]q=)[^&#]*/,(_,prefix)=>prefix+encodeURIComponent(ko));
+ return raw.replace(/([?&])q=[^&#]*/,(_,separator)=>separator+formQuery({q:ko}));
 }
-module.exports={english,korean,detailLink};
+module.exports={english,korean,detailLink,formQuery};

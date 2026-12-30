@@ -112,9 +112,9 @@ function fallbackSearchUrl(pid,opt,title){
   const crypto=require('node:crypto');
   const searchId='676d7236'+crypto.randomBytes(4).toString('hex');
   const rank=crypto.randomInt(1,61);
-  return 'https://www.coupang.com/vp/products/'+pid+'?'+new URLSearchParams({
+  return 'https://www.coupang.com/vp/products/'+pid+'?'+require('./product/coupang_keyword').formQuery({
     itemId:iid,vendorItemId:vid,q,searchId,sourceType:'search',rank,itemsCount:60,searchRank:rank
-  }).toString().replace(/\+/g,'%20');
+  });
 }
 function rankDetailUrl(args){
   args=args||{};

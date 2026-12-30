@@ -2,6 +2,7 @@
 const {randomUUID,createHash}=require('crypto');
 const {rankDetailUrl,isGeneratedSearch}=require('../GM_SEARCH_RANKER');
 const {check,one}=require('../business_devices');
+const {formQuery}=require('./coupang_keyword');
 const HQ='AG000001';
 const slotsApi='/api/gpay/operators/catalog-coverage';
 let cached,flight;
@@ -105,7 +106,7 @@ async function request(pool,b){
   check(keyword&&keyword.length<=90&&!/[<>\x00-\x1f]|https?:\/\//i.test(keyword),'검색어 확인 필요',400);
   keyword=await require('./coupang_keyword').korean(pool,keyword);
   check(keyword,'한국어 검색어 확인 필요',400);
-  task={kind:'search',keyword,lang:b.lang,url:'https://www.coupang.com/np/search?q='+encodeURIComponent(keyword)+'&channel=user'};
+  task={kind:'search',keyword,lang:b.lang,url:'https://www.coupang.com/np/search?'+formQuery({q:keyword,channel:'user'})};
  }else task=await detail(pool,b);
  if(task.cached)return {state:'done',result:{cached:true}};
  const fp=createHash('sha256').update(JSON.stringify([task.kind,task.key||task.keyword.toLowerCase(),shops])).digest('hex');
