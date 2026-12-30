@@ -29,6 +29,10 @@
     guppy.className='builder-primary-btn';guppy.href='/builder/guppy_translation.html';
     guppy.textContent='Guppy 회원별 번역 ↗';guppy.target='_blank';guppy.rel='noopener';
     p.appendChild(guppy);
+    const dispatch=guppy.cloneNode(false);
+    dispatch.href='/builder/dispatch_modes.html';
+    dispatch.textContent='샵별 발주 방식 ↗';
+    p.appendChild(dispatch);
     const evidence=document.createElement('a');
     evidence.className='builder-primary-btn';
     evidence.href='/builder/external_evidence.html';

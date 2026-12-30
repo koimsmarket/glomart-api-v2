@@ -65,19 +65,6 @@ window.saveWebAndroid=async function(){
   }catch(e){status.textContent='저장 실패 · '+e.message;}
   finally{field.disabled=mode.disabled=save.disabled=false;promo.disabled=mode.value==='off';}
 };
-window.saveDispatchMode=async function(){
-  const input=document.getElementById('dispatchMode'),btn=document.getElementById('dispatchModeSave'),out=document.getElementById('dispatchModeStatus');
-  if(btn.disabled)return;
-  btn.disabled=input.disabled=true;
-  try{
-    const password=await window.GMBuilderAskAdminPassword();if(!password)return;
-    const body={config_key:'dispatch_execution_mode',config_value:input.value,value_type:'STRING',category:'SYSTEM',mode:'FIXED',enabled:true,description:'사업자 앱 발주 실행 방식'};
-    const r=await fetch(API+'/api/gm/builder/config',{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':password},body:JSON.stringify(body)});
-    if(!r.ok||!(await r.json()).ok)throw Error();
-    out.textContent='저장 완료 · 다음 발주 접수부터 적용';
-  }catch{out.textContent='저장하지 못했습니다. 관리자 인증과 연결을 확인하세요.';}
-  finally{btn.disabled=input.disabled=false;}
-};
 window.saveDispatchReturn=async function(){
   const input=document.getElementById('dispatchReturnSeconds'),btn=document.getElementById('dispatchReturnSave'),out=document.getElementById('dispatchReturnStatus');
   if(btn.disabled||!input.reportValidity())return;
@@ -97,11 +84,6 @@ async function loadRuntimeConfig(){
   try{
     const r=await fetch(`${API}/api/gm/builder/config?t=${Date.now()}`,{cache:'no-store'});const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||`HTTP ${r.status}`);
     const items=j.items||[];paintRuntimeSummary(items);paintGplayerFeatures(items);paintTranslationEnginePolicy(items,tb);
-    const execution=document.getElementById('dispatchMode');
-    if(execution){
-      execution.value=items.some(r=>r.enabled&&r.config_key==='dispatch_execution_mode'&&r.config_value==='background')?'background':'foreground';
-      execution.disabled=document.getElementById('dispatchModeSave').disabled=false;
-    }
     const seconds=document.getElementById('dispatchReturnSeconds');
     if(seconds){
       seconds.value=items.find(r=>r.config_key==='dispatch_return_seconds')?.config_value??60;

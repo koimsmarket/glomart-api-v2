@@ -5,6 +5,7 @@
 @keyframes ivPulse{50%{opacity:.35}}
 
 .builder-tabs{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0;background:#fff;border-bottom:1px solid #ddd;margin-bottom:14px}
+@media(max-width:900px),(max-height:550px){#builderTabs{position:static;gap:5px;padding:5px 0}#builderTabs .builder-menu-row{gap:5px}#builderTabs :is(.builder-primary-btn,.builder-secondary-btn){font-size:13px;padding:8px}}
 .builder-tabs .tab-spacer{flex:1 1 auto}
 .builder-version{font-size:12px;color:#666;font-weight:700;white-space:nowrap}
 .builder-tab-btn{border:1px solid #bbb;background:#f5f5f5;color:#222;padding:10px 16px;border-radius:9px;font-weight:800;cursor:pointer}
@@ -238,11 +239,6 @@
       <button type="button" class="green" id="gmTimerSave" disabled onclick="saveStorefrontTimers()">저장</button>
       <span class="small" id="gmTimerStatus" role="status"></span>
     </div>
-    <h3>사업자 앱 발주 방식</h3>
-    <label>기본 실행 방식 <select id="dispatchMode" disabled><option value="foreground">포그라운드</option><option value="background">백그라운드</option></select></label>
-    <button type="button" class="green" id="dispatchModeSave" disabled onclick="saveDispatchMode()">저장</button>
-    <span id="dispatchModeStatus" role="status"></span>
-    <div class="small">포그라운드는 사업자 앱에서만 시작합니다. 백그라운드는 다른 앱 사용 중에도 접수하고 잠금 해제 후 삼성 홈 또는 사업자 앱에서 자동으로 시작합니다. 기기별 설정이 우선하며 자동 결제는 하지 않습니다.</div>
     <h3>사업자 앱 자동 복귀</h3>
     <label>홈 화면 대기 시간 <input type="number" id="dispatchReturnSeconds" min="0" max="3600" step="1" required disabled style="width:96px"> 초</label>
     <button type="button" class="green" id="dispatchReturnSave" disabled onclick="saveDispatchReturn()">저장</button>
@@ -565,7 +561,7 @@
 <script src="/builder/GM_MONTHLY_POLICY.js?v=1"></script>
 <script src="/builder/GM_COMMISSION_DRAFT.js?v=169"></script>
 <script src="/builder/translation_parts.js?v=1"></script>
-<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=DISPATCH_MODE_1"></script>
+<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=DISPATCH_MODE_2"></script>
 <script src="/builder/GM_OPTION_DICTIONARY.js?v=157.2"></script>
 <script src="/builder/GM_BUILDER_DEVICE_LANG.js?v=gm_builder_v065"></script>
 <script src="/builder/GM_BUILDER_ASSET_PACK.js?v=gm_category_pc_v003"></script>
@@ -650,5 +646,5 @@
 </script>
 
 <script src="/builder/GM_BUILDER_DETAIL_CONTENT.js?v=gm_detail_builder_v001"></script>
-<script src="/builder/GM_BUILDER_TABS.js?v=208"></script>
+<script src="/builder/GM_BUILDER_TABS.js?v=209"></script>
 </body></html>

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>샵별 발주 방식 · GM Data Builder</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5fa;color:#18314b;font:15px/1.55 system-ui,sans-serif;word-break:keep-all}
+main{max-width:940px;margin:auto;padding:28px 16px}h1{font-size:25px;margin:12px 0 4px}h2{font-size:18px;margin:0}p{margin:5px 0;color:#495e75}a{color:#1556ad}
+section{background:white;padding:20px;border:1px solid #d7e1ef;border-radius:14px;margin:16px 0}
+.row,label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row{justify-content:space-between;margin:10px 0}
+input,button,select{max-width:100%;font:inherit;border:1px solid #a2b6cb;border-radius:7px;background:white;padding:9px;color:inherit}
+input[type=checkbox],input[type=radio]{width:19px;height:19px;accent-color:#135ec0}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}
+#save{background:#135ec0;color:white;border:0;font-weight:700;padding:11px 20px}
+fieldset{border:0;margin:0;padding:0;min-width:0}table{border-collapse:collapse;width:100%;text-align:left;font-size:14px}
+th,td{padding:11px 5px;border-bottom:1px solid #e1e8f1}th{background:#eff5fe}td:first-child{overflow-wrap:anywhere}small{display:block;color:#526883}
+strong,output{color:#1356a1}#notice{font-weight:600}#edits{display:flex;flex-wrap:wrap;gap:10px}
+@media(max-width:600px){main{padding:14px 9px}section{padding:12px}table{font-size:13px}td,th{padding:10px 2px}td:first-child{max-width:125px}td label{gap:2px;flex-wrap:nowrap}input[type=search],#save{width:100%}}
+</style></head><body><main>
+<a href="/gm_data_builder.html">← 메인 빌더</a><h1>샵별 발주 방식</h1>
+<p>샵에서 지정한 방식이 전체 기본값보다 우선하며 해당 샵의 모든 사업자 기기에 적용됩니다.</p>
+<form id="form"><fieldset id="controls" disabled>
+<section><div class="row"><h2>전체 기본값</h2><label><input type="radio" name="base" value="foreground">포그라운드</label><label><input type="radio" name="base" value="background">백그라운드</label></div>
+<p>포그라운드는 사업자 앱에서 준비를 시작합니다. 백그라운드는 다른 앱 사용 중에도 신호를 받고 삼성 홈으로 돌아오면 자동으로 시작합니다.</p>
+<p>화면이 잠겨 있으면 대기합니다. 두 방식 모두 결제를 실행하지 않습니다.</p></section>
+<section><div class="row"><h2>샵 목록 <output id="count"></output></h2><input id="query" type="search" placeholder="샵 코드 또는 담당자 ID" aria-label="샵 검색">
+<select id="size" aria-label="페이지 크기"><option value="100">100개씩</option><option value="300">300개씩</option><option value="500">500개씩</option><option value="1000">1,000개씩</option></select></div>
+<table><thead><tr><th><label><input type="checkbox" id="all">샵 · 담당자</label></th><th>샵 설정</th><th>현재 적용</th></tr></thead><tbody id="list"></tbody></table>
+<div class="row"><button id="prev" type="button">이전</button><span id="page"></span><button id="next" type="button">다음</button></div>
+<h2 id="selected">선택 0개</h2><p>검색하거나 페이지를 바꾸면 선택이 해제됩니다.</p>
+<div id="edits"><label><input type="radio" name="mode" value="inherit">전체 따름</label><label><input type="radio" name="mode" value="foreground">포그라운드</label><label><input type="radio" name="mode" value="background">백그라운드</label></div></section>
+<section><div class="row"><label>관리자 비밀번호<input type="password" id="pw" autocomplete="current-password" required></label><button id="save" disabled>변경 사항 저장</button></div><p id="summary"></p></section>
+</fieldset></form><p id="notice" role="status">불러오는 중입니다.</p></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),form=$('form'),api='/api/gm/builder/dispatch-modes',names={inherit:'전체 따름',foreground:'포그라운드',background:'백그라운드'};
+let data,page=0,visible=[],ids=new Set();
+function mark(){
+ $('selected').textContent='선택 '+ids.size+'개';
+ $('all').checked=!!ids.size&&ids.size===visible.length;
+ $('all').indeterminate=ids.size>0&&!$('all').checked;
+ const change=form.elements.base.value!==data.base,mode=form.elements.mode.value;
+ $('save').disabled=ids.size?!mode:!change;
+ $('summary').textContent=[change?'전체 기본값 → '+names[form.elements.base.value]:'',ids.size?'선택 '+ids.size+'개 → '+(names[mode]||'방식을 선택하세요'):''].filter(Boolean).join(' / ');
+}
+function paint(){
+ const q=$('query').value.trim().toLowerCase(),size=Number($('size').value);
+ const rows=data.shops.filter(r=>(r.shop+' '+r.members).toLowerCase().includes(q));
+ visible=rows.slice(page*size,(page+1)*size);
+ $('count').textContent=rows.length+'개';$('prev').disabled=!page;$('next').disabled=(page+1)*size>=rows.length;
+ $('page').textContent=(page+1)+' / '+Math.max(1,Math.ceil(rows.length/size));
+ $('list').replaceChildren();
+ for(const r of visible){
+  const tr=$('list').insertRow(),cell=tr.insertCell(),label=document.createElement('label'),check=document.createElement('input'),text=document.createElement('span'),small=document.createElement('small');
+  check.type='checkbox';check.checked=ids.has(r.shop);check.onchange=()=>{if(check.checked)ids.add(r.shop);else ids.delete(r.shop);mark()};
+  small.textContent=r.members;text.append(r.shop,small);label.append(check,text);cell.append(label);
+  tr.insertCell().textContent=names[r.mode];tr.insertCell().textContent=names[r.mode==='inherit'?data.base:r.mode];
+ }
+ mark();
+}
+function reset(n){page=n;ids.clear();form.elements.mode.value='';paint()}
+$('prev').onclick=()=>reset(page-1);$('next').onclick=()=>reset(page+1);
+$('query').oninput=$('size').onchange=()=>reset(0);
+$('all').onchange=()=>{ids=new Set($('all').checked?visible.map(r=>r.shop):[]);paint()};
+form.onchange=mark;
+async function load(message){
+ const r=await fetch(api,{cache:'no-store'});if(!r.ok)throw Error();
+ data=await r.json();if(!data.ok)throw Error();form.elements.base.value=data.base;
+ reset(page);$('controls').disabled=false;$('notice').textContent=message;
+}
+form.onsubmit=async e=>{
+ e.preventDefault();if($('save').disabled||$('controls').disabled)return;
+ const body={};if(ids.size){body.ids=[...ids];body.mode=form.elements.mode.value}
+ if(form.elements.base.value!==data.base)body.base=form.elements.base.value;
+ $('controls').disabled=true;$('notice').textContent='저장 중입니다.';
+ let saved=false;
+ try{
+  const request=fetch(api,{method:'POST',headers:{'Content-Type':'application/json','x-gm-builder-admin-password':$('pw').value},body:JSON.stringify(body)});
+  $('pw').value='';const r=await request;if(!r.ok||!(await r.json()).ok)throw Error();
+  saved=true;await load('저장했습니다. 다음 발주 신호부터 적용합니다.');
+ }catch{$('notice').textContent=saved?'저장 완료 후 재조회에 실패했습니다. 페이지를 다시 열어 주세요.':'저장 결과를 확인할 수 없습니다. 관리자 인증과 연결을 확인하세요.';$('controls').disabled=saved}
+ finally{$('pw').value=''}
+};
+load('').catch(()=>$('notice').textContent='샵 목록을 불러오지 못했습니다. 관리자 로그인을 확인하세요.');
+</script></body></html>

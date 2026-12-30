@@ -63,6 +63,10 @@ test('dispatch HTTP session, same origin, legacy protection, revocation and logo
  assert.equal(await mode(),'foreground');
  await pg.exec("INSERT INTO gm_runtime_config VALUES ('dispatch_execution_mode','background',true)");
  assert.equal(await mode(),'background');
+ await pg.exec("INSERT INTO gm_runtime_config VALUES ('dispatch_mode_ag000001','foreground',true),('dispatch_mode_ag000002','background',true)");
+ assert.equal((await (await post('returnPolicy',{shop:'AG000002',dispatchMode:'background'})).json()).dispatchMode,'foreground');
+ await pg.exec("UPDATE gm_runtime_config SET enabled=false WHERE config_key='dispatch_mode_ag000001'");
+ assert.equal(await mode(),'background');
  await pg.exec("UPDATE gm_runtime_config SET enabled=false WHERE config_key='dispatch_execution_mode'");
  assert.equal(await mode(),'foreground');
  await pg.exec("INSERT INTO gm_runtime_config VALUES ('dispatch_return_seconds','0',true)");
