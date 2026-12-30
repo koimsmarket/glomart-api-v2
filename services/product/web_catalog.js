@@ -163,6 +163,13 @@ async function finish(pool,job,b){
  const {lang}=job.task;
  const queued=new Set();
  let timer;
+ const tails=[];
+ const pipeline=job.task.kind==='search'&&lang&&lang!=='ko'&&batch.length>1;
+ const repeated=new Set(),seen=new Set();
+ for(const row of batch){
+  if(seen.has(row.productId))repeated.add(row.productId);
+  seen.add(row.productId);
+ }
  const keyOf=x=>x.code+'|'+x.source_text;
  // The request SQL only accepts titles that match the current CPKR source.
  // Start those immediately, while options, prices and new rows are being saved.
@@ -194,21 +201,28 @@ async function finish(pool,job,b){
   if(queued.has(keyOf(item)))return;
   pending.push(item);
   // No row-count cutoffs. Bound waiting for a slow collector, not each name.
-  if(!timer)timer=setTimeout(()=>{timer=null;translations.push(submit());},700);
+  if(!timer)timer=setTimeout(()=>{timer=null;translations.push(submit());},1800);
  }
  async function save(lane){
-  while(batch.length){
+  while(batch.length||tails.length){
    // Temporary database contention must not permanently reduce this search to one lane.
    if(lane>0&&pool.waitingCount){
     await new Promise(resolve=>setTimeout(resolve,100));
     if(pool.waitingCount)continue;
    }
+   // Prioritize the product rows needed for the first page. Keep one lane
+   // for the full write so initial display does not wait for the last product.
    const at=batch.findIndex(row=>!busy.has(row.productId));
-   if(at<0)return;
-   const [item]=batch.splice(at,1);
+   const tail=tails.length&&(at<0||lane===0)?tails.shift():null;
+   if(!tail&&at<0)return;
+   const item=tail?tail.item:batch.splice(at,1)[0];
    busy.add(item.productId);
    try{
-    const r=await upsertProduct(pool,item,{mall_code:'CPKR',keyword:job.task.keyword||'',webCategoryCache,onCatalogTitle:onTitle});
+    const r=tail?await tail.finish():await upsertProduct(pool,item,{
+     mall_code:'CPKR',keyword:job.task.keyword||'',webCategoryCache,onCatalogTitle:onTitle,
+     deferSearchTail:!!pipeline&&lane>0&&!repeated.has(item.productId)
+    });
+    if(r.finishSearch){tails.push({item,finish:r.finishSearch});continue;}
     if(r.ok){
      saved++;
      if(saved===1&&job.task.kind==='search'){
@@ -222,7 +236,7 @@ async function finish(pool,job,b){
   }
  }
  const free=(pool.options?.max??10)-(pool.totalCount||0)+(pool.idleCount||0);
- await Promise.all(Array.from({length:Math.max(1,Math.min(5,free-4,batch.length))},(_,i)=>save(i)));
+ await Promise.all(Array.from({length:Math.max(1,Math.min(6,free-4,batch.length))},(_,i)=>save(i)));
  clearTimeout(timer);
  await Promise.all([...translations,submit()]);
  const result={saved,error:saved?'':b.error?'SUPPLIER':'NO_VALID_PRODUCT'};

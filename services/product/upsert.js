@@ -376,6 +376,12 @@ async function upsertProduct(pool, raw, parent={}){
   }
   // The name and source reset have committed. Start translation alongside option processing.
   if(typeof parent.onCatalogTitle==='function')parent.onCatalogTitle(r.rows[0]);
+  // Only the web search scheduler may defer the remaining work. No connection
+  // or transaction is held here, and the scheduler drains all jobs before ACK.
+  if(parent.deferSearchTail===true && typeof parent.onCatalogTitle==='function' && p.source==='connector-tab' && !detailIdentityTrusted)
+    return {finishSearch:finishSearch};
+  return finishSearch();
+  async function finishSearch(){
   if(sourceUnitPriceSeen){
     try{
       // A source field was actually present in this response. Non-empty refreshes it; explicit blank clears stale source text.
@@ -497,6 +503,7 @@ async function upsertProduct(pool, raw, parent={}){
     action:(r.rows[0] && r.rows[0].inserted) ? 'inserted' : 'updated',
     item:Object.assign({}, r.rows[0] || {}, { cp_match:cpMatch, category_dynamic, cp_learning, option_count:option_result.confirmed_count ?? (r.rows[0] && r.rows[0].option_count) ?? 0, option_result, detail_patch, detail_stats, unit_result })
   };
+  }
 }
 
 

@@ -82,7 +82,7 @@ test('option mapping is still checked before reuse of locked row',async()=>{
 test('Google 429 stops pending requests across languages',async()=>{
  let calls=0;
  const code=src.slice(src.indexOf('const productPcTranslation='),src.indexOf('async function pcProductRequest'));
- const api=new Function('fetch','productFillLangNames','document','let pcGoogleTranslationHalted=false;const pcProductLanguageRuns=new Map();let pcProductRun;'+code+';return productPcTranslation;')(async()=>{calls++;return {ok:false,status:429}},{},{querySelectorAll:()=>[]});
+ const api=new Function('fetch','productFillLangNames','document','let pcGoogleTranslationHalted=false;const pcProductLanguageRuns=new Map();let pcProductRun,pcGoogleResumeAt;'+src.slice(src.indexOf('function holdGoogleRequests()'),src.indexOf('function readGoogleCooldown()'))+code+';return productPcTranslation;')(async()=>{calls++;return {ok:false,status:429}},{},{querySelectorAll:()=>[]});
  const result=await Promise.allSettled(['en','vi','ja'].map(lang=>api.translate([{text:'현미'}],lang)));
  assert.equal(calls,1);assert(result.every(r=>r.status==='rejected'&&r.reason.status===429));
 });

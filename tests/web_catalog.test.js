@@ -66,9 +66,12 @@ test('known catalog titles start together and new titles wait for commit',async 
  const dynamic=require('../services/product/dynamic_translation'),prior=dynamic.request;
  t.after(()=>{dynamic.request=prior;if(previous)require.cache[path]=previous;else delete require.cache[path];});
  const items=Array.from({length:60},(_,i)=>({productId:String(12345678+i),itemId:'98765432',vendorItemId:'123456789',url:url.replace('12345678',String(12345678+i)),title:'신규 시험 상품 '+i}));
- const batches=[];
+ const batches=[],finished=[];let deferred=0;
  dynamic.request=async(_,b)=>{batches.push(b.items);return {accepted:b.items.slice(0,40)};};
- require.cache[path]={exports:{upsertProduct:async(_,x,p)=>{p.onCatalogTitle({product_id:x.productId,product_name:x.title});return {ok:true};}}};
+ require.cache[path]={exports:{upsertProduct:async(_,x,p)=>{p.onCatalogTitle({product_id:x.productId,product_name:x.title});
+  const finishSearch=async()=>{finished.push(x.productId);return {ok:true};};
+  if(p.deferSearchTail){deferred++;return {finishSearch};}
+  return finishSearch();}}};
  const result=await require('../services/product/web_catalog').finish({query:async()=>({})},{task:{kind:'search',lang:'en'}},{items});
- a.equal(result.ok,true);a.deepEqual(batches.map(b=>b.length),[60,20]);
+ a.equal(result.ok,true);a.ok(deferred>0);a.equal(finished.length,60);a.equal(new Set(finished).size,60);a.deepEqual(batches.map(b=>b.length),[60,20]);
 });
