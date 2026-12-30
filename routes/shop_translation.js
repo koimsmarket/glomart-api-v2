@@ -109,10 +109,11 @@ router.post('/:action',async(req,res)=>{
   if(action==='next'){
    const lock=await pool.query("UPDATE gm_shop_translator SET next_poll=now()+interval '2 seconds' WHERE worker=$1 AND (next_poll IS NULL OR next_poll<=now())",[w.worker]);
    if(!lock.rowCount)return res.json({});
-   let task;
+   let task,tasks;
+   const batch=mobile&&b.batch===true;
    if(w.roles.includes('dynamic')){
-    const t=(await dynamic.claimCatalog(pool,w.worker)).tasks?.[0];
-    if(t)task={kind:'dynamic',...t};
+    tasks=(await dynamic.claimCatalog(pool,w.worker,batch)).tasks?.map(t=>({kind:'dynamic',...t}));
+    task=tasks?.[0];
    }
    const checkedFill=!task&&w.roles.includes('fill')&&!pool.waitingCount&&!pool.__gmSearchPriorityActive;
    if(checkedFill)
@@ -130,7 +131,22 @@ router.post('/:action',async(req,res)=>{
     // The next request revalidates the device and current business owner.
     return res.json({waited:true});
    }
-   return res.json(changed.rowCount?{task}:{});
+   return res.json(changed.rowCount?(batch&&tasks?.length?{tasks}:{task}):{});
+  }
+  if(mobile&&action==='save'&&b.kind==='dynamic'&&w.roles.includes('dynamic')&&Array.isArray(b.results)){
+   const rows=b.results;
+   if(!rows.length||rows.length>30||new Set(rows.map(r=>String(r?.id))).size!==rows.length||
+    rows.some(r=>!r||!/^\d{1,18}$/.test(String(r.id))||typeof r.token!=='string'||r.token!==rows[0].token||
+     typeof r.text!=='string'||!r.text.trim()||r.text.length>require('../services/product/detail_i18n').maxTranslation))
+    return fail(400,'번역 묶음을 확인하세요.');
+   let n=0;
+   for(const {id,token,text} of rows){
+    if((await dynamic.settle(pool,{workerId:w.worker,id,token,text})).completed)n++;
+   }
+   if(!n)return fail(409,'작업 배정이 만료되었습니다.');
+   await pool.query(`UPDATE gm_shop_translator SET seen=now(),state='idle',saved=saved+$2,
+    dynamic_saved=dynamic_saved+$2,last_save=now(),next_poll=NULL WHERE worker=$1`,[w.worker,n]);
+   return res.json({saved:n});
   }
   if(action==='save'&&w.roles.includes(b.kind)&&typeof b.text==='string'&&b.text.trim()&&b.text.length<=require('../services/product/detail_i18n').maxTranslation){
    let n;

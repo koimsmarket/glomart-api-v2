@@ -244,6 +244,7 @@ async function claimOnce(pool, body, catalogOnly=false) {
   const client=await pool.connect();
   let jobs;
   const token=randomUUID();
+  const batch=catalogOnly&&count>1;
   try{
     await client.query('BEGIN');
     await client.query("SELECT pg_advisory_xact_lock(hashtext('gm_dynamic_translation_claim'))");
@@ -270,8 +271,8 @@ async function claimOnce(pool, body, catalogOnly=false) {
       LIMIT (SELECT GREATEST(capacity,0) FROM capacity) FOR UPDATE OF j SKIP LOCKED
     )
     UPDATE gm_dynamic_translation_job j SET state='leased', worker_id=$1, lease_token=$4,
-      lease_until=now()+interval '8 seconds',updated_at=now()
-    FROM picked WHERE j.id=picked.id RETURNING j.*,picked.pivot_text,picked.pivot_state`,[workerId,remaining,maxActive-inFlight.length,token]);
+      lease_until=now()+interval '${batch?45:8} seconds',updated_at=now()
+    FROM picked WHERE j.id=picked.id RETURNING j.*,picked.pivot_text,picked.pivot_state`,[workerId,remaining,(batch&&!process.env.GM_DYNAMIC_MAX_ACTIVE?30:maxActive)-inFlight.length,token]);
     jobs=rows;
     await client.query('COMMIT');
   }catch(error){await client.query('ROLLBACK');throw error;}
@@ -354,6 +355,6 @@ async function settle(pool, body) {
 }
 
 module.exports={enqueueDetail,waitForWork,keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
-  claimCatalog:(pool,workerId)=>claimOnce(pool,{workerId,count:1},true),
+  claimCatalog:(pool,workerId,batch=false)=>claimOnce(pool,{workerId,count:batch?30:1},true),
   heartbeat:(pool,body)=>maintainWorker(pool,body),
   release:(pool,body)=>maintainWorker(pool,body,true)};
