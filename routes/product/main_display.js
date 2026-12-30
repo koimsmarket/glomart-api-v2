@@ -112,4 +112,5 @@ router.post('/api/gm/main/shop',async(req,res)=>{
   return res.json({ok:true,shop:{code,name,photo,revision,canAsk,...(typeof shop.intro==='string'?{intro:shop.intro}:{})}});
  }catch(_){return res.sendStatus(503)}
 });
+router.warmHome=display.warm;
 module.exports=router;
