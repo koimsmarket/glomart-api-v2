@@ -102,7 +102,13 @@ async function upsertProduct(pool, raw, parent={}){
     if((cpFixCode || (Array.isArray(categoryTreeForMatch) && categoryTreeForMatch.length)) && searchKeyword){
       cpSelectedCode = await findCpSelectedCodeForKeywordAndTree(pool, searchKeyword, categoryTreeForMatch);
     }
-    if(!cpSelectedCode) cpSelectedCode = await findCpSelectedCodeForKeyword(pool, searchKeyword);
+    if(!cpSelectedCode){
+      const cache=parent.webCategoryCache;
+      if(cache instanceof Map&&!cpFixCode&&!categoryTreeForMatch?.length){
+        if(!cache.has(searchKeyword))cache.set(searchKeyword,findCpSelectedCodeForKeyword(pool,searchKeyword));
+        try{cpSelectedCode=await cache.get(searchKeyword);}catch(e){cache.delete(searchKeyword);throw e;}
+      }else cpSelectedCode=await findCpSelectedCodeForKeyword(pool,searchKeyword);
+    }
     // 검색어로 카테고리 후보가 잡히지 않으면 상품이 미아가 되지 않도록 검색어를 임시 selected로 보관한다.
     if(!cpSelectedCode && searchKeyword) cpSelectedCode = searchKeyword;
   }

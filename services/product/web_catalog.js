@@ -62,7 +62,7 @@ async function request(pool,b){
  if(b.kind==='search'){
   const keyword=typeof b.keyword==='string'?b.keyword.trim().replace(/\s+/g,' '):'';
   check(keyword&&keyword.length<=90&&!/[<>\x00-\x1f]|https?:\/\//i.test(keyword),'검색어 확인 필요',400);
-  task={kind:'search',keyword,url:'https://www.coupang.com/np/search?q='+encodeURIComponent(keyword)+'&channel=user'};
+  task={kind:'search',keyword,lang:b.lang,url:'https://www.coupang.com/np/search?q='+encodeURIComponent(keyword)+'&channel=user'};
  }else task=await detail(pool,b);
  if(task.cached)return {state:'done',result:{cached:true}};
  const fp=createHash('sha256').update(JSON.stringify([task.kind,task.key||task.keyword.toLowerCase(),shops])).digest('hex');
@@ -116,14 +116,39 @@ async function finish(pool,job,b){
  const {upsertProduct}=require('./upsert');
  const batch=b.error?[]:prepare(job.task,b);
  let saved=0;
- async function save(){
+ const webCategoryCache=new Map(),busy=new Set(),pending=[];
+ const {lang}=job.task;
+ async function submit(){
+  if(!pending.length)return;
+  const items=pending.splice(0);
+  try{await require('./dynamic_translation').request(pool,{lang,reason:'offline',searchId:'gm-server-display',items});}
+  catch(e){console.warn('[catalog] translation deferred',e.code||'failed');}
+ }
+ async function save(lane){
   while(batch.length){
-   const item=batch.shift();
-   try{const r=await upsertProduct(pool,item,{mall_code:'CPKR',keyword:job.task.keyword||''});if(r.ok)saved++;}
+   if(lane>0&&pool.waitingCount)return;
+   const at=batch.findIndex(row=>!busy.has(row.productId));
+   if(at<0)return;
+   const [item]=batch.splice(at,1);
+   busy.add(item.productId);
+   try{
+    const r=await upsertProduct(pool,item,{mall_code:'CPKR',keyword:job.task.keyword||'',webCategoryCache});
+    if(r.ok){
+     saved++;
+     const row=r.item;
+     if(lang&&lang!=='ko'&&saved<=30&&row?.product_id&&/[가-힣]/.test(row.product_name)&&row.product_name.length<=4000){
+      pending.push({type:'PRODUCT',code:String(row.product_id),source_text:row.product_name});
+      if(pending.length>=8)await submit();
+     }
+    }
+   }
    catch(e){console.warn('[catalog] upsert',e.code||'failed');}
+   finally{busy.delete(item.productId);}
   }
  }
- await Promise.all([save(),save()]);
+ const free=(pool.options?.max??10)-(pool.totalCount||0)+(pool.idleCount||0);
+ await Promise.all(Array.from({length:Math.max(1,Math.min(5,free-4,batch.length))},(_,i)=>save(i)));
+ await submit();
  const result={saved,error:saved?'':b.error?'SUPPLIER':'NO_VALID_PRODUCT'};
  await pool.query(`UPDATE gm_web_catalog SET state=$3,result=$4,expires=now()+CASE WHEN $3='done' THEN interval '24 hours' ELSE interval '2 minutes' END
    WHERE id=$1 AND ticket=$2 AND state='saving'`,[job.id,job.ticket,saved?'done':'failed',result]);
