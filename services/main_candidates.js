@@ -19,16 +19,18 @@ function keys(name){
 }
 const fields='product_uid,product_name,normal_price,unit_price_value,unit_base_unit,unit_base_qty,created_at,last_seen_at';
 const active="mall_code='CPKR' AND sale_status='active' AND soldout_yn='N' AND normal_price>0 AND thumb_origin_url LIKE 'https://%' AND last_seen_at IS NOT NULL";
-async function catalog(db){
+async function catalog(db,refresh=false){
  const now=Date.now(),old=cache.get(db);
- if(old&&old.until>now)return old.value;
+ if(!refresh&&old&&old.until>now)return old.value;
  const value=(async()=>{
-  const fresh=(await db.query(`SELECT ${fields} FROM gm_product WHERE ${active} ORDER BY created_at DESC NULLS LAST,last_seen_at DESC,product_uid LIMIT 500`)).rows;
-  const popular=(await db.query(`SELECT ${fields} FROM gm_product WHERE ${active} ORDER BY detail_view_count DESC,order_count DESC,cart_count DESC,search_count DESC,last_seen_at DESC,product_uid LIMIT 140`)).rows;
+  const [{rows:fresh},{rows:popular},indexed]=await Promise.all([
+   db.query(`SELECT ${fields} FROM gm_product WHERE ${active} ORDER BY created_at DESC NULLS LAST,last_seen_at DESC,product_uid LIMIT 500`),
+   db.query(`SELECT ${fields} FROM gm_product WHERE ${active} ORDER BY detail_view_count DESC,order_count DESC,cart_count DESC,search_count DESC,last_seen_at DESC,product_uid LIMIT 140`),
   // Recheck a bounded slice of the live search index without advancing search counters.
-  const indexed=await db.query( `SELECT DISTINCT k.product_uid FROM unnest($1::text[]) AS w(term)
+   db.query( `SELECT DISTINCT k.product_uid FROM unnest($1::text[]) AS w(term)
     CROSS JOIN LATERAL (SELECT product_uid FROM gm_product_keyword_index
-     WHERE keyword=w.term ORDER BY showed_at ASC NULLS FIRST,product_uid LIMIT 8) k`,[Object.keys(feed.matches)]);
+     WHERE keyword=w.term ORDER BY showed_at ASC NULLS FIRST,product_uid LIMIT 8) k`,[Object.keys(feed.matches)])
+  ]);
   const ids=[...new Set([...Object.values(feed.matches).flat(),...indexed.rows.map(r=>r.product_uid)])];
   const matched=(await db.query(`SELECT ${fields} FROM gm_product WHERE ${active} AND product_uid=ANY($1::text[])`,[ids])).rows;
   const pool=new Map();
@@ -39,6 +41,11 @@ async function catalog(db){
   }
   return {pool,fresh:new Set(fresh.map(r=>r.product_uid)),popular:popular.map(r=>r.product_uid)};
  })();
+ if(refresh){
+  const ready=await value;
+  if(cache.get(db)===old)cache.set(db,{value,until:Date.now()+120000});
+  return ready;
+ }
  if(typeof db.connect==='function')cache.set(db,{value,until:now+120000});
  try{return await value;}catch(e){cache.delete(db);throw e;}
 }
@@ -66,16 +73,19 @@ function rank(rows,words,unit){
  return [0,1,2].flatMap(i=>result.map(g=>g[i]).filter(Boolean));
 }
 async function choices(db,ctx,unit){
- const {pool,fresh,popular}=await catalog(db);
  const args=[ctx.shop,ctx.market,ctx.lang];
- const manual=(await db.query(`SELECT DISTINCT ON (section,product_uid) section,product_uid,position,enabled,
+ const [{pool,fresh,popular},{rows:manual},visitRows]=await Promise.all([
+  catalog(db),
+  db.query(`SELECT DISTINCT ON (section,product_uid) section,product_uid,position,enabled,
  (shop<>'')::int*2+(market<>'')::int AS specificity FROM gm_main_display WHERE shop IN ('',$1)
  AND market IN ('',$2) AND starts_at<=now() AND (ends_at IS NULL OR ends_at>now())
- ORDER BY section,product_uid,specificity DESC`,args.slice(0,2))).rows;
- const excluded=new Set(manual.map(x=>x.product_uid));
- const visits=(await db.query(`SELECT product_uid,sum(visit_count) AS visits FROM gm_product_view_monthly
+ ORDER BY section,product_uid,specificity DESC`,args.slice(0,2)),
+  db.query(`SELECT product_uid,sum(visit_count) AS visits FROM gm_product_view_monthly
  WHERE market=$2 AND shop=$1 AND lang=$3 AND period_start >= date_trunc('month',current_date)-interval '1 month'
- GROUP BY product_uid HAVING sum(visit_count)>0 ORDER BY visits DESC,product_uid LIMIT 90`,args)).rows.map(x=>x.product_uid);
+ GROUP BY product_uid HAVING sum(visit_count)>0 ORDER BY visits DESC,product_uid LIMIT 90`,args)
+ ]);
+ const excluded=new Set(manual.map(x=>x.product_uid));
+ const visits=visitRows.rows.map(x=>x.product_uid);
  const words=[...feed.markets[ctx.lang],...basic];
  const available=[...pool.values()].filter(r=>!excluded.has(r.product_uid));
  const recent=available.filter(r=>fresh.has(r.product_uid));
@@ -87,4 +97,15 @@ async function choices(db,ctx,unit){
  append('new',[...visits.filter(id=>fresh.has(id)),...rank(recent,words,unit),...rank(recent,terms,unit).slice(0,70),...[...fresh].slice(0,140)]);
  return picks;
 }
-module.exports={choices,keys,rank};
+// Refresh shared candidate IDs before expiry without blocking shop requests.
+function warm(db){
+ const tick=async()=>{
+  const entry=cache.get(db);
+  if(!entry||entry.until-Date.now()<=30000){
+   try{await catalog(db,!!entry);}catch(e){console.warn('[main catalog]',e.code);}
+  }
+  setTimeout(tick,30000).unref();
+ };
+ setTimeout(tick,3000).unref();
+}
+module.exports={choices,keys,rank,warm};

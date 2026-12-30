@@ -11,23 +11,14 @@ router.post('/api/gm/main/internal/manage',async(req,res)=>{
   res.json({ok:true,items});
  }catch(_){res.status(503).json({ok:false});}
 });
-const cache=new Map();
-async function display(db,input){
- const ctx=main.context(input);
- if(!ctx||ctx.shop)return main.listing(db,input);
- const key=ctx.market+'/'+ctx.lang+(String(input.limit)==='36'?'/36':'/9'),now=Date.now();
- const existing=cache.get(key);
- if(existing&&existing.until>now)return existing.value;
- if(cache.size>=40)cache.delete(cache.keys().next().value);
- const value=main.listing(db,input);
- cache.set(key,{until:now+60000,value});
- try{return await value;}catch(err){cache.delete(key);throw err;}
-}
+const display=require('../../services/main_display_cache')(main);
 for(const [method,path,action] of [['get','boost',merchandising.boosts],['get','display',display],['post','search-exposure',main.impressions],['post','search-detail',main.record]]){
  router[method]('/api/gm/main/'+path,async(req,res)=>{
   res.set('Cache-Control',method==='get'?'private, max-age=0':'no-store');
   try{
+   const started=Date.now();
    const data=await action(req.app.locals.db||req.app.locals.pool,method==='get'?req.query:req.body||{});
+   if(path==='display')res.set('Server-Timing','catalog;dur='+(Date.now()-started));
    if(!data)return res.status(400).json({ok:false});
    res.json({ok:true,...data});
   }catch(e){
