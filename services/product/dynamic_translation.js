@@ -221,9 +221,11 @@ function settleKeyword(body){
   finishKeyword(job,valid?ko:'');
   return {completed:valid};
 }
+// Each nonempty mobile line needs "[1001] " plus a newline between rows.
+const catalogBudget=4000, catalogCapacity=Math.floor((catalogBudget+1)/9);
 async function claimOnce(pool, body, catalogOnly=false) {
   const {workerId, count}=body || {};
-  if(!uuid.test(workerId)||!Number.isInteger(count)||count<1||count>30)return {invalid:true};
+  if(!uuid.test(workerId)||!Number.isInteger(count)||count<1||count>(catalogOnly?catalogCapacity:30))return {invalid:true};
   // Defer new bulk work under pressure; do not delay heartbeat, settle or release.
   const free=(pool.options?.max??10)-(pool.totalCount||0)+(pool.idleCount||0);
   if(pool.waitingCount||free<=0)return {tasks:[]};
@@ -259,8 +261,9 @@ async function claimOnce(pool, body, catalogOnly=false) {
     const {rows}=await client.query(`WITH capacity AS (
       SELECT LEAST($2, $3-count(*)::int, $2-(count(*) FILTER(WHERE worker_id=$1))::int) AS capacity
       FROM gm_dynamic_translation_job WHERE state='leased' AND lease_until>now()
-    ), picked AS (
-      SELECT j.id,p.result AS pivot_text,p.state AS pivot_state
+    ), candidates AS (
+      SELECT j.id,p.result AS pivot_text,p.state AS pivot_state,j.priority,j.available_at,
+       length(CASE WHEN j.pivot THEN coalesce(p.result,j.source_text) ELSE j.source_text END)+8 AS cost
       FROM gm_dynamic_translation_job j
       LEFT JOIN gm_dynamic_translation_job p ON j.pivot AND p.lang='en' AND p.type=j.type
         AND p.mall_code=j.mall_code AND p.code=j.code AND p.source_text=j.source_text
@@ -269,10 +272,15 @@ async function claimOnce(pool, body, catalogOnly=false) {
         AND (NOT j.pivot OR p.state IN ('done','failed'))
       ORDER BY j.priority,j.available_at,j.id
       LIMIT (SELECT GREATEST(capacity,0) FROM capacity) FOR UPDATE OF j SKIP LOCKED
+    ), picked AS (
+      ${batch?`SELECT * FROM (
+        SELECT *,sum(cost) OVER w AS used,row_number() OVER w AS pos FROM candidates
+        WINDOW w AS (ORDER BY priority,available_at,id)
+      ) sized WHERE pos=1 OR used-1<=${catalogBudget}`:'SELECT * FROM candidates'}
     )
     UPDATE gm_dynamic_translation_job j SET state='leased', worker_id=$1, lease_token=$4,
       lease_until=now()+interval '${batch?45:8} seconds',updated_at=now()
-    FROM picked WHERE j.id=picked.id RETURNING j.*,picked.pivot_text,picked.pivot_state`,[workerId,remaining,(batch&&!process.env.GM_DYNAMIC_MAX_ACTIVE?30:maxActive)-inFlight.length,token]);
+    FROM picked WHERE j.id=picked.id RETURNING j.*,picked.pivot_text,picked.pivot_state`,[workerId,remaining,(batch&&!process.env.GM_DYNAMIC_MAX_ACTIVE?catalogCapacity:maxActive)-inFlight.length,token]);
     jobs=rows;
     await client.query('COMMIT');
   }catch(error){await client.query('ROLLBACK');throw error;}
@@ -355,6 +363,7 @@ async function settle(pool, body) {
 }
 
 module.exports={enqueueDetail,waitForWork,keywordRequest,noteInserted,request,claim,settle,usesPivot,searchId,
-  claimCatalog:(pool,workerId,batch=false)=>claimOnce(pool,{workerId,count:batch?30:1},true),
+  catalogCapacity,
+  claimCatalog:(pool,workerId,batch=false)=>claimOnce(pool,{workerId,count:batch?catalogCapacity:1},true),
   heartbeat:(pool,body)=>maintainWorker(pool,body),
   release:(pool,body)=>maintainWorker(pool,body,true)};

@@ -135,7 +135,7 @@ router.post('/:action',async(req,res)=>{
   }
   if(mobile&&action==='save'&&b.kind==='dynamic'&&w.roles.includes('dynamic')&&Array.isArray(b.results)){
    const rows=b.results;
-   if(!rows.length||rows.length>30||new Set(rows.map(r=>String(r?.id))).size!==rows.length||
+   if(!rows.length||rows.length>dynamic.catalogCapacity||new Set(rows.map(r=>String(r?.id))).size!==rows.length||
     rows.some(r=>!r||!/^\d{1,18}$/.test(String(r.id))||typeof r.token!=='string'||r.token!==rows[0].token||
      typeof r.text!=='string'||!r.text.trim()||r.text.length>require('../services/product/detail_i18n').maxTranslation))
     return fail(400,'번역 묶음을 확인하세요.');

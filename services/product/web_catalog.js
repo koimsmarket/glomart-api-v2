@@ -136,7 +136,7 @@ async function finish(pool,job,b){
     if(r.ok){
      saved++;
      const row=r.item;
-     if(lang&&lang!=='ko'&&saved<=30&&row?.product_id&&/[가-힣]/.test(row.product_name)&&row.product_name.length<=4000){
+     if(lang&&lang!=='ko'&&row?.product_id&&/[가-힣]/.test(row.product_name)&&row.product_name.length<=4000){
       pending.push({type:'PRODUCT',code:String(row.product_id),source_text:row.product_name});
       if(pending.length>=8)await submit();
      }

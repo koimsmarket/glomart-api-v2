@@ -72,17 +72,20 @@ test('isolated PostgreSQL business and translation flow',{skip:!process.env.SHOP
  assert.equal((await call('info',{},cookies+'0')).code,401);
  assert.equal((await call('info',{},cookies)).device,'mobile');
  assert.equal((await call('info',{},cookies)).code,200);
- await pg.exec(`INSERT INTO gm_product SELECT 'CPKR',i::text,'상품 '||i FROM generate_series(101,124) i;
+ await pg.exec(`INSERT INTO gm_product SELECT 'CPKR',i::text,'상품 '||i FROM generate_series(101,160) i;
  INSERT INTO gm_dynamic_translation_job(type,mall_code,code,source_text,lang,priority)
  SELECT 'PRODUCT','CPKR',product_id,product_name,'vi',1 FROM gm_product WHERE product_id<>'real';`);
  const batch=(await call('next',{batch:true},cookies)).tasks;
- assert.equal(batch.length,24);
+ assert.equal(batch.length,60);
  const results=batch.map(({id,token,text})=>({id,token,text:text.replace('상품','sản phẩm')}));
  const submit=rows=>call('save',{kind:'dynamic',results:rows},cookies);
  assert.equal((await submit([results[0],results[0]])).code,400);
- assert.equal((await submit(results)).saved,24);
+ assert.equal((await submit(results)).saved,60);
  assert.equal((await submit(results)).code,409);
- assert.equal((await pg.query("SELECT * FROM gm_shop_translator WHERE next_poll IS NULL AND dynamic_saved=24")).rows.length,1);
+ assert.equal((await pg.query("SELECT * FROM gm_shop_translator WHERE next_poll IS NULL AND dynamic_saved=60")).rows.length,1);
+ await pg.exec(`UPDATE gm_product SET product_name=repeat('가',100) WHERE product_id<>'real';
+ UPDATE gm_dynamic_translation_job SET state='waiting',source_text=repeat('가',100),result=NULL;`);
+ assert.equal((await call('next',{batch:true},cookies)).tasks.length,37);
  await pg.exec("DELETE FROM gm_dynamic_translation_job; DELETE FROM gm_product_translation; DELETE FROM gm_product WHERE product_id<>'real'");
  await pg.exec("UPDATE gm_biz_device SET blocked=true; UPDATE gm_builder_missing SET registered_at=now()-interval '1 hour'");
  assert.equal((await call('next',{},cookies)).code,403);
