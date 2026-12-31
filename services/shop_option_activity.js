@@ -58,8 +58,9 @@ function summarize(rows){
  return [...products.values()].map(({last,options,...p})=>({...p,options:[...options.values()].sort((a,b)=>b.qty-a.qty||b.cart-a.cart||a.pi.localeCompare(b.pi))}))
  .sort((a,b)=>b.orders-a.orders||b.cart-a.cart||a.pid.localeCompare(b.pid));
 }
-async function report(db,member,shop,month,page=1){
+async function report(db,member,shop,month,page=1,pids=undefined){
  if(!member||!/^AG\d{6,16}$/.test(shop)||typeof month!=='string'||!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)||!Number.isSafeInteger(page)||page<1||page>1000000)return null;
+ if(pids!==undefined&&(!Array.isArray(pids)||!pids.length||pids.length>30||pids.some(id=>typeof id!=='string'||!/^\d{5,20}$/.test(id))))return null;
  const args=[member,shop,month+'-01'];
  // Rank products in PostgreSQL. Load option rows and claim history only for this page.
  const {rows}=await db.query(`WITH scoped AS (
@@ -79,7 +80,7 @@ async function report(db,member,shop,month,page=1){
  grouped AS (
  SELECT *,CASE WHEN option_key ~ '^[0-9]+_[0-9]+_[0-9]+$' THEN split_part(option_key,'_',1) ELSE option_key END pid FROM keyed),
  visible AS (
- SELECT mall,pid,count(*) OVER()::int total FROM grouped GROUP BY mall,pid
+ SELECT mall,pid,count(*) OVER()::int total FROM grouped WHERE ($5::text[] IS NULL OR (mall='CPKR' AND pid=ANY($5::text[]))) GROUP BY mall,pid
  ORDER BY count(DISTINCT order_no) DESC,sum(adds) DESC,pid,mall LIMIT 30 OFFSET $4)
  SELECT g.order_no,g.mall,g.pi,g.adds,g.lines,v.total,o.order_status,o.seller_status,o.customer_status,o.cs_status,
  coalesce(o.cs_requested_at::text,'legacy') request_key,
@@ -91,7 +92,7 @@ async function report(db,member,shop,month,page=1){
  LEFT JOIN gm_order o ON o.order_no=g.order_no
  LEFT JOIN gm_order_item i ON i.order_no=g.order_no AND i.pi_ii_vi=g.pi
  LEFT JOIN gm_product p ON g.order_no IS NULL AND p.product_uid=g.mall||'_'||g.option_key
- ORDER BY g.order_no,g.pi`,[...args,(page-1)*30]);
+ ORDER BY g.order_no,g.pi`,[...args,(page-1)*30,pids??null]);
  const visible=summarize(rows);
  const pinned=await db.query(`SELECT p.product_id,d.product_uid,d.section FROM gm_main_display d JOIN gm_product p USING(product_uid)
  WHERE d.shop=$1 AND d.market='' AND d.enabled AND d.starts_at<=now() AND (d.ends_at IS NULL OR d.ends_at>now())

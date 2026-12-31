@@ -42,6 +42,10 @@ test('KST activity, seller boundaries, cart retry and completed option quantitie
  assert.deepEqual(await read(),p);assert.ok(!JSON.stringify(p).includes('user'));
  for(const args of [['other',shop,month],[member,'AG000002',month],[member,shop,'2026-11']])assert.equal((await report(db,...args)).total,0);
  await db.exec("insert into gm_shop_cart_month select 'AG000001','seller','2026-12-01','CPKR',i::text||'_22222_33333',1 from generate_series(13000,13030)i");
+ const scoped=await report(db,member,shop,month,1,['13030','12001']);
+ assert.deepEqual(scoped.products.map(p=>p.pid),['12001','13030']);
+ assert.equal(scoped.products[0].orders,2);
+ for(const bad of [null,[],['x'],Array(31).fill('12001')])assert.equal(await report(db,member,shop,month,1,bad),null);
  const first=await report(db,member,shop,month),next=await report(db,member,shop,month,2);
  assert.equal(first.total,32);assert.equal(first.products.length,30);assert.equal(next.products.length,2);
  assert.equal(new Set([...first.products,...next.products].map(x=>x.pid)).size,32);

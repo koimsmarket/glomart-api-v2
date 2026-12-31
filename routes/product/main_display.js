@@ -124,7 +124,7 @@ router.post('/api/gm/main/fit-display',async(req,res)=>{
   if(!a.ok||!a.assigned||!/^[1-9]\d{0,15}$/.test(id))return res.sendStatus(403);
   if(agent&&String(agent.agent)!==id)return res.sendStatus(403);
   if(b.action==='option-sales'){
-   const result=await require('../../services/shop_option_activity').report(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b.month,b.page);
+   const result=await require('../../services/shop_option_activity').report(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b.month,b.page,b.pids);
    return result?res.json({ok:true,...result}):res.sendStatus(400);
   }
   if(b.action==='sales'){
