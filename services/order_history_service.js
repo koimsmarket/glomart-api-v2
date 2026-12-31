@@ -296,8 +296,7 @@ async function list(pool, options){
   const countSql = `SELECT COUNT(*)::int AS total,
     COUNT(*) FILTER (WHERE ${historyActive})::int AS active,
     COUNT(*) FILTER (WHERE ${claims})::int AS cs FROM gm_order o WHERE ${where.join(' AND ')}`;
-  const counts = (await pool.query(countSql, values)).rows[0];
-  const total=mode?counts[mode]:counts.total;
+  const countValues=values.slice();
   if(mode)where.push(mode==='cs'?claims:historyActive);
   values.push(limit, offset);
   const orderSql = `
@@ -306,15 +305,20 @@ async function list(pool, options){
      WHERE ${where.join(' AND ')}
      ORDER BY COALESCE(o.ordered_at, o.created_at) DESC, o.order_no DESC
      LIMIT $${values.length - 1} OFFSET $${values.length}`;
-  const orderRows = (await pool.query(orderSql, values)).rows;
+  const [countResult,orderResult]=await Promise.all([
+    pool.query(countSql,countValues),pool.query(orderSql,values)
+  ]);
+  const counts=countResult.rows[0],orderRows=orderResult.rows;
+  const total=mode?counts[mode]:counts.total;
   if(!orderRows.length) return { version: VERSION, page, limit, total, counts, total_pages: Math.max(1, Math.ceil(total / limit)), orders: [] };
+  const checkShipment=options.deferShipment&&require('../auto-order/services/shipment_refresh').canRefresh(orderRows);
   if(options.refreshShipment&&await refreshOnRead(pool,orderRows))return list(pool,{...options,refreshShipment:false});
   const orderNos = orderRows.map((row) => row.order_no);
   const itemRows = (await pool.query(`SELECT * FROM gm_order_item WHERE order_no = ANY($1::text[]) ORDER BY created_at ASC, pi_ii_vi ASC`, [orderNos])).rows;
   await attachArrivals(pool,itemRows);
   const byOrder = new Map();
   itemRows.forEach((item) => { if(!byOrder.has(item.order_no)) byOrder.set(item.order_no, []); byOrder.get(item.order_no).push(item); });
-  return { version: VERSION, page, limit, total, counts, total_pages: Math.max(1, Math.ceil(total / limit)), orders: orderRows.map((order) => historyRow(order, byOrder.get(order.order_no) || [],mode)) };
+  return { version: VERSION, page, limit, total, counts, total_pages: Math.max(1, Math.ceil(total / limit)), ...(checkShipment?{check_shipment:true}:{}), orders: orderRows.map((order) => historyRow(order, byOrder.get(order.order_no) || [],mode)) };
 }
 
 async function detail(pool, options){

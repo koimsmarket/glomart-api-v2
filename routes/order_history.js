@@ -6,6 +6,7 @@
 const express = require('express');
 const router = express.Router();
 const service = require('../services/order_history_service');
+const historyDelta = require('../services/order_history_delta');
 const cancelShipping = require('../services/GM_ORDER_CANCEL_SHIPPING');
 const r2 = require('../services/r2');
 const VERSION = 'GM_ORDER_HISTORY_ROUTE_V005_REFUND_METHOD';
@@ -24,15 +25,20 @@ router.get('/api/gm/order-history/list', async (req, res) => {
   const memberId = clean(req.query.member_id || req.query.memberId);
   if(!memberId) return res.status(400).json({ ok:false, version:VERSION, error:'member_id_required' });
   try{
+    const started=performance.now();
+    const deferShipment=req.query.sync==='1'&&req.query.shipment!=='1';
     const result = await service.list(db(req), {
-      refreshShipment:true, member_id: memberId, page: req.query.page, limit: req.query.limit,
+      refreshShipment:!deferShipment, deferShipment, member_id: memberId, page: req.query.page, limit: req.query.limit,
       start_date: req.query.start_date, end_date: req.query.end_date,
       order_status: req.query.order_status,
       cs_only: req.query.cs_only,
       mode: req.query.mode
     });
     console.log('[GM_ORDER_HISTORY_LIST_OK]', JSON.stringify({ member_id:memberId, page:result.page, total:result.total, cs_only:req.query.cs_only||'' }));
-    return res.json({ ok:true, version:VERSION, ...result });
+    res.set('Cache-Control','private, no-store');
+    const page=req.query.sync==='1'?historyDelta(result,req.query.known):result;
+    res.set('Server-Timing','orders;dur='+(performance.now()-started).toFixed(1));
+    return res.json({ ok:true, version:VERSION, ...page });
   }catch(error){
     console.error('[GM_ORDER_HISTORY_LIST_FAIL]', String(error && error.message || error));
     return res.status(statusFor(error)).json({ ok:false, version:VERSION, error:String(error && error.message || error) });

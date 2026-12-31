@@ -63,4 +63,10 @@ async function refresh(pool,orders){
   return rows.some(r=>tasks.get(r.vendor)?.done);
  }finally{clearTimeout(timer)}
 }
-module.exports={refresh,take,wait,committed};
+function canRefresh(orders){
+ const now=Date.now();
+ return [...online.values()].some(until=>until>now)&&orders.some(o=>
+   ['PREPARING','SHIPPING'].includes(o.seller_status)&&!o.purchase_confirmed_at&&
+   ['','NONE','N'].includes(String(o.cancel_status||'').toUpperCase()));
+}
+module.exports={refresh,take,wait,committed,canRefresh};
