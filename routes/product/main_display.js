@@ -128,7 +128,7 @@ router.post('/api/gm/main/fit-display',async(req,res)=>{
    return result?res.json({ok:true,...result}):res.sendStatus(400);
   }
   if(b.action==='check')return res.json({ok:true,agency_id:id});
-  if(id!==String(b.agency_id)||!['list','fit'].includes(b.action))return res.sendStatus(403);
+  if(id!==String(b.agency_id)||!['list','fit','detail-state','detail-put','detail-remove'].includes(b.action))return res.sendStatus(403);
   const items=await merchandising.fromFit(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b);
   return items?res.json({ok:true,items}):res.status(409).json({ok:false});
  }catch(_){return res.sendStatus(503);}

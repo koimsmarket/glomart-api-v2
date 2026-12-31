@@ -56,5 +56,19 @@ test('agency isolation, display swap, visibility and keyword lifetime',{skip:!pr
  assert.deepEqual(await save('owner',{kind:'product'}),[]);
  assert.deepEqual(await save('owner',{kind:'smartfit'}),[]);
  assert.equal((await boosts(db,{shop:'AG000002',keyword:'test'})).items.length,2);
+ const detail=(action,kind='recommended',pi='12001_22222_33333')=>fromFit(pool,'owner','AG000003',{action,kind,pi,keyword});
+ assert.equal(await detail('detail-put',rec,'12001_22222_44444'),null);
+ for(const k of [rec,'new','product']){
+  assert.deepEqual(await detail('detail-put',k),[]);
+  const state=await detail('detail-state');
+  assert.ok(k==='product'?state.keywords.includes(keyword):state.slots.some(s=>s.kind===k&&s.mine));
+  assert.deepEqual(await detail('detail-remove',k),[]);
+  assert.deepEqual(await detail('detail-state'),{slots:[],keywords:[]});
+ }
+ for(const n of [1,2])await detail('detail-put','product','1200'+n+'_22222_33333');
+ const move={kind:'product',action:'move',keyword,position:1,uid:'12001'};
+ assert.deepEqual(await fromFit(pool,'owner','AG000003',move),[]);
+ assert.equal((await fromFit(pool,'owner','AG000003',{...move,action:'list'}))[0].uid,'12001');
+ assert.equal(await fromFit(pool,'owner','AG000004',move),null);
  }finally{await db.close();}
 });

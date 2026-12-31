@@ -67,4 +67,4 @@ module.exports=router=>{
   }catch{fail(res,503,'SHOP_SAVE_FAILED')}
  });
 };
-module.exports.clean=clean;module.exports.langs=langs;
+module.exports.clean=clean;module.exports.langs=langs;module.exports.get=get;module.exports.save=save;

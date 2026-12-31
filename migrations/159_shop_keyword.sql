@@ -7,3 +7,4 @@ CREATE TABLE IF NOT EXISTS gm_shop_keyword_boost (
  created_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(shop,keyword,kind,target_id)
 );
+ALTER TABLE gm_shop_keyword_boost ADD COLUMN IF NOT EXISTS priority integer;

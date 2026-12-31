@@ -9,10 +9,10 @@ function normalize(s){
 async function boosts(db,{shop,keyword}){
  const key=normalize(keyword);
  if(!validShop(shop)||!key)return null;
- const {rows}=await db.query(`SELECT kind,target_id
- FROM gm_shop_keyword_boost WHERE shop=$1 AND keyword=$2 AND enabled
+ const {rows}=await db.query(`SELECT kind,target_id,priority
+ FROM gm_shop_keyword_boost WHERE shop=$1 AND keyword=$2 AND enabled ORDER BY kind,priority NULLS LAST,created_at DESC,target_id
 `,[shop,key]);
- return {items:rows.map(r=>({kind:r.kind,id:r.target_id,bonus:ranker.shopBonus()}))};
+ return {items:rows.map(r=>({kind:r.kind,id:r.target_id,priority:r.priority,bonus:ranker.shopBonus()/(1+0.05*((r.priority||1)-1))}))};
 }
 const product=`SELECT product_uid uid,product_id id,product_name title,normal_price price
  FROM gm_product WHERE mall_code='CPKR' AND sale_status='active' AND soldout_yn='N'
@@ -21,7 +21,7 @@ const product=`SELECT product_uid uid,product_id id,product_name title,normal_pr
 const fit=`SELECT template_id::text uid,template_id::text id,coalesce(nullif(template_title_source,''),template_title_ko) title
  FROM gm_smartfit_template WHERE visibility='public' AND is_active='T' AND coalesce(is_deleted,'F')<>'T' AND coalesce(search_visible,'T')='T'`;
 const active="enabled AND starts_at<=now() AND (ends_at IS NULL OR ends_at>now())";
-async function manage(pool,{shop,kind,action,uid,keyword,term,position,moveOnly}){
+async function manage(pool,{shop,kind,action,uid,keyword,term,position,moveOnly,auto}){
  const display=['recommended','new'].includes(kind),key=normalize(keyword);
  if(!validShop(shop)||(!display&&!['product','smartfit'].includes(kind)))return null;
  const source=kind==='smartfit'?fit:product;
@@ -36,24 +36,31 @@ async function manage(pool,{shop,kind,action,uid,keyword,term,position,moveOnly}
   return (await pool.query(`SELECT b.target_id uid,b.keyword,
    (SELECT title FROM (${source}) s WHERE s.id=b.target_id ORDER BY uid LIMIT 1) title
    FROM gm_shop_keyword_boost b WHERE shop=$1 AND kind=$2 AND enabled AND ($3='' OR keyword=$3)
-   ORDER BY keyword,created_at DESC`,[shop,kind,key])).rows;
+   ORDER BY keyword,priority NULLS LAST,created_at DESC,target_id`,[shop,kind,key])).rows;
  }
- if(!['put','remove'].includes(action)||typeof uid!=='string'||!uid||uid.length>200||(!display&&!key))return null;
+ if((display&&action==='move')||!['put','remove','move'].includes(action)||typeof uid!=='string'||!uid||uid.length>200||(!display&&!key))return null;
  const db=await pool.connect(); let done=false;
  try{
   await db.query('BEGIN');
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[shop]);
-  if(action==='remove'){
+  if(action==='move'){
+   const ids=(await db.query('SELECT target_id FROM gm_shop_keyword_boost WHERE shop=$1 AND kind=$2 AND keyword=$3 AND enabled ORDER BY priority NULLS LAST,created_at DESC,target_id FOR UPDATE',[shop,kind,key])).rows.map(r=>r.target_id);
+   if(!Number.isInteger(position)||position<1||position>ids.length||!ids.includes(uid))return null;
+   ids.splice(position-1,0,ids.splice(ids.indexOf(uid),1)[0]);
+   await db.query('UPDATE gm_shop_keyword_boost SET priority=array_position($4::text[],target_id) WHERE shop=$1 AND kind=$2 AND keyword=$3 AND enabled',[shop,kind,key,ids]);
+  }else if(action==='remove'){
    if(display)await db.query("DELETE FROM gm_main_display WHERE shop=$1 AND section=$2 AND market='' AND product_uid=$3 AND "+active,[shop,kind,uid]);
    else await db.query('UPDATE gm_shop_keyword_boost SET enabled=false WHERE shop=$1 AND kind=$2 AND target_id=$3 AND keyword=$4',[shop,kind,uid,key]);
   }else{
    const item=(await db.query(`SELECT id FROM (${source}) s WHERE uid=$1`,[uid])).rows[0];
    if(!item)return null;
    if(display){
-    if(!Number.isInteger(position)||position<1||position>9)return null;
+
     const slots=(await db.query(`SELECT section,position,product_uid,product_id FROM gm_main_display d LEFT JOIN gm_product USING(product_uid)
      WHERE shop=$1 AND market='' AND ${active} FOR UPDATE OF d`,[shop])).rows;
     const old=slots.find(x=>x.section===kind&&x.product_uid===uid);
+    if(auto)position=old?.position||[1,2,3,4,5,6,7,8,9].find(n=>!slots.some(s=>s.section===kind&&s.position===n));
+    if(!Number.isInteger(position)||position<1||position>9)return null;
     if(moveOnly&&!old)return null;
     const dest=slots.find(x=>x.section===kind&&x.position===position);
     if(slots.some(x=>x!==old&&x.product_id===item.id)||(!old&&dest))return null;
@@ -73,6 +80,30 @@ async function manage(pool,{shop,kind,action,uid,keyword,term,position,moveOnly}
 async function fromFit(pool,member,shop,b){
  const {kind,action,template_id,keyword,position}=b;
  if(!validShop(shop)||!member)return null;
+ if(action==='profile-read'||action==='profile-save'){
+  const profiles=require('../routes/builder/shop_profile');
+  if(action==='profile-read')return {profile:await profiles.get(pool,shop)};
+  const profile=profiles.clean(b.profile);
+  if(!profile||!await profiles.save(pool,shop,profile,b.revision))return null;
+  return profile;
+ }
+ if(['detail-state','detail-put','detail-remove'].includes(action)){
+  if(typeof b.pi!=='string'||!/^\d{5,20}_\d{5,20}_\d{5,20}$/.test(b.pi))return null;
+  const ids=b.pi.split('_');
+  const hit=await pool.query("SELECT product_uid FROM gm_product WHERE mall_code='CPKR' AND product_id=$1 AND item_id=$2 AND vendor_item_id=$3 LIMIT 2",ids);
+  if(hit.rows.length!==1)return null;
+  const uid=hit.rows[0].product_uid;
+  if(action==='detail-state'){
+   const slots=(await pool.query("SELECT section,position,product_uid FROM gm_main_display WHERE shop=$1 AND market='' AND "+active,[shop])).rows;
+   const keywords=(await pool.query("SELECT keyword FROM gm_shop_keyword_boost WHERE shop=$1 AND kind='product' AND enabled AND target_id=$2 ORDER BY keyword",[shop,ids[0]])).rows;
+   return {slots:slots.map(s=>({kind:s.section,position:s.position,mine:s.product_uid===uid})),keywords:keywords.map(k=>k.keyword)};
+  }
+  if(!['recommended','new','product'].includes(kind))return null;
+  const remove=action==='detail-remove';
+  return manage(pool,{shop,kind,keyword,action:remove?'remove':'put',uid:remove&&kind==='product'?ids[0]:uid,auto: true});
+ }
+ if(action==='move'&&['product','smartfit'].includes(kind))
+  return manage(pool,{shop,kind,keyword,action:'move',uid:b.uid,position});
  if(action==='list'||action==='remove')return manage(pool,{...b,shop});
  if(action==='move'&&['recommended','new'].includes(kind))
   return manage(pool,{shop,kind,action:'put',uid:b.uid,position,moveOnly:true});
