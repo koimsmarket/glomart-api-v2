@@ -13,19 +13,26 @@ router.post('/api/gm/main/internal/manage',async(req,res)=>{
 });
 const snapshot=require('../../services/main_snapshot');
 const display=require('../../services/main_display_cache')(snapshot);
+const compressedPages=new WeakMap();
 const gzip=require('node:util').promisify(require('node:zlib').gzip);
 for(const [method,path,action] of [['get','boost',merchandising.boosts],['get','display',display],['post','search-exposure',main.impressions],['post','search-detail',main.record]]){
  router[method]('/api/gm/main/'+path,async(req,res)=>{
   res.set('Cache-Control',method==='get'?'private, max-age=0':'no-store');
   try{
    const started=Date.now();
-   const data=await action(req.app.locals.db||req.app.locals.pool,method==='get'?req.query:req.body||{});
+   const db=req.app.locals.db||req.app.locals.pool;
+   const prepared=path==='display'&&snapshot.ready(db,req.query);
+   const data=prepared||await action(db,method==='get'?req.query:req.body||{});
    if(path==='display')res.set('Server-Timing','catalog;dur='+(Date.now()-started));
    if(!data)return res.status(400).json({ok:false});
    if(path==='display'){
     res.vary('Accept-Encoding');
     if(req.acceptsEncodings('gzip','identity')==='gzip'&&req.get('accept-encoding')){
-     const compressed=await gzip(JSON.stringify({ok:true,...data}),{level:3});
+     let compressed=compressedPages.get(data);
+     if(!compressed){
+      compressed=await gzip(JSON.stringify({ok:true,...data}),{level:3});
+      compressedPages.set(data,compressed);
+     }
      return res.type('json').set('Content-Encoding','gzip').send(compressed);
     }
    }

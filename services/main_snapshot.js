@@ -27,6 +27,14 @@ async function build(db,c,day){
  SET cycle=excluded.cycle,pins=excluded.pins,sections=excluded.sections,built_at=now()
  WHERE gm_main_display_snapshot.cycle<=excluded.cycle`,[...args(c),day,JSON.stringify(before),JSON.stringify(body)]);
 }
+const hot=new WeakMap();
+const key=c=>JSON.stringify(args(c));
+function ready(db,input){
+ const c=main.context(input);
+ if(!c||String(input.limit)!=='36')return;
+ const entry=hot.get(db)?.get(key(c));
+ if(entry&&Date.now()-entry.at<90000)return entry.page;
+}
 async function read(db,c,limit){
  const row=(await db.query(`SELECT sections,built_at,pins=$4::jsonb AS valid
  FROM gm_main_display_snapshot WHERE shop=$1 AND market=$2 AND lang=$3`,
@@ -36,6 +44,10 @@ async function read(db,c,limit){
  // Only the bounded displayed IDs need freshness checks, never rank the catalog here.
  const cards=sections.flatMap(k=>row.sections[k]);
  const live=new Map((await main.productsFor(db,cards.map(x=>x.uid))).map(x=>[x.product_uid,x]));
+ return merge(out,row,live,limit);
+}
+function merge(out,row,live,limit){
+ const c=out;
  for(const section of sections){
   const list=out[section]=[];
   for(const {uid,...card} of row.sections[section]){
@@ -51,6 +63,38 @@ async function read(db,c,limit){
   if(list.length<Math.min(9,row.sections[section].length))return null;
  }
  return out;
+}
+// Validate a whole language set in one batch outside the request path.
+// Keep only a bounded number of active shop sets in RAM.
+async function loadGroup(db,shop,store,prior){
+ const {rows}=await db.query(`SELECT shop,market,lang,built_at,pins,sections
+ FROM gm_main_display_snapshot WHERE shop=$1 ORDER BY lang`,[shop]);
+ if(!rows.length)return;
+ const rules=(await db.query(`SELECT shop,market,section,product_uid,position,enabled
+ FROM gm_main_display WHERE shop IN ('',$1) AND starts_at<=now() AND (ends_at IS NULL OR ends_at>now())
+ ORDER BY shop,market,section,product_uid`,[shop])).rows;
+ const ids=new Set();
+ for(const r of rows)for(const k of sections)for(const x of r.sections[k])ids.add(x.uid);
+ const live=new Map((await main.productsFor(db,[...ids])).map(x=>[x.product_uid,x]));
+ for(const r of rows){
+  const c=main.context(r);
+  const current=rules.filter(x=>!x.market||x.market===c.market);
+  const signature=a=>JSON.stringify(a.map(x=>[x.shop,x.market,x.section,x.product_uid,x.position,x.enabled]));
+  if(signature(current)!==signature(r.pins)){store.delete(key(c));continue;}
+  const page=merge({...c,preparedAt:r.built_at},r,live,36);
+  if(!page){store.delete(key(c));continue;}
+  const old=prior.get(key(c));
+  store.set(key(c),{at:Date.now(),page:old&&JSON.stringify(old.page)===JSON.stringify(page)?old.page:page});
+  await new Promise(done=>setImmediate(done));
+ }
+}
+async function preload(db){
+ const prior=hot.get(db)||new Map(),store=new Map(prior);
+ const shops=await db.query(`SELECT shop FROM gm_main_display_snapshot WHERE shop<>'' GROUP BY shop ORDER BY shop LIMIT 3`);
+ for(const shop of ['',...shops.rows.map(x=>x.shop)]){
+  await loadGroup(db,shop,store,prior);
+  hot.set(db,store);
+ }
 }
 async function listing(db,input){
  const c=main.context(input);
@@ -80,14 +124,19 @@ async function refresh(db,day){
  if(built)console.info('[home snapshot]',day,built);
 }
 function start(pool){
- let ready=false;
+ let initialized=false;
+ async function synchronize(){
+  try{if(initialized)await preload(pool);}catch(e){console.warn('[home sync]',e.code||e.name);}
+  finally{setTimeout(synchronize,hot.get(pool)?.size>=25?45000:10000).unref();}
+ }
+ setTimeout(synchronize,3000).unref();
  async function tick(){
   let client,locked=false;
   try{
    client=await pool.connect();
    locked=(await client.query('SELECT pg_try_advisory_lock(26010325) AS held')).rows[0].held;
    if(!locked)return;
-   if(!ready){await client.query(schema);ready=true;}
+   if(!initialized){await client.query(schema);initialized=true;}
    await refresh(pool,cycle(Date.now()));
   }catch(e){console.warn('[home snapshot worker]',e.code||e.name);}
   finally{
@@ -101,4 +150,4 @@ function start(pool){
  }
  setTimeout(tick,1500).unref();
 }
-module.exports={start,listing,context:main.context,schema,read,build,cycle};
+module.exports={start,ready,preload,listing,context:main.context,schema,read,build,cycle};

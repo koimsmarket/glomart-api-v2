@@ -137,6 +137,10 @@ test('search attribution and publication',async()=>{
  await db.exec(snap.schema);
  const c=main.context({...scope,lang:'km'});
  await snap.build(db,c,'2026-12-31');
+ await snap.preload(db);
+ assert.equal(snap.ready(db,{...c,limit:36}).new.length,36);
+ assert.equal(snap.ready(db,{...c,limit:9}),undefined);
+ assert.equal(snap.ready(db,{...c,shop:'',limit:36}),undefined);
  const saved=await snap.read(db,c,36);
  assert.equal(saved.recommended.length,36);
  assert.equal(saved.new.length,36);
