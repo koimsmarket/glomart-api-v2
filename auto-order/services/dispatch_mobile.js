@@ -69,4 +69,4 @@ async function mobile({db,g,b,action,check,conflict,run,actor}){
  await query('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,'mobileReceipt',JSON.stringify({order:r.order,vendor:b.vendor,ticket:r.ticket})]);
  return result;
 }
-module.exports={mobile,matches,settled};
+module.exports={pending,mobile,matches,settled};

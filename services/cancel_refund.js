@@ -59,6 +59,11 @@ async function restorePoints(c,o,amount){
 }
 async function apply(c,o,plan,method,review){
  if(!plan)return null;
+ if([o.customer_status,o.cs_status,o.seller_status].some(x=>/^RETURN(?!_WITHDRAWN|_REJECTED)/.test(up(x)))){
+  if(![o.customer_status,o.cs_status,o.seller_status].some(x=>up(x)==='RETURN_COMPLETED'))throw Error('return_confirmation_required');
+  const confirmed=await c.query("SELECT return_received_at,return_confirm_yn FROM gm_cs WHERE order_no=$1 AND lower(cs_type) LIKE 'return%' FOR UPDATE",[o.order_no]);
+  if(!confirmed.rows.length||confirmed.rows.some(x=>!x.return_received_at||x.return_confirm_yn!=='Y'))throw Error('return_confirmation_required');
+ }
  const {cash,points,deposit:dep,origin}=plan;
  if(!(cash||points||dep))return null;
  if(method!==destination(plan,method))throw Error('refund_method_invalid');

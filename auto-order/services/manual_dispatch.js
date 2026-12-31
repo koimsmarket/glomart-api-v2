@@ -226,6 +226,7 @@ async function run(db,actor,action,b={},verifiedMobileProfile=null){
  const g=recovery?{}:await grant(db,actor.id);
  if(!recovery && actor.version!==undefined)check(String(g.changed_at)===actor.version,'발주 권한이 변경됐습니다. 다시 로그인하세요.',401);
  const id=g.member_id,shop=g.shop;
+ if(action==='nightShipments')return require('./night_shipments').reconcile({db,g,b,action,check,conflict,run,actor});
  if(action==='mobilePending'||action==='mobileReceipt')return require('./dispatch_mobile').mobile({db,g,b,action,check,conflict,run,actor});
  if(['delegateStatus','delegateCancel','delegateRevoke'].includes(action)){
   check(!actor.hq&&(g.kind==='BUSINESS'||(shop===DEFAULT_SHOP&&id==='derzon')));

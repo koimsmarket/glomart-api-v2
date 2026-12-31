@@ -208,7 +208,7 @@
    }
    if(o.done&&o.mall_code==='CPKR'&&o.vendor&&!o.closed){
     const step=({shipped:'배송시작',in_transit:'배송중',delivered:'배송완료'})[o.shipping_status]||(o.seller_status==='PREPARING'?'배송준비중':'확인 필요');
-    for(const [label,value] of [['배송 상태',step],['로켓배송 송장',o.shipment?.invoice],['도착 예정일',o.shipment?.arrival]]){
+    for(const [label,value] of [['배송 상태',step],['택배사',o.shipment?.carrier],['송장번호',o.shipment?.invoice],['배송완료',o.shipment?.delivered],['도착 예정일',o.shipment?.arrival]]){
      if(value){const field=el(fields,'div');el(field,'dt',label);el(field,'dd',value);}
     }
     if(hq&&items.length===1&&!o.cancel){

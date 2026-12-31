@@ -141,6 +141,7 @@ function normalizeItem(item){
     carrier_name: text(item.carrier_name),
     tracking_number: text(item.tracking_number),
     expected_arrival: text(item.expected_arrival),
+    supplier_order_no:text(item.supplier_order_no),delivered_kst:text(item.delivered_kst),
     item_order_status: text(item.item_order_status),
     item_shipping_status: text(item.item_shipping_status)
   };
@@ -262,17 +263,18 @@ function historyRow(order,items,mode){
 
 // Only consult shipment records for invoices in the authenticated member's result.
 async function attachArrivals(pool,items){
-  const tracked=items.filter(i=>i.carrier_name==='로켓배송'&&text(i.tracking_number)&&upper(i.item_shipping_status)!=='DELIVERED');
+  const tracked=items.filter(i=>text(i.tracking_number));
   if(!tracked.length)return;
   const {rows}=await pool.query(`SELECT DISTINCT ON (details->>'order', details->>'invoice')
-      details->>'order' AS no,details->>'invoice' AS invoice,details->>'arrival' AS eta
+      details->>'order' AS no,details->>'invoice' AS invoice,details->>'arrival' AS eta,details->>'vendor' AS vendor,details->>'delivered' AS delivered
     FROM gm_dispatch_log WHERE action='shipment' AND details->>'order'=ANY($1::text[])
       AND details->>'invoice'=ANY($2::text[])
     ORDER BY details->>'order',details->>'invoice',id DESC`,
     [tracked.map(i=>i.order_no),tracked.map(i=>i.tracking_number)]);
   for(const i of tracked){
     const row=rows.find(r=>r.no===i.order_no&&r.invoice===i.tracking_number);
-    if(row&&/^\d{4}-\d\d-\d\d$/.test(row.eta))i.expected_arrival=row.eta;
+    if(row){i.supplier_order_no=row.vendor;i.delivered_kst=row.delivered;}
+    if(row&&upper(i.item_shipping_status)!=='DELIVERED'&&/^\d{4}-\d\d-\d\d$/.test(row.eta))i.expected_arrival=row.eta;
   }
 }
 async function refreshOnRead(pool,orders){
