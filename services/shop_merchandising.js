@@ -80,6 +80,24 @@ async function manage(pool,{shop,kind,action,uid,keyword,term,position,moveOnly,
 async function fromFit(pool,member,shop,b){
  const {kind,action,template_id,keyword,position}=b;
  if(!validShop(shop)||!member)return null;
+ if(action==='representative'){
+  if(!['recommended','new'].includes(kind)||typeof b.pi!=='string'||!/^\d{5,20}_\d{5,20}_\d{5,20}$/.test(b.pi)||typeof b.uid!=='string')return null;
+  const client=await pool.connect();
+  try{
+   await client.query('BEGIN');
+   await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',[shop]);
+   const result=await client.query(`UPDATE gm_main_display d SET product_uid=p.product_uid
+    FROM gm_product old,gm_product p WHERE d.shop=$1 AND d.market='' AND d.section=$2 AND d.product_uid=$3
+    AND d.enabled AND d.starts_at<=now() AND (d.ends_at IS NULL OR d.ends_at>now())
+    AND old.product_uid=d.product_uid AND old.mall_code='CPKR' AND old.product_id=$4
+    AND p.product_id=old.product_id AND p.item_id=$5 AND p.vendor_item_id=$6
+    AND p.product_uid IN (SELECT uid FROM (${product}) active_options)
+    RETURNING d.product_uid`,[shop,kind,b.uid,...b.pi.split('_')]);
+   await client.query('COMMIT');
+   return result.rows.length===1?result.rows:null;
+  }catch(e){await client.query('ROLLBACK');throw e}
+  finally{client.release()}
+ }
  if(action==='profile-read'||action==='profile-save'){
   const profiles=require('../routes/builder/shop_profile');
   if(action==='profile-read')return {profile:await profiles.get(pool,shop)};

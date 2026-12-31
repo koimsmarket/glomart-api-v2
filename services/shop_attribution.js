@@ -43,4 +43,4 @@ function start(pool){
  void tick();
  setInterval(tick,60000).unref();
 }
-module.exports={processOne,start,wake};
+module.exports={processOne,start,wake,resolve};

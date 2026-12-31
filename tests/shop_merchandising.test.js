@@ -70,5 +70,12 @@ test('agency isolation, display swap, visibility and keyword lifetime',{skip:!pr
  assert.deepEqual(await fromFit(pool,'owner','AG000003',move),[]);
  assert.equal((await fromFit(pool,'owner','AG000003',{...move,action:'list'}))[0].uid,'12001');
  assert.equal(await fromFit(pool,'owner','AG000004',move),null);
+ await db.exec("insert into gm_product select 'u4','12001','option',300,'CPKR','active','N',now(),'https://img','22229','33339'");
+ const rep={action:'representative',kind:rec,pi:'12001_22229_33339',uid:'u1'};
+ assert.equal(await fromFit(pool,'owner','AG000004',rep),null);
+ assert.equal(await fromFit(pool,'owner',shop,{...rep,pi:'12002_22222_33333'}),null);
+ const before=(await act(rec)).find(r=>r.uid==='u1').position;
+ assert.ok(await fromFit(pool,'owner',shop,rep));
+ assert.equal((await act(rec)).find(r=>r.uid==='u4').position,before);
  }finally{await db.close();}
 });

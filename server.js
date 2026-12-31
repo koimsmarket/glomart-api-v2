@@ -367,6 +367,9 @@ pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations
 
 pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/159_shop_keyword.sql'),'utf8'))
  .catch(()=>console.error('[shop] keyword table initialization failed'));
+pool.query(require('fs').readFileSync(require('path').join(__dirname,'migrations/222_shop_option_activity.sql'),'utf8'))
+ .then(()=>{const tick=()=>require('./services/shop_cart_activity').wake(pool);tick();setInterval(tick,60000).unref();})
+ .catch(e=>console.error('[shop] option activity initialization failed',e.code));
 // Log pressure and PostgreSQL backend IDs only. No SQL, parameters or credentials.
 const checkedOut = new Map();
 pool.on('acquire',client=>checkedOut.set(client,Date.now()));

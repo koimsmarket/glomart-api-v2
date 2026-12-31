@@ -123,12 +123,16 @@ router.post('/api/gm/main/fit-display',async(req,res)=>{
   const a=await r.json(),id=String(a.agency_id||'');
   if(!a.ok||!a.assigned||!/^[1-9]\d{0,15}$/.test(id))return res.sendStatus(403);
   if(agent&&String(agent.agent)!==id)return res.sendStatus(403);
+  if(b.action==='option-sales'){
+   const result=await require('../../services/shop_option_activity').report(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b.month,b.page);
+   return result?res.json({ok:true,...result}):res.sendStatus(400);
+  }
   if(b.action==='sales'){
    const result=await sales.report(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b.day);
    return result?res.json({ok:true,...result}):res.sendStatus(400);
   }
   if(b.action==='check')return res.json({ok:true,agency_id:id});
-  if(id!==String(b.agency_id)||!['list','fit','detail-state','detail-put','detail-remove'].includes(b.action))return res.sendStatus(403);
+  if(id!==String(b.agency_id)||!['list','fit','representative','detail-state','detail-put','detail-remove'].includes(b.action))return res.sendStatus(403);
   const items=await merchandising.fromFit(req.app.locals.pool,member,'AG'+id.padStart(6,'0'),b);
   return items?res.json({ok:true,items}):res.status(409).json({ok:false});
  }catch(_){return res.sendStatus(503);}

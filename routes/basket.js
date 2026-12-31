@@ -38,6 +38,7 @@ async function applyBasketCountDirect(req,client,row){
 function basketCountsAfterResponse(req,rows){
   const targets=(Array.isArray(rows)?rows:[rows]).filter(Boolean);
   if(!targets.length) return;
+  enqueueAfterResponse(req,'[SHOP_CART_CAPTURE]',()=>require('../services/shop_cart_activity').capture(db(req),targets));
   enqueueAfterResponse(req,'[EVENT_BASKET_BATCH_FAIL]',async()=>{
     const pool=db(req);
     const retry=[];
