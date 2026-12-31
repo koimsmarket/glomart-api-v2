@@ -104,7 +104,7 @@ test('search attribution and publication',async()=>{
  assert.ok((await main.listing(db,{lang:'en'})).new.length);
  assert.equal((await main.listing(db,input)).new[0].product_id,'10004');
  await db.exec("UPDATE gm_product SET product_name='다른상품' WHERE product_uid='p4'");
- assert.ok(!(await main.listing(db,input)).new.some(x=>x.product_id==='10004'));
+ assert.equal((await main.listing(db,input)).new.find(x=>x.product_id==='10004').title,'다른상품');
  const manage=require('../services/main_admin');
  const config={market:'VN',shop:'',section:'new',position:1,uid:'p1'};
  for(const action of ['show','hide','reset']){
@@ -133,6 +133,22 @@ test('search attribution and publication',async()=>{
  assert.equal(full.new.length,36);
  assert.equal(new Set([...full.recommended,...full.new].map(x=>x.product_id)).size,72);
  assert.equal((await main.listing(db,scope)).recommended.length,9);
+ const snap=require('../services/main_snapshot');
+ await db.exec(snap.schema);
+ const c=main.context({...scope,lang:'km'});
+ await snap.build(db,c,'2026-12-31');
+ const saved=await snap.read(db,c,36);
+ assert.equal(saved.recommended.length,36);
+ assert.equal(saved.new.length,36);
+ assert.equal(saved.recommended[0].title,'저렴 신라면');
+ assert.equal(saved.recommended[0].uid,undefined);
+ assert.equal(await snap.read(db,{...c,shop:''},9),null);
+ await db.exec("UPDATE gm_product SET normal_price=99 WHERE product_uid='p2'; UPDATE gm_product SET soldout_yn='Y' WHERE product_uid='p4'");
+ const changed=await snap.read(db,c,9);
+ assert.equal(changed.recommended[0].price,99);
+ assert.ok(!changed.recommended.some(r=>r.product_id==='10004'));
+ await db.exec("DELETE FROM gm_main_display");
+ assert.equal(await snap.read(db,c,36),null);
  }finally{await db.close();}
 });test('25 language sets and comparable unit selection',()=>{
  const {rank,keys}=require('../services/main_candidates');

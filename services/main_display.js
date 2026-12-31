@@ -56,14 +56,23 @@ function comparableUnit(row){
  const amount=scale?value*100/(qty*scale[1]):value/qty;
  return Number.isFinite(amount)&&amount>0?{basis:scale?scale[0]:unit,amount}:null;
 }
-async function listing(db,input){
- const ctx=context(input);
- if(!ctx) return null;
- const limit=String(input.limit)==='36'?36:9;
- const out={...ctx,recommended:[],new:[]};
- const candidates=require('./main_candidates');
- const choices=await candidates.choices(db,ctx,comparableUnit);
- const ids=[...new Set(choices.map(x=>x.product_uid))];
+ const clean=x=>String(x||'').trim().replace(/\s+/g,' ');
+function localize(r,lang){
+  const name=clean(r.product_name),src=/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(name)?'ko':/^[ -~]+$/.test(name)?'en':null;
+  if(!name)return null;
+  const t=r.translations||{},titles={};
+  if(src)titles[src]=name;
+  if(src&&clean(t[src])===name&&(!t.source_lang||t.source_lang===src)){
+   for(const lang of Object.keys(flags)){
+    if(lang===src||!clean(t[lang]))continue;
+    const tag=clean(t.translation_source?.['__original_'+lang]);
+    if((tag||t.translation_status==='U')&&tag!==name)continue;
+    titles[lang]=clean(t[lang]);
+   }
+  }
+  return {title:titles[lang]||titles.ko||name,titles};
+}
+async function productsFor(db,ids){
  const products=(await db.query(`
  SELECT p.product_uid,p.product_id,p.item_id,p.vendor_item_id,p.product_url,
  p.thumb_origin_url AS image,p.normal_price AS price,p.last_seen_at,p.delivery_type,
@@ -75,9 +84,19 @@ async function listing(db,input){
  AND p.normal_price>0 AND p.thumb_origin_url LIKE 'https://%'
  AND p.last_seen_at IS NOT NULL AND p.product_id ~ '^[0-9]{5,20}$'
  AND p.item_id ~ '^[0-9]{5,20}$' AND p.vendor_item_id ~ '^[0-9]{5,20}$'`,[ids])).rows;
+ return products;
+}
+async function listing(db,input,prepare=false){
+ const ctx=context(input);
+ if(!ctx) return null;
+ const limit=String(input.limit)==='36'?36:9;
+ const out={...ctx,recommended:[],new:[]};
+ const candidates=require('./main_candidates');
+ const choices=await candidates.choices(db,ctx,comparableUnit);
+ const ids=[...new Set(choices.map(x=>x.product_uid))];
+ const products=await productsFor(db,ids);
  const lookup=new Map(products.map(r=>[r.product_uid,r]));
  const rows=choices.filter(x=>lookup.has(x.product_uid)).map(x=>({...lookup.get(x.product_uid),...x}));
- const clean=x=>String(x||'').trim().replace(/\s+/g,' ');
  const slots={recommended:[],new:[]};
  const keywords=new Set();
  function reserve(r){
@@ -86,20 +105,9 @@ async function listing(db,input){
  }
  const seen=new Set(),automatic={recommended:[],new:[]};
  for(const r of rows){
-  const name=clean(r.product_name),src=/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(name)?'ko':/^[ -~]+$/.test(name)?'en':null;
-  if(!name)continue;
-  const t=r.translations||{},titles={};
-  if(src)titles[src]=name;
-  if(src&&clean(t[src])===name&&(!t.source_lang||t.source_lang===src)){
-   for(const lang of Object.keys(flags)){
-    if(lang===src||!clean(t[lang]))continue;
-    const tag=clean(t.translation_source?.['__original_'+lang]);
-    if((tag||t.translation_status==='U')&&tag!==name)continue;
-    titles[lang]=clean(t[lang]);
-   }
-  }
-  const title=titles[ctx.lang]||(ctx.lang==='ko'?name:'');
-  if(!title)continue;
+  const translated=localize(r,ctx.lang);
+  if(!translated)continue;
+  const {title,titles}=translated;
   if(r.specificity<0){automatic[r.section].push({r,title,titles});continue;}
   if(seen.has(r.product_id))continue;
   const target=slots[r.section];
@@ -127,7 +135,7 @@ async function listing(db,input){
   const {product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type}=r;
   const ranked=rankDetailUrl({mall:'CPKR',pid:product_id,selectedOption:r,productUrl:r.product_url});
   const product_url=ranked.rank==='PRODUCT'?ranked.url:'';
-  out[r.section].push({product_url,product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type,title,titles,pinned:r.specificity>=0,unit:comparableUnit(r)});
+  out[r.section].push({...(prepare?{uid:r.product_uid}:{}),product_url,product_id,item_id,vendor_item_id,image,price,last_seen_at,delivery_type,title,titles,pinned:r.specificity>=0,unit:comparableUnit(r)});
  }
  for(let i=0;i<limit;i++){
   for(const section of ['recommended','new']){
@@ -145,4 +153,4 @@ async function listing(db,input){
  }
  return out;
 }
-module.exports={context,record,impressions,listing,comparableUnit};
+module.exports={localize,productsFor,languages:Object.keys(flags),context,record,impressions,listing,comparableUnit};
