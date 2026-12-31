@@ -29,4 +29,8 @@ router.post('/api/gm/builder/purchase-confirm/confirm',async(req,res)=>{
   for(const orderNo of list){try{results.push(await svc.confirmOne(p,orderNo));}catch(e){results.push({ok:false,order_no:orderNo,error:String(e&&e.message||e)});}}
   res.json({ok:results.every(x=>x.ok),processed:results.filter(x=>x.ok).length,failed:results.filter(x=>!x.ok).length,results});
 });
+router.post('/api/gm/builder/purchase-confirm/review',async(req,res)=>{
+ try{await require('../../services/purchase_schedule').review(db(req),req.body);res.json({ok:true});}
+ catch(_){res.status(400).json({ok:false,error:'invalid_review'});}
+});
 module.exports=router;

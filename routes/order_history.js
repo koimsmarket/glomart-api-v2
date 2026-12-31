@@ -134,7 +134,11 @@ router.post('/api/gm/order-cs/session',async(req,res)=>{
 router.post('/api/gm/order-cs/action', async (req, res) => {
   const body = req.body || {};
   try{
-    if(['direct_cancel','cancel_request','partial_cancel_request','cancel_withdraw'].includes(clean(body.action))){
+    if(clean(body.action)==='purchase_confirm'){
+      const id=clean(body.member_id||body.memberId);
+      const owner=await sessions.owner(req,()=>db(req))||await orderMember(req,id);
+      if(!owner||owner!==id)return res.status(401).json({ok:false,error:'MEMBER_LOGIN_REQUIRED'});
+    }else if(['direct_cancel','cancel_request','partial_cancel_request','cancel_withdraw'].includes(clean(body.action))){
       const mid=access.validateCancel(req,clean(body.order_no||body.orderNo))||
         await sessions.owner(req,()=>db(req))||await orderMember(req,clean(body.member_id||body.memberId));
       if(!mid||mid!==clean(body.member_id||body.memberId))return res.status(401).json({ok:false,error:'MEMBER_LOGIN_REQUIRED'});

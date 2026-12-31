@@ -274,6 +274,10 @@ router.post('/api/gm/builder/config',async(req,res)=>{
   if(key==='translation_badge_show'){
     if(type!=='BOOLEAN'||category!=='SYSTEM'||mode!=='FIXED'||!enabled||! /^(true|false)$/.test(value))return fail(res,400,'translation_badge_show requires true/false, BOOLEAN, SYSTEM, FIXED, enabled');
   }
+  if(key==='purchase_schedule'){
+    if(type!=='JSON'||category!=='GPAY'||mode!=='FIXED'||!enabled)return fail(res,400,'invalid schedule metadata');
+    try{require('../../services/purchase_schedule').validate(JSON.parse(value));}catch(_){return fail(res,400,'invalid schedule');}
+  }
   if(key==='shop_monthly_policy'){
     if(type!=='JSON'||category!=='GPAY'||mode!=='FIXED'||!enabled)return fail(res,400,'invalid monthly metadata');
     try{require('../../public/builder/GM_MONTHLY_POLICY').validate(JSON.parse(value));}

@@ -1741,6 +1741,7 @@ app.listen(PORT, ()=>{
     .then(()=>console.log('[dispatch] product_url ready'))
     .catch(e=>console.error('[dispatch] product_url migration pending',e.code));
   require('./services/shop_attribution').start(pool);
+  require('./services/purchase_schedule').start(pool);
   console.log(`[${VERSION}] listening on ${PORT}`);
   // GM_MISSING_SCAN_WORKER_V004: independent of browser translation/pc-next.
   try {

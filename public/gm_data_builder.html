@@ -415,7 +415,29 @@
     <span id="commissionStatus" role="status"></span>
     <div class="small">저장 후 신규 주문에 적용합니다. 구매자 적립은 별도입니다. 월 정산 시 판매마진·스마트핏·추천인 수당을 합산합니다. 지급 비율은 아래 월 정산 설정을 따릅니다.</div>
   </fieldset>
-  <fieldset id="monthlyPanel" disabled style="padding:14px;border:1px solid #d4d8df;border-radius:10px">
+  <fieldset id="purchaseSchedule" disabled style="margin:14px 0;padding:14px;line-height:2.2;border:1px solid #ccd5df;border-radius:10px">
+ <legend>자동 구매확정과 월 정산 · 한국 시간</legend>
+ <label><input type="checkbox" id="autoConfirmOn"> 자동 구매확정</label>
+ 마지막 상품 배송완료 후 <input id="confirmDays" aria-label="확정 기간" type="number" min="1" max="365" required>일
+ <br><label><input type="checkbox" id="monthlyCloseOn"> 자동 월 정산</label>
+ 확정월의 다음 달 <input id="closeDay" aria-label="정산일" type="number" min="1" max="31" required>일 (해당 날짜가 없으면 말일)
+ <div class="small">체크한 항목만 실행합니다. 취소·반품·교환, 미결제, 판매 조건 미확인 건은 보류합니다. 월 정산은 검토가 끝난 건만 마감하며 계좌로 송금하지 않습니다.</div>
+ <button type="button" id="saveSchedule">일정 저장</button> <span role="status" id="scheduleMsg"></span>
+</fieldset>
+<details id="closeReview" style="line-height:2.4">
+ <summary>월 정산 검토 등록</summary>
+ <label>정산 대상 ID <input name="recipient" required></label>
+ <label>구매확정월 <input name="month" type="month" required></label>
+ <label>판매자 <select name="kind"><option value="business">사업자</option><option value="individual">개인</option></select></label>
+ <label>구분 <select name="profile"><option value="business">사업자</option><option value="domestic">내국인</option><option value="foreign">외국인</option></select></label>
+ <label>검토 번호 <input name="review_id" required maxlength="100"></label>
+ <label>수수료 합계(원) <input type="number" min="1" required name="gross"></label>
+ <label>검토 결과 <select name="tax_basis" required><option value="">선택</option><option value="not_subject">비대상</option><option value="withheld">원천징수</option><option value="small_exempt">소액 면제</option></select></label>
+ <label>소득세 <input type="number" min="0" required name="income_tax"></label>
+ <label>지방세 <input type="number" min="0" required name="local_tax"></label>
+ <button type="button" id="submitCloseReview">검토 등록</button> <span role="status" id="reviewMsg"></span>
+</details>
+<fieldset id="monthlyPanel" disabled style="padding:14px;border:1px solid #d4d8df;border-radius:10px">
     <legend><b>월 정산 · 지급 비율과 원천징수</b></legend>
     <div id="monthlyFields" style="display:flex;flex-wrap:wrap;gap:14px"></div>
     <p>세전 월 합계로 소액 여부를 판단합니다. 세후 금액 중 인출 가능 비율을 제외한 나머지는 월 정산 때 적립금으로 지급합니다.</p>
@@ -561,7 +583,8 @@
 <script src="/builder/GM_MONTHLY_POLICY.js?v=1"></script>
 <script src="/builder/GM_COMMISSION_DRAFT.js?v=169"></script>
 <script src="/builder/translation_parts.js?v=1"></script>
-<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=DISPATCH_MODE_2"></script>
+<script src="/builder/GM_PURCHASE_SCHEDULE.js?v=1"></script>
+<script src="/builder/GM_BUILDER_RUNTIME_CONFIG.js?v=gm_v1&build=CONFIRM1"></script>
 <script src="/builder/GM_OPTION_DICTIONARY.js?v=157.2"></script>
 <script src="/builder/GM_BUILDER_DEVICE_LANG.js?v=gm_builder_v065"></script>
 <script src="/builder/GM_BUILDER_ASSET_PACK.js?v=gm_category_pc_v003"></script>
@@ -569,7 +592,7 @@
 <script src="/builder/GM_BUILDER_PRODUCT_QUEUE.js?v=gm_builder_v001"></script>
 <script src="/builder/GM_BUILDER_PRODUCT_GM_CODE.js?v=gm_builder_v016"></script>
 <script src="/builder/GM_BUILDER_AI_USAGE.js?v=gm_builder_v001"></script>
-<script src="/builder/GM_BUILDER_PURCHASE_CONFIRM.js?v=gm_builder_v001"></script>
+<script src="/builder/GM_BUILDER_PURCHASE_CONFIRM.js?v=gm_builder_v002"></script>
 <script src="/builder/GM_BUILDER_TRANSLATION_BACKFILL.js?v=gm_translation_v003"></script>
 <script src="/builder/GM_BUILDER_TRANSLATION_QA.js?v=gm_translation_qa_v002"></script>
 

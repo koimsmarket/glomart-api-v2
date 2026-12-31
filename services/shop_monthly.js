@@ -22,12 +22,18 @@ async function settings(db){
  if(!r.rows[0].enabled)throw Error('disabled policy');
  return policy.validate(JSON.parse(r.rows[0].config_value));
 }
-async function closeMonth(pool,recipient,month,review){
+async function closeMonth(pool,recipient,month,review,scheduled=false){
  if(typeof recipient!=='string'||!recipient.trim()||!/^20\d{2}-(0[1-9]|1[0-2])$/.test(month))throw Error('invalid period');
  const args=[recipient,month+'-01'];
  const db=await pool.connect();
  try{
   await db.query('BEGIN');
+  if(scheduled){
+   const schedule=require('./purchase_schedule'),cfg=await schedule.read(db,true);
+   if(!cfg.monthly||!schedule.dueMonth(month,cfg.day,Date.now()))throw Error('monthly disabled or not due');
+   const approval=await db.query('SELECT approval FROM gm_shop_close_review WHERE recipient=$1 AND period=$2 FOR SHARE',args);
+   review=approval.rows[0]?.approval;
+  }
   const member=(await db.query(`SELECT point_balance FROM gm_member WHERE member_id=$1 FOR UPDATE`,[recipient])).rows[0];
   if(!member)throw Error('missing recipient');
   const old=await db.query('SELECT total,income_tax,local_tax,withdrawable,points FROM gm_shop_monthly_settlement WHERE recipient=$1 AND period=$2',args);

@@ -1,54 +1,71 @@
 'use strict';
-// GM_PURCHASE_CONFIRM_SERVICE_V001
 const point=require('./member_point_service');
-const gpayTransaction=require('./bank/gpay_transaction');
-const DEFAULT_GPAY_BASE='https://port-0-guppy-pay-api-mss6kcqn688f1333.sel3.cloudtype.app';
-function clean(v){return String(v==null?'':v).trim();}
-function gpayBase(){return clean(process.env.GPAY_API_BASE||DEFAULT_GPAY_BASE).replace(/\/$/,'');}
-async function assertCandidate(pool,orderNo){
-  const q=await pool.query(`SELECT order_no,member_id,total_product_price,total_delivery_fee,extra_area_delivery_fee,point_used_amount,payment_status,shipping_status,seller_status,customer_status,delivered_at,purchase_confirmed_at,payment_method,purchase_confirmed_yn
-    FROM gm_order WHERE order_no=$1 LIMIT 1`,[orderNo]);
-  if(!q.rows.length)throw new Error('order_not_found');
-  const o=q.rows[0],seller=clean(o.seller_status).toUpperCase(),shipping=clean(o.shipping_status).toUpperCase(),customer=clean(o.customer_status).toUpperCase();
-  if(!(o.delivered_at||seller==='DELIVERED'||['DELIVERED','COMPLETE','COMPLETED'].includes(shipping)))throw new Error('order_not_delivered');
-  if(['CANCELLED','CANCELED'].includes(seller)||/^CANCEL_/.test(customer))throw new Error('order_cancelled');
-  return o;
+const ledger=require('./bank/gpay_transaction');
+const {prepareOrder}=require('./shop_accrual');
+const upper=x=>String(x??'').trim().toUpperCase();
+const clear=x=>/^(|NONE|N|NULL)$/.test(upper(x));
+const gpayBase=()=>String(process.env.GPAY_API_BASE||'https://port-0-guppy-pay-api-mss6kcqn688f1333.sel3.cloudtype.app').trim().replace(/\/+$/,'');
+function eligible(o,items){
+ if(!o.member_id||!['PAID','OVERPAID'].includes(upper(o.payment_status))||
+   upper(o.seller_status)!=='DELIVERED'||!['DELIVERED','COMPLETE','COMPLETED'].includes(upper(o.shipping_status))||
+   !['ORDERED','PAID','COMPLETED','DELIVERED'].includes(upper(o.order_status))||
+   ![o.customer_status,o.cancel_status,o.cs_status,o.refund_status].every(clear)||
+   o.refund_completed_at||o.cancel_completed_at||o.cafe24_order_no||!items.length)return false;
+ return items.every(i=>!['GMKR','INTERNAL','CAFE24'].includes(upper(i.source_mall||i.mall_code))&&
+  !/CANCEL|RETURN|REFUND|EXCHANGE|FAIL/.test(upper(i.item_order_status))&&
+  ['DELIVERED','COMPLETE','COMPLETED'].includes(upper(i.item_shipping_status)));
 }
-async function confirmGpay(orderNo,confirmedAt){
-  const r=await fetch(gpayBase()+'/api/gpay/ledger/purchase-confirm',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({order_no:orderNo,confirmed_at:confirmedAt||new Date().toISOString()})});
-  const j=await r.json().catch(()=>({}));
-  if(!r.ok||j.ok===false)throw new Error('gpay_purchase_confirm_failed:'+(j.error||('HTTP_'+r.status)));
-  return j;
+// Timestamp columns are Korea wall time. Do not use the first parcel as the start.
+const arrival=`CASE WHEN count(*)>0 AND count(*)=count(shipping_completed_at)
+ THEN greatest(max(shipping_completed_at),o.delivered_at) ELSE o.delivered_at END`;
+async function remote(o,amount,at){
+ const key=String(process.env.GPAY_TRUSTED_CALLER_KEY||'').trim();
+ if(key.length<32||!Number.isSafeInteger(amount)||amount<=0)throw Error('gpay_config_or_amount');
+ async function post(path,body){
+  const r=await fetch(gpayBase()+'/api/gpay/'+path,{method:'POST',redirect:'error',signal:AbortSignal.timeout(9000),
+   headers:{'Content-Type':'application/json','x-gpay-trusted-caller':key},body:JSON.stringify(body)});
+  if(!r.ok)throw Error('gpay_confirm_rejected');
+  const j=await r.json();if(!j.ok)throw Error('gpay_confirm_failed');return j;
+ }
+ const nonce=await post('security/nonces',{actor_type:'MEMBER',actor_id:o.member_id,action_type:'PURCHASE_CONFIRM',target_ref:'ORDER:'+o.order_no,amount});
+ if(!nonce.nonce)throw Error('gpay_nonce_required');
+ const r=await post('ledger/purchase-confirm',{order_no:o.order_no,confirmed_at:at,security_actor_type:'MEMBER',security_actor_id:o.member_id,security_nonce:nonce.nonce});
+ if(r.order_no!==o.order_no||Number(r.payment_amount_g)!==amount||r.settlement_status!=='CONFIRMED')throw Error('gpay_order_mismatch');
+ return {ok:true,idempotent:r.idempotent};
 }
-// V125: ordinary purchase confirmation must never call G-PAY ledger or point granting.
-async function confirmOrdinary(pool,orderNo){
-  const client=await pool.connect();
-  try{
-    await client.query('BEGIN');
-    const q=await client.query('SELECT payment_method,customer_status,purchase_confirmed_at,purchase_confirmed_yn FROM gm_order WHERE order_no=$1 FOR UPDATE',[orderNo]);
-    if(!q.rows.length)throw new Error('order_not_found');
-    if(clean(q.rows[0].payment_method).toUpperCase()==='GPAY')throw new Error('payment_method_changed');
-    const already=!!q.rows[0].purchase_confirmed_at||clean(q.rows[0].purchase_confirmed_yn).toUpperCase()==='Y';
-    await client.query(`UPDATE gm_order SET customer_status='PURCHASE_CONFIRMED',purchase_confirmed_yn='Y',purchase_confirmed_at=COALESCE(purchase_confirmed_at,NOW()),updated_at=NOW() WHERE order_no=$1`,[orderNo]);
-    await client.query('COMMIT');
-    console.info('[GM_PURCHASE_CONFIRM_V125] ORDINARY_NO_REWARD order_no='+orderNo);
-    return {ok:true,order_no:orderNo,idempotent:already,reward:{ok:true,skipped:true,reason:'NON_GPAY_NO_REWARD'},gpay:{skipped:true}};
-  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}
-  finally{client.release();}
-}
-async function confirmOne(pool,orderNo){
-  const o=await assertCandidate(pool,orderNo);
-  if(clean(o.payment_method).toUpperCase()!=='GPAY')return confirmOrdinary(pool,orderNo);
-  if(o.purchase_confirmed_at||clean(o.customer_status).toUpperCase()==='PURCHASE_CONFIRMED'){
-    const reward=await point.confirmPurchaseReward(pool,orderNo);
-    const gpay=await confirmGpay(orderNo,o.purchase_confirmed_at||new Date().toISOString());
-    await gpayTransaction.rewardRecorded(pool,orderNo,orderNo);
-    return {ok:true,idempotent:true,order_no:orderNo,reward,gpay};
+async function confirmOne(pool,no,opts={}){
+ const c=await pool.connect();
+ try{
+  await c.query('BEGIN');
+  await c.query("SET LOCAL TIME ZONE 'Asia/Seoul'");
+  await c.query("SELECT pg_advisory_xact_lock(hashtext($1))",['POINT_PURCHASE_CONFIRM:'+no]);
+  const o=(await c.query('SELECT * FROM gm_order WHERE order_no=$1 FOR UPDATE',[no])).rows[0];
+  if(!o||opts.member!==undefined&&o.member_id!==opts.member)throw Error('order_not_found');
+  if(upper(o.purchase_confirmed_yn)==='Y'||o.purchase_confirmed_at||upper(o.customer_status)==='PURCHASE_CONFIRMED'){
+   await c.query('COMMIT');return {ok:true,idempotent:true,order_no:no};
   }
-  const confirmedAt=new Date().toISOString();
-  const gpay=await confirmGpay(orderNo,confirmedAt);
-  const reward=await point.confirmPurchaseReward(pool,orderNo);
-  await gpayTransaction.rewardRecorded(pool,orderNo,orderNo);
-  return {ok:true,order_no:orderNo,reward,gpay};
+  const items=(await c.query('SELECT * FROM gm_order_item WHERE order_no=$1 ORDER BY pi_ii_vi FOR UPDATE',[no])).rows;
+  if(!eligible(o,items))throw Error('action_not_allowed_for_current_status');
+  if(opts.automatic){
+   const cfg=await require('./purchase_schedule').read(c,true);
+   if(!cfg.auto||!(await c.query(`SELECT (SELECT ${arrival} FROM gm_order_item WHERE order_no=o.order_no)
+    +$2::int*interval '1 day'<=localtimestamp AS due FROM gm_order o WHERE o.order_no=$1`,[no,cfg.days])).rows[0]?.due)throw Error('not_due');
+  }
+  const gpay=upper(o.payment_method)==='GPAY';
+  let reward={skipped:true},payment={skipped:true},amount;
+  if(gpay){
+   const saga=(await c.query("SELECT * FROM gm_purchase_saga WHERE order_no=$1 FOR UPDATE",[no])).rows[0];
+   if(!saga||saga.member_id!==o.member_id||!['ORDER_PAID','DELIVERED'].includes(saga.status))throw Error('gpay_payment_review');
+   amount=Number(saga.gpay_amount);
+   if(upper(o.point_reward_status)!=='PENDING'||o.point_reward_pending_amount==null||!Number.isSafeInteger(Number(o.point_reward_pending_amount))||Number(o.point_reward_pending_amount)<0)throw Error('reward_review');
+   reward=await point.confirmPurchaseReward(pool,no,c);
+   await ledger.rewardRecorded(pool,no,no,c);
+  }else await c.query("UPDATE gm_order SET customer_status='PURCHASE_CONFIRMED',purchase_confirmed_yn='Y',purchase_confirmed_at=localtimestamp,updated_at=now() WHERE order_no=$1",[no]);
+  // Commission terms are immutable snapshots. Missing terms must never be guessed.
+  const lines=await prepareOrder(c,no,new Map());
+  if(gpay)payment=await remote(o,amount,(await c.query("SELECT now() AS at")).rows[0].at);
+  await c.query('COMMIT');
+  return {ok:true,order_no:no,reward,gpay:payment,lines};
+ }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
-module.exports={gpayBase,assertCandidate,confirmOne};
+module.exports={gpayBase,confirmOne,eligible,arrival};

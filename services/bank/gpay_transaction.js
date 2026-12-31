@@ -48,13 +48,13 @@ async function reconcile(pool,tx,code){
     await c.query('COMMIT');
   }catch(e){await c.query('ROLLBACK').catch(()=>{});console.error('[GM_GPAY_V072] RECONCILE_RECORD_FAILED',{tx_id:tx,error:e.message});}finally{c.release();}
 }
-async function rewardRecorded(pool,order,ref){
-  const c=await pool.connect();try{await c.query('BEGIN');
+async function rewardRecorded(pool,order,ref,existing){
+  const c=existing||await pool.connect();try{if(!existing)await c.query('BEGIN');
     const q=await c.query('SELECT tx_id FROM gm_purchase_saga WHERE order_no=$1 FOR UPDATE',[order]);
     if(q.rows.length){const tx=q.rows[0].tx_id;
       await event(c,tx,'REWARD_GRANTED','PURCHASE_CONFIRM','COMMITTED',String(ref||order));
       await c.query("UPDATE gm_purchase_saga SET status='PURCHASE_CONFIRMED',purchase_confirm_ref=$2,version=version+1,updated_at=NOW() WHERE tx_id=$1",[tx,String(ref||order)]);
-    }await c.query('COMMIT');
-  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
+    }if(!existing)await c.query('COMMIT');
+  }catch(e){if(!existing)await c.query('ROLLBACK').catch(()=>{});throw e;}finally{if(!existing)c.release();}
 }
 module.exports={recordPaid,completed,reconcile,rewardRecorded,event};

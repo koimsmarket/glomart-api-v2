@@ -27,7 +27,7 @@ async function action(pool,input){
     const map={cancel_withdraw:'CANCEL_WITHDRAWN',exchange_withdraw:'EXCHANGE_WITHDRAWN',return_withdraw:'RETURN_WITHDRAWN'};
     sql=`UPDATE gm_order SET customer_status=$3,cs_status=$3,cs_withdrawn_at=$4,cancel_status=CASE WHEN $3='CANCEL_WITHDRAWN' THEN 'none' ELSE cancel_status END,updated_at=$4 WHERE member_id=$1 AND order_no=$2 RETURNING order_no`;params=[memberId,orderNo,map[act],now];
   }else if(act==='purchase_confirm'){
-    sql=`UPDATE gm_order SET customer_status='PURCHASE_CONFIRMED',purchase_confirmed_yn='Y',purchase_confirmed_at=$3,updated_at=$3 WHERE member_id=$1 AND order_no=$2 RETURNING order_no`;params=[memberId,orderNo,now];
+    return history.action(pool,input);
   }else throw new Error('unsupported_action');
   const r=await pool.query(sql,params);if(!r.rowCount)throw new Error('order_not_found');
   /* [AUTO-ORDER CANCEL GUARD] 라우트 우선순위가 바뀌어도 direct_cancel은 work까지 즉시 중단한다. */

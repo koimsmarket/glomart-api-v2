@@ -97,11 +97,11 @@ async function applyOrderPoint(pool,input){
   }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
 }
 
-async function confirmPurchaseReward(pool,orderNo){
+async function confirmPurchaseReward(pool,orderNo,existing){
   orderNo=clean(orderNo); if(!orderNo)throw new Error('order_no_required');
-  const client=await pool.connect();
+  const client=existing||await pool.connect();
   try{
-    await client.query('BEGIN');
+    if(!existing)await client.query('BEGIN');
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))',['POINT_PURCHASE_CONFIRM:'+orderNo]);
     const oq=await client.query('SELECT * FROM gm_order WHERE order_no=$1 FOR UPDATE',[orderNo]);
     if(!oq.rows.length)throw new Error('order_not_found');
@@ -116,7 +116,7 @@ async function confirmPurchaseReward(pool,orderNo){
     const old=await client.query(`SELECT * FROM gm_point_transaction WHERE order_no=$1 AND transaction_type='PURCHASE_CONFIRM_GRANT' LIMIT 1`,[orderNo]);
     if(old.rows.length){
       await client.query(`UPDATE gm_order SET customer_status='PURCHASE_CONFIRMED',purchase_confirmed_yn='Y',purchase_confirmed_at=COALESCE(purchase_confirmed_at,NOW()),point_granted_amount=$2,point_reward_status=CASE WHEN UPPER(COALESCE(payment_method,''))='GPAY' THEN 'GRANTED' ELSE point_reward_status END,updated_at=NOW() WHERE order_no=$1`,[orderNo,money(old.rows[0].grant_amount)]);
-      await client.query('COMMIT');
+      if(!existing)await client.query('COMMIT');
       return {ok:true,idempotent:true,order_no:orderNo,member_id:memberId,point_granted_amount:money(old.rows[0].grant_amount),point_balance_after:money(old.rows[0].balance_after)};
     }
     const mq=await client.query('SELECT member_id,point_balance FROM gm_member WHERE member_id=$1 FOR UPDATE',[memberId]);
@@ -135,9 +135,9 @@ async function confirmPurchaseReward(pool,orderNo){
       await client.query('UPDATE gm_member SET point_balance=$2,updated_at=NOW() WHERE member_id=$1',[memberId,after]);
     }
     await client.query(`UPDATE gm_order SET customer_status='PURCHASE_CONFIRMED',purchase_confirmed_yn='Y',purchase_confirmed_at=COALESCE(purchase_confirmed_at,NOW()),point_granted_amount=$2,point_reward_status=CASE WHEN UPPER(COALESCE(payment_method,''))='GPAY' THEN 'GRANTED' ELSE point_reward_status END,updated_at=NOW() WHERE order_no=$1`,[orderNo,grant]);
-    await client.query('COMMIT');
+    if(!existing)await client.query('COMMIT');
     return {ok:true,order_no:orderNo,member_id:memberId,product_amount:product,point_used_amount:used,product_paid_amount:paidProduct,reward_rate:null,point_granted_amount:grant,point_balance_after:after};
-  }catch(e){await client.query('ROLLBACK').catch(()=>{});throw e;}finally{client.release();}
+  }catch(e){if(!existing)await client.query('ROLLBACK').catch(()=>{});throw e;}finally{if(!existing)client.release();}
 }
 
 

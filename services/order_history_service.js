@@ -422,6 +422,11 @@ async function action(pool, options, approval=null){
   const memberId = text(options && options.member_id);
   const orderNo = text(options && options.order_no);
   const requestedAction = text(options && options.action);
+  if(requestedAction==='purchase_confirm'){
+    if(!memberId||!orderNo)throw Error('member_order_required');
+    const result=await require('./purchase_confirm_service').confirmOne(pool,orderNo,{member:memberId});
+    return {ok:true,order_no:orderNo,action:requestedAction,idempotent:!!result.idempotent};
+  }
   let actionName = requestedAction; // V002: distinguish confirmed pre-dispatch cancellation from manual requests.
   const reasonCode = text(options && options.reason_code);
   let reasonText = text(options && options.reason_text);
@@ -587,8 +592,6 @@ async function action(pool, options, approval=null){
       sql = `UPDATE gm_order SET customer_status='EXCHANGE_WITHDRAWN', cs_status='EXCHANGE_WITHDRAWN', cs_withdrawn_at=NOW(), updated_at=NOW() WHERE member_id=$1 AND order_no=$2`;
     }else if(actionName === 'return_withdraw'){
       sql = `UPDATE gm_order SET customer_status='RETURN_WITHDRAWN', cs_status='RETURN_WITHDRAWN', cs_withdrawn_at=NOW(), updated_at=NOW() WHERE member_id=$1 AND order_no=$2`;
-    }else if(actionName === 'purchase_confirm'){
-      sql = `UPDATE gm_order SET customer_status='PURCHASE_CONFIRMED', purchase_confirmed_yn='Y', purchase_confirmed_at=NOW(), updated_at=NOW() WHERE member_id=$1 AND order_no=$2`;
     }else{
       throw new Error('unsupported_action');
     }
