@@ -32,6 +32,15 @@ function matches(r,b){
 function settled(rows,cost){
  return rows.length===1&&rows[0].kind==='PAY'&&Number(rows[0].delta)===-cost&&rows[0].valid===true;
 }
+function ledgerIssue(rows,cost){
+ if(!rows.length)return '쿠팡 주문번호에 연결된 쿠페이 내역 없음 · 사용내역 동기화 필요';
+ if(rows.some(r=>r.kind!=='PAY'))return '취소·환불 등 결제 외 거래 확인 필요';
+ if(rows.length!==1)return '동일 쿠팡 주문번호에 결제 기록이 여러 건입니다';
+ if(Number(rows[0].delta)!==-cost)return '쿠페이 결제금액 불일치';
+ if(rows[0].profile_ok===false)return '쿠페이 구매 프로필 불일치';
+ if(rows[0].date_ok===false)return '쿠팡 주문일과 쿠페이 거래일 불일치';
+ return '주문서 생성 후 24시간 내 거래인지 확인 필요';
+}
 async function mobile({db,g,b,action,check,conflict,run,actor}){
  const scope=[g.member_id,g.shop];
  check(!actor.hq&&(g.kind==='BUSINESS'||(g.member_id==='derzon'&&g.shop==='AG000001')));
@@ -58,15 +67,15 @@ async function mobile({db,g,b,action,check,conflict,run,actor}){
  const d=r.details;
  const tx=await query(`SELECT t.kind,t.delta,(t.profile_id=$3 AND t.occurred>=date_trunc('minute',$6::timestamptz AT TIME ZONE 'Asia/Seoul')
    AND t.occurred<=now() AT TIME ZONE 'Asia/Seoul' AND t.occurred<($6::timestamptz AT TIME ZONE 'Asia/Seoul')+interval '24 hours'
-   AND to_char(t.occurred,'YYYY-MM-DD')=$7) AS valid
+   AND to_char(t.occurred,'YYYY-MM-DD')=$7) AS valid, t.profile_id=$3 AS profile_ok, to_char(t.occurred,'YYYY-MM-DD')=$7 AS date_ok
    FROM gm_dispatch_tx t JOIN gm_dispatch_wallet v ON v.id=t.wallet
    WHERE v.member_id=$1 AND v.shop=$2 AND v.login=$4 AND t.vendor=$5 AND t.method='MONEY'`,
    [...scope,r.profile,p.login.trim().toLowerCase(),b.vendor,r.logged_at,b.date]);
- check(settled(tx,b.cost),'구매 계정의 쿠페이 원장과 대조가 필요합니다. 다시 결제하지 마세요.',409);
+ if(!settled(tx,b.cost))check(false,ledgerIssue(tx,b.cost)+' · 재결제 금지',409);
  const payload={order:r.order,cost:d.cost,checkout:d.checkout,profile:r.profile,login:p.login,
   vendor:b.vendor,receiptArrival:b.arrival,job:r.job,secondary:d.secondary===true,work:r.work,revision:d.revision};
  const result=await run(db,actor,'receipt',payload,r.profile);
  await query('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,'mobileReceipt',JSON.stringify({order:r.order,vendor:b.vendor,ticket:r.ticket})]);
  return result;
 }
-module.exports={pending,mobile,matches,settled};
+module.exports={pending,mobile,matches,settled,ledgerIssue};

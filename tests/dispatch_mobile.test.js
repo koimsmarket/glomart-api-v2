@@ -23,3 +23,15 @@ for(const [name,fixture] of Object.entries({
  wrongVendor:{done:[{vendor_no:'456',cost:14900}]},badProduct:{body:{...b,title:'다른 상품이에요'}},stale:{body:{...b,ticket:'3'}},
  quantity:{body:{...b,quantity:2}},invalid:{body:{...b,vendor:'invalid'}}
 })) test('reject '+name,()=>assert.rejects(attempt(fixture)));
+test('ledger failures explain the exact mismatch without accepting payment',()=>{
+ const {ledgerIssue,settled}=require('../auto-order/services/dispatch_mobile');
+ const x={kind:'PAY',delta:-14900,valid:false};
+ for(const [rows,pattern] of [
+  [[],/동기화/],[[x,x],/여러 건/],[[x,{kind:'REFUND'}],/환불/],
+  [[{...x,delta:-500}],/금액/],[[{...x,profile_ok:false}],/프로필/],
+  [[{...x,date_ok:false}],/거래일/],[[x],/24시간/]
+ ]){
+  assert.equal(settled(rows,14900),false);
+  assert.match(ledgerIssue(rows,14900),pattern);
+ }
+});

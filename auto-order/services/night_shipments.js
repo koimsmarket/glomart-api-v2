@@ -16,11 +16,16 @@ const clear=`upper(coalesce(g.customer_status,'')) IN ('','NONE','N')
  AND coalesce(g.shipping_status,'') NOT ILIKE 'delivered'
  AND g.seller_status IS DISTINCT FROM 'DELIVERED'
  AND (SELECT count(*) FROM gm_order_item i WHERE i.order_no=g.order_no)=1
- AND NOT EXISTS(SELECT FROM gm_order_item i WHERE i.order_no=g.order_no AND (i.shipping_completed_at IS NOT NULL OR upper(i.item_shipping_status)='DELIVERED'))`;
+ AND NOT EXISTS(SELECT FROM gm_order_item i WHERE i.order_no=g.order_no AND (i.shipping_completed_at IS NOT NULL OR upper(i.item_shipping_status)='DELIVERED'
+  OR upper(coalesce(i.item_order_status,'')) ~ 'CANCEL|REFUND|RETURN|EXCHANGE'))`;
 const linked=`SELECT j.order_no AS "order",j.vendor_no vendor,j.profile_id::text profile,j.cost::int cost,
  i.product_name title,i.quantity::int quantity,i.tracking_number invoice,
  split_part(regexp_replace(i.pi_ii_vi,'^CPKR_',''),'_',3) item
  FROM gm_dispatch_job j JOIN gm_dispatch_result r ON r.job_id=j.id
+ JOIN gm_auto_order_work w ON w.work_id=j.work_id AND w.work_status='COMPLETED'
+ JOIN gm_auto_order a ON a.auto_order_no=w.auto_order_no AND a.order_no=j.order_no
+  AND a.mall_code=j.mall AND a.mall_order_no=j.vendor_no AND a.order_status='ORDERED' AND a.process_status='COMPLETED'
+  AND a.cancel_status='NONE' AND a.return_status='NONE' AND a.exchange_status='NONE'
  JOIN gm_dispatch_profile p ON p.id=j.profile_id AND p.enabled AND p.member_id=j.member_id AND p.shop=j.shop AND p.mall=j.mall
  JOIN gm_order g ON g.order_no=j.order_no JOIN gm_order_item i ON i.order_no=g.order_no AND i.mall_code='CPKR'
  WHERE j.member_id=$1 AND j.shop=$2 AND j.state='DONE' AND j.mall='CPKR' AND j.vendor_no IS NOT NULL
