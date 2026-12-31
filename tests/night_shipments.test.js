@@ -21,6 +21,7 @@ test('night SQL only selects active undelivered orders without claims',async t=>
  await db.exec(`
  CREATE TABLE gm_dispatch_job AS SELECT 1 id,'o' order_no,'v' vendor_no,1 profile_id,14900 cost,1 work_id,'me' member_id,'s' shop,'CPKR' mall,'DONE' state;
  CREATE TABLE gm_dispatch_result AS SELECT 1 job_id,now() confirmed_at,'s' payer_shop;
+ CREATE TABLE gm_dispatch_log(actor text,action text,details jsonb);
  CREATE TABLE gm_auto_order_work AS SELECT 1 work_id,2 auto_order_no,'COMPLETED' work_status;
  CREATE TABLE gm_auto_order AS SELECT 2 auto_order_no,'o' order_no,'CPKR' mall_code,'v' mall_order_no,'ORDERED' order_status,'COMPLETED' process_status,'NONE' cancel_status,'NONE' return_status,'NONE' exchange_status;
  CREATE TABLE gm_dispatch_profile AS SELECT 1 id,true enabled,'me' member_id,'s' shop,'CPKR' mall;
@@ -28,6 +29,11 @@ test('night SQL only selects active undelivered orders without claims',async t=>
  CREATE TABLE gm_order_item AS SELECT 'o' order_no,'CPKR' mall_code,'test' product_name,1 quantity,'' tracking_number,'CPKR_1_2_3' pi_ii_vi,null::timestamp shipping_completed_at,'shipping' item_shipping_status,'ORDERED' item_order_status;
  `);
  const count=async()=> (await db.query(linked,['me','s'])).rows.length;
+ assert.equal(await count(),1);
+ await db.exec(`UPDATE gm_dispatch_result SET confirmed_at=null;
+ INSERT INTO gm_dispatch_log VALUES('me','mobileReceipt','{"shop":"s","order":"o","vendor":"v","profile":"1","cost":14901,"ticket":"7"}')`);
+ assert.equal(await count(),0);
+ await db.exec("UPDATE gm_dispatch_log SET details=jsonb_set(details,'{cost}','14900')");
  assert.equal(await count(),1);
  for(const sql of [
   "UPDATE gm_auto_order SET exchange_status='REQUESTED'",

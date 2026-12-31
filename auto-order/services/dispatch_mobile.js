@@ -75,7 +75,7 @@ async function mobile({db,g,b,action,check,conflict,run,actor}){
  const payload={order:r.order,cost:d.cost,checkout:d.checkout,profile:r.profile,login:p.login,
   vendor:b.vendor,receiptArrival:b.arrival,job:r.job,secondary:d.secondary===true,work:r.work,revision:d.revision};
  const result=await run(db,actor,'receipt',payload,r.profile);
- await query('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,'mobileReceipt',JSON.stringify({order:r.order,vendor:b.vendor,ticket:r.ticket})]);
+ await query('INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,$2,$3)',[actor.id,'mobileReceipt',JSON.stringify({order:r.order,vendor:b.vendor,ticket:r.ticket,profile:r.profile,shop:g.shop,cost:d.cost})]);
  return result;
 }
 module.exports={pending,mobile,matches,settled,ledgerIssue};

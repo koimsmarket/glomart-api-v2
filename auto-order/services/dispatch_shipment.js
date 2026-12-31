@@ -26,7 +26,7 @@ module.exports=async function shipment(db,b,actor,profile,night=false){
  JOIN gm_order_item i ON i.order_no=g.order_no AND i.mall_code='CPKR'
  JOIN gm_auto_order_item ai ON ai.auto_order_no=a.auto_order_no AND regexp_replace(ai.pi_ii_vi,'^CPKR_','')=regexp_replace(i.pi_ii_vi,'^CPKR_','')
  WHERE j.state='DONE' AND j.mall='CPKR' AND j.vendor_no=$1 AND a.mall_order_no=$1 AND a.mall_code=j.mall
- AND r.confirmed_at IS NOT NULL AND r.payer_shop=j.shop AND w.work_status='COMPLETED'
+ AND ${night?module.exports.receiptProof:'r.confirmed_at IS NOT NULL'} AND r.payer_shop=j.shop AND w.work_status='COMPLETED'
  AND a.order_status='ORDERED' AND a.process_status='COMPLETED' AND a.received_item_count=1
  AND a.cancel_status='NONE' AND a.return_status='NONE' AND a.exchange_status='NONE'
  AND (SELECT count(*) FROM gm_order_item WHERE order_no=g.order_no)=1
@@ -62,3 +62,12 @@ module.exports=async function shipment(db,b,actor,profile,night=false){
  await db.query("INSERT INTO gm_dispatch_log(actor,action,details) VALUES($1,'shipment',$2)",[actor,JSON.stringify({job:o.job,order:o.order_no,vendor,item,invoice,stage,arrival:eta,carrier,delivered,source:night?'night':profile==null?'hq':'runner'})]);
  return {stage,arrival:eta};
 };
+// A server-verified mobile payment can prove the shipment link independently
+// of HQ settlement approval. Never change approval or purchase confirmation.
+module.exports.receiptProof=`(r.confirmed_at IS NOT NULL OR EXISTS (
+ SELECT 1 FROM gm_dispatch_log proof WHERE proof.action='mobileReceipt'
+ AND proof.actor=j.member_id AND proof.details->>'shop'=j.shop
+ AND proof.details->>'profile'=j.profile_id::text
+ AND proof.details->>'order'=j.order_no AND proof.details->>'vendor'=j.vendor_no
+ AND proof.details->>'cost'=j.cost::int::text AND proof.details->>'ticket' IS NOT NULL
+))`;
