@@ -33,6 +33,7 @@
     dispatch.href='/builder/dispatch_modes.html';
     dispatch.textContent='샵별 발주 방식 ↗';
     p.appendChild(dispatch);
+    const profile=guppy.cloneNode(false);profile.href='/builder/shop_profile.html';profile.textContent='샵 소개 · 25개 언어 ↗';p.appendChild(profile);
     const evidence=document.createElement('a');
     evidence.className='builder-primary-btn';
     evidence.href='/builder/external_evidence.html';

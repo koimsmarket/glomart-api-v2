@@ -3,6 +3,7 @@
 const express=require('express');
 const router=express.Router();
 require('./dispatch_modes')(router);
+require('./shop_profile')(router);
 const {dbFrom,ok,fail}=require('./core');
 const productFill=require('../../services/product/i18n_fill');
 const optionDictionary=require('../../services/product/option_dictionary');
@@ -150,7 +151,7 @@ router.get('/api/gm/config',async(req,res)=>{
   const db=dbFrom(req);
   try{
     await ensureSpecialCategoryDefaults(db);
-    const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE enabled=TRUE AND config_key !~ '^dispatch_mode_' AND config_key NOT IN ('shop_commission_draft','shop_monthly_policy') ORDER BY category,config_key`);
+    const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE enabled=TRUE AND config_key !~ '^(dispatch_mode_|shop_profile_)' AND config_key NOT IN ('shop_commission_draft','shop_monthly_policy') ORDER BY category,config_key`);
     const config={};for(const row of r.rows)config[row.config_key]=typedValue(row);
     res.set('Cache-Control','no-store, no-cache, must-revalidate');
     res.json({ok:true,config,items:r.rows});
@@ -158,7 +159,7 @@ router.get('/api/gm/config',async(req,res)=>{
 });
 router.get('/api/gm/builder/config',async(req,res)=>{
   const db=dbFrom(req);
-  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE config_key !~ '^dispatch_mode_' AND NOT (config_key=ANY($1::text[])) ORDER BY category,config_key`,[[productFill.COOLDOWN,productFill.PROGRESS,productFill.MANUAL]]);ok(res,{items:r.rows});}
+  try{await ensureSpecialCategoryDefaults(db);const r=await db.query(`SELECT config_key,config_value,value_type,category,mode,enabled,description,updated_at FROM gm_runtime_config WHERE config_key !~ '^(dispatch_mode_|shop_profile_)' AND NOT (config_key=ANY($1::text[])) ORDER BY category,config_key`,[[productFill.COOLDOWN,productFill.PROGRESS,productFill.MANUAL]]);ok(res,{items:r.rows});}
   catch(e){fail(res,500,'builder config read failed',{detail:String(e&&e.message||e)});}
 });
 // Keep the old URL as an alias for clients with a cached builder page.
@@ -257,7 +258,7 @@ router.post('/api/gm/builder/config',async(req,res)=>{
        !['recording','translation','editing','playback'].every(k=>typeof flags[k]==='boolean'))
       return fail(res,400,'invalid G-PLAYER features');
   }
-  if(key==='dispatch_execution_mode'||key.startsWith('dispatch_mode_'))return fail(res,403,'USE_DISPATCH_MODES_TAB');
+  if(key==='dispatch_execution_mode'||key.startsWith('dispatch_mode_')||key.startsWith('shop_profile_'))return fail(res,403,'USE_DISPATCH_MODES_TAB');
   if(key==='dispatch_return_seconds' && (!enabled || type!=='NUMBER' || category!=='SYSTEM' || mode!=='FIXED' ||
      !/^(0|[1-9]\d{0,3})$/.test(value) || Number(value)>3600))
     return fail(res,400,'자동 복귀 시간은 0~3600초 사이의 정수로 입력하세요.');

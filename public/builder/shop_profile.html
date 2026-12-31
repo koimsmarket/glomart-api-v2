@@ -1,0 +1,20 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>샵 소개 · Glomart</title>
+<style>
+*{box-sizing:border-box}body{margin:32px auto;padding:0 16px;max-width:820px;background:#f3f7fa;color:#163451;font:15px/1.6 system-ui}fieldset{border:0;padding:0;min-width:0}section{background:white;border:1px solid #d8e3ed;border-radius:14px;padding:20px;margin:14px 0}label{display:block;margin:9px 0;font-weight:600}input,select,textarea,button{font:inherit;border:1px solid #b4c8db;border-radius:8px;padding:9px}input:not([type=checkbox]),select,textarea{width:100%;display:block}button{color:white;background:#07675e;cursor:pointer}button:disabled{opacity:.55}#status{position:sticky;bottom:0;background:#e1f5ef;padding:12px}#preview{white-space:pre-wrap;overflow-wrap:anywhere}h2{font-size:18px}a{color:#0757ac}
+</style>
+<a href="/gm_data_builder.html">← 메인 빌더</a><h1>샵 소개</h1>
+<fieldset id="panel" disabled>
+<section><label>샵<select id="shop"></select></label><label>원본 언어<select id="src"></select></label>
+<label>샵 이름<input id="name" maxlength="80"></label><label>간단소개 · 메인에 표시<input id="brief" maxlength="80" placeholder="40자 이내 권장"></label>
+<label>상세소개 · 펼치면 G-Talk과 함께 표시<textarea rows="6" id="detail" maxlength="1000"></textarea></label>
+<p>원본을 포함해 25개 언어로 저장합니다. 자동번역 시 공개할 세 문구를 Google 번역에 전송합니다. 고유명사는 번역 후 직접 수정할 수 있습니다.</p>
+<button id="translate">자동번역 미리보기</button></section>
+<section><h2>언어별 검토</h2><select id="target" aria-label="검토 언어"></select>
+<label><input type="checkbox" id="manual"> 직접 수정 · 다음 자동번역에서도 유지</label>
+<label>샵 이름<input id="tname" maxlength="200"></label><label>간단소개<input id="tbrief" maxlength="300"></label><label>상세소개<textarea id="tdetail" rows="5" maxlength="4000"></textarea></label>
+<details><summary>고객 화면 문구 미리보기</summary><div id="preview"></div></details></section>
+<section><label>관리자 비밀번호<input type="password" id="pw" autocomplete="current-password"></label>
+<button id="save">자동번역 후 25개 언어 저장</button></section></fieldset>
+<p role="status" id="status">샵 목록을 불러오고 있습니다.</p>
+<script src="/builder/shop_profile.js"></script></html>
