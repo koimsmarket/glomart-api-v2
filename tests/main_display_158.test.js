@@ -135,12 +135,16 @@ test('search attribution and publication',async()=>{
  assert.equal((await main.listing(db,scope)).recommended.length,9);
  const snap=require('../services/main_snapshot');
  await db.exec(snap.schema);
+ await db.exec(require("../services/main_files").schema);
  const c=main.context({...scope,lang:'km'});
  await snap.build(db,c,'2026-12-31');
  await snap.preload(db);
  assert.equal(snap.ready(db,{...c,limit:36}).new.length,36);
  assert.equal(snap.ready(db,{...c,limit:9}),undefined);
  assert.equal(snap.ready(db,{...c,shop:'',limit:36}),undefined);
+ const pub=await snap.file(db,c);
+ assert.equal(pub.version,'261231');
+ assert.equal(JSON.parse(require('node:zlib').gunzipSync(pub.content)).recommended.length,36);
  const saved=await snap.read(db,c,36);
  assert.equal(saved.recommended.length,36);
  assert.equal(saved.new.length,36);
@@ -148,6 +152,8 @@ test('search attribution and publication',async()=>{
  assert.equal(saved.recommended[0].uid,undefined);
  assert.equal(await snap.read(db,{...c,shop:''},9),null);
  await db.exec("UPDATE gm_product SET normal_price=99 WHERE product_uid='p2'; UPDATE gm_product SET soldout_yn='Y' WHERE product_uid='p4'");
+ await snap.preload(db);
+ assert.match((await snap.file(db,c)).version,/^261231_[0-9]{4}$/);
  const changed=await snap.read(db,c,9);
  assert.equal(changed.recommended[0].price,99);
  assert.ok(!changed.recommended.some(r=>r.product_id==='10004'));

@@ -16,12 +16,31 @@ const display=require('../../services/main_display_cache')(snapshot);
 const compressedPages=new WeakMap(),localizedPages=new WeakMap();
 function localized(data){
  if(localizedPages.has(data))return localizedPages.get(data);
- const card=x=>({...x,titles:{ko:x.titles.ko,[data.lang]:x.titles[data.lang]}});
- const page={...data,recommended:data.recommended.map(card),new:data.new.map(card)};
+ const page=require('../../services/main_files').compact(data);
  localizedPages.set(data,page);
  return page;
 }
 const gzip=require('node:util').promisify(require('node:zlib').gzip);
+const unzip=require('node:util').promisify(require('node:zlib').gunzip);
+router.get('/api/gm/main/catalog/:name',async(req,res)=>{
+ const name=req.params.name;
+ res.set('Cache-Control','no-store');
+ if(!/^(current|version|[0-9]{6}(_[0-9]{4})?)[.]json$/.test(name))return res.sendStatus(404);
+ try{
+  const file=await snapshot.file(req.app.locals.db||req.app.locals.pool,req.query);
+  if(!file)return res.sendStatus(404);
+  const filename=file.version+'.json';
+  if(name==='version.json')return res.json({version:file.version});
+  if(name!==filename&&name!=='current.json')return res.status(409).json({version:file.version});
+  res.set('Content-Disposition','inline; filename="'+filename+'"');
+  res.vary('Accept-Encoding');
+  res.type('json');
+  if(req.get('accept-encoding')&&req.acceptsEncodings('gzip','identity')==='gzip'){
+   return res.set('Content-Encoding','gzip').send(Buffer.from(file.content));
+  }
+  res.send(await unzip(file.content));
+ }catch(e){console.error('[home file]',e.code||e.name);res.sendStatus(503);}
+});
 for(const [method,path,action] of [['get','boost',merchandising.boosts],['get','display',display],['post','search-exposure',main.impressions],['post','search-detail',main.record]]){
  router[method]('/api/gm/main/'+path,async(req,res)=>{
   res.set('Cache-Control',method==='get'?'private, max-age=0':'no-store');

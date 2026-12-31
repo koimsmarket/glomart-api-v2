@@ -1,5 +1,6 @@
 'use strict';
 const main=require('./main_display');
+const files=require('./main_files');
 const {rankDetailUrl}=require('./GM_SEARCH_RANKER');
 const schema=`CREATE TABLE IF NOT EXISTS gm_main_display_snapshot (
  shop text NOT NULL, market text NOT NULL, lang text NOT NULL,
@@ -35,6 +36,14 @@ function ready(db,input){
  const entry=hot.get(db)?.get(key(c));
  if(entry&&Date.now()-entry.at<90000)return entry.page;
 }
+async function file(db,input){
+ const c=main.context(input);
+ if(!c)return;
+ const entry=hot.get(db)?.get(key(c));
+ if(entry&&Date.now()-entry.at<90000&&entry.file)return entry.file;
+ const row=(await db.query('SELECT version,content FROM gm_main_display_file WHERE shop=$1 AND market=$2 AND lang=$3',args(c))).rows[0];
+ return row;
+}
 async function read(db,c,limit){
  const row=(await db.query(`SELECT sections,built_at,pins=$4::jsonb AS valid
  FROM gm_main_display_snapshot WHERE shop=$1 AND market=$2 AND lang=$3`,
@@ -67,7 +76,7 @@ function merge(out,row,live,limit){
 // Validate a whole language set in one batch outside the request path.
 // Keep only a bounded number of active shop sets in RAM.
 async function loadGroup(db,shop,store,prior){
- const {rows}=await db.query(`SELECT shop,market,lang,built_at,pins,sections
+ const {rows}=await db.query(`SELECT shop,market,lang,cycle::text AS day,built_at,pins,sections
  FROM gm_main_display_snapshot WHERE shop=$1 ORDER BY lang`,[shop]);
  if(!rows.length)return;
  const rules=(await db.query(`SELECT shop,market,section,product_uid,position,enabled
@@ -80,19 +89,25 @@ async function loadGroup(db,shop,store,prior){
   const c=main.context(r);
   const current=rules.filter(x=>!x.market||x.market===c.market);
   const signature=a=>JSON.stringify(a.map(x=>[x.shop,x.market,x.section,x.product_uid,x.position,x.enabled]));
-  if(signature(current)!==signature(r.pins)){store.delete(key(c));continue;}
+  if(signature(current)!==signature(r.pins)){
+   store.delete(key(c));
+   await build(db,c,cycle(Date.now()));
+   continue;
+  }
   const page=merge({...c,preparedAt:r.built_at},r,live,36);
   if(!page){store.delete(key(c));continue;}
   const old=prior.get(key(c));
-  store.set(key(c),{at:Date.now(),page:old&&JSON.stringify(old.page)===JSON.stringify(page)?old.page:page});
+  const publication=await files.publish(db,page,r.day,old?.file);
+  store.set(key(c),{at:Date.now(),file:publication,page:old&&JSON.stringify(old.page)===JSON.stringify(page)?old.page:page});
   await new Promise(done=>setImmediate(done));
  }
 }
 async function preload(db){
  const prior=hot.get(db)||new Map(),store=new Map(prior);
- const shops=await db.query(`SELECT shop FROM gm_main_display_snapshot WHERE shop<>'' GROUP BY shop ORDER BY shop LIMIT 3`);
+ const shops=await db.query(`SELECT DISTINCT shop FROM gm_main_display_snapshot WHERE shop<>'' ORDER BY shop`);
  for(const shop of ['',...shops.rows.map(x=>x.shop)]){
   await loadGroup(db,shop,store,prior);
+  if(shop&&shops.rows.findIndex(x=>x.shop===shop)>=3)for(const [k,v] of store)if(v.page.shop===shop)store.delete(k);
   hot.set(db,store);
  }
 }
@@ -136,7 +151,7 @@ function start(pool){
    client=await pool.connect();
    locked=(await client.query('SELECT pg_try_advisory_lock(26010325) AS held')).rows[0].held;
    if(!locked)return;
-   if(!initialized){await client.query(schema);initialized=true;}
+   if(!initialized){await client.query(schema);await client.query(files.schema);initialized=true;}
    await refresh(pool,cycle(Date.now()));
   }catch(e){console.warn('[home snapshot worker]',e.code||e.name);}
   finally{
@@ -150,4 +165,4 @@ function start(pool){
  }
  setTimeout(tick,1500).unref();
 }
-module.exports={start,ready,preload,listing,context:main.context,schema,read,build,cycle};
+module.exports={file,start,ready,preload,listing,context:main.context,schema,read,build,cycle};
